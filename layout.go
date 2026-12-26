@@ -1,0 +1,329 @@
+package tailnative
+
+import "unicode/utf8"
+
+// Layout computes logical-point rectangles (top-left origin) for the tree.
+func Layout(root *Node, width, height float64) {
+	if root == nil {
+		return
+	}
+	layoutNode(root, 0, 0, width, height)
+}
+
+func textAdvance(s string, size float64, mono bool) float64 {
+	factor := 0.56
+	if mono {
+		factor = 0.62
+	}
+	w := 0.0
+	for _, r := range s {
+		if r > 0x2e7f {
+			w += size * 1.02
+		} else if r == ' ' {
+			w += size * 0.30
+		} else {
+			w += size * factor
+		}
+	}
+	return w
+}
+
+func intrinsicHeight(n *Node, availW float64) float64 {
+	s := n.Style
+	if s.Hidden {
+		return 0
+	}
+	if s.HasHeight {
+		return s.Height
+	}
+	switch n.Tag {
+	case "button":
+		return 30
+	case "input":
+		return 28
+	case "textarea":
+		return 76
+	case "select":
+		return 28
+	case "toggle":
+		return 24
+	case "checkbox":
+		return 22
+	case "progress":
+		return max(6, s.PadTop+s.PadBottom+8)
+	case "img":
+		if s.HasWidth {
+			return s.Width
+		}
+		return 24
+	case "h1", "h2", "h3", "p", "span", "label":
+		return s.FontSize*1.42 + s.PadTop + s.PadBottom
+	}
+	if len(n.Children) == 0 {
+		return max(s.MinHeight, s.PadTop+s.PadBottom)
+	}
+	innerW := max(0, availW-s.PadLeft-s.PadRight)
+	if s.FlexDir == "row" {
+		maxH := 0.0
+		for _, c := range n.Children {
+			if c.Style.Hidden {
+				continue
+			}
+			if ch := intrinsicHeight(c, innerW); ch > maxH {
+				maxH = ch
+			}
+		}
+		return max(s.MinHeight, maxH+s.PadTop+s.PadBottom)
+	}
+	total := 0.0
+	visible := 0
+	for _, c := range n.Children {
+		if c.Style.Hidden {
+			continue
+		}
+		if visible > 0 {
+			total += s.Gap
+		}
+		total += intrinsicHeight(c, innerW)
+		visible++
+	}
+	return max(s.MinHeight, total+s.PadTop+s.PadBottom)
+}
+
+func intrinsicWidth(n *Node) float64 {
+	s := n.Style
+	if s.Hidden {
+		return 0
+	}
+	if s.HasWidth {
+		return s.Width
+	}
+	switch n.Tag {
+	case "button":
+		w := textAdvance(n.Text, s.FontSize, s.Mono) + 30
+		if s.PadLeft > 0 || s.PadRight > 0 {
+			w = textAdvance(n.Text, s.FontSize, s.Mono) + s.PadLeft + s.PadRight + 16
+		}
+		return max(s.MinWidth, max(68, w))
+	case "toggle":
+		return 42
+	case "checkbox":
+		return textAdvance(n.Text, s.FontSize, s.Mono) + 26
+	case "select":
+		return max(96, s.MinWidth)
+	case "img":
+		if s.HasHeight {
+			return s.Height
+		}
+		return 24
+	case "h1", "h2", "h3", "p", "span", "label":
+		if s.FullWidth {
+			return 0
+		}
+		extra := 12.0
+		if utf8.RuneCountInString(n.Text) == 0 {
+			extra = 0
+		}
+		return max(s.MinWidth, textAdvance(n.Text, s.FontSize, s.Mono)+s.PadLeft+s.PadRight+extra)
+	}
+	if len(n.Children) > 0 && s.FlexDir == "row" {
+		total := s.PadLeft + s.PadRight
+		visible := 0
+		for _, c := range n.Children {
+			if c.Style.Hidden {
+				continue
+			}
+			cw := intrinsicWidth(c)
+			if cw <= 0 {
+				return 0
+			}
+			if visible > 0 {
+				total += s.Gap
+			}
+			total += cw
+			visible++
+		}
+		return max(s.MinWidth, total)
+	}
+	if len(n.Children) > 0 && s.FlexDir == "col" {
+		maxW := 0.0
+		for _, c := range n.Children {
+			if c.Style.Hidden {
+				continue
+			}
+			cw := intrinsicWidth(c)
+			if cw <= 0 {
+				return 0
+			}
+			if cw > maxW {
+				maxW = cw
+			}
+		}
+		if maxW > 0 {
+			return max(s.MinWidth, maxW+s.PadLeft+s.PadRight)
+		}
+	}
+	return s.MinWidth
+}
+
+func layoutNode(n *Node, x, y, w, h float64) {
+	if n.Style.MaxWidth > 0 && w > n.Style.MaxWidth {
+		w = n.Style.MaxWidth
+	}
+	n.X, n.Y, n.W, n.H = x, y, w, h
+	s := n.Style
+	if s.Hidden || len(n.Children) == 0 {
+		return
+	}
+	// Children are positioned in the parent's local coordinate space (0,0 = parent top-left).
+	innerX := s.PadLeft
+	innerY := s.PadTop
+	innerW := max(0, w-s.PadLeft-s.PadRight)
+	innerH := max(0, h-s.PadTop-s.PadBottom)
+
+	var kids []*Node
+	for _, c := range n.Children {
+		if !c.Style.Hidden {
+			kids = append(kids, c)
+		}
+	}
+	if len(kids) == 0 {
+		return
+	}
+
+	if s.ScrollY {
+		cy := s.PadTop
+		rowW := max(0, innerW-12) // reserve space for vertical scroller
+		for i, c := range kids {
+			if i > 0 {
+				cy += s.Gap
+			}
+			ch := intrinsicHeight(c, rowW)
+			layoutNode(c, s.padLeftOrZero(), cy, rowW, ch)
+			cy += ch
+		}
+		return
+	}
+
+	if s.FlexDir == "row" {
+		totalGap := s.Gap * float64(len(kids)-1)
+		sizes := make([]float64, len(kids))
+		fixedW := 0.0
+		growSum := 0.0
+		for i, c := range kids {
+			if c.Style.FlexGrow > 0 {
+				growSum += c.Style.FlexGrow
+				continue
+			}
+			cw := intrinsicWidth(c)
+			if cw <= 0 {
+				if c.Style.FullWidth || c.Tag == "input" || c.Tag == "progress" {
+					growSum += 1
+					continue
+				}
+				cw = 120
+			}
+			sizes[i] = cw
+			fixedW += cw
+		}
+		remW := max(0, innerW-fixedW-totalGap)
+		usedW := fixedW + totalGap
+		for i, c := range kids {
+			if c.Style.FlexGrow > 0 && growSum > 0 {
+				sizes[i] = remW * (c.Style.FlexGrow / growSum)
+				usedW += sizes[i]
+			} else if sizes[i] == 0 && growSum > 0 {
+				sizes[i] = remW * (1 / growSum)
+				usedW += sizes[i]
+			}
+		}
+
+		cx := innerX
+		gap := s.Gap
+		switch {
+		case s.JustifyBetween && len(kids) > 1 && growSum == 0:
+			free := max(0, innerW-fixedW)
+			gap = free / float64(len(kids)-1)
+		case s.JustifyCenter && growSum == 0:
+			cx = innerX + max(0, (innerW-usedW)/2)
+		case s.JustifyEnd && growSum == 0:
+			cx = innerX + max(0, innerW-usedW)
+		}
+
+		for i, c := range kids {
+			cw := sizes[i]
+			ch := intrinsicHeight(c, cw)
+			if c.Style.FullHeight || (c.Style.HasHeight && c.Style.Height <= innerH) {
+				if c.Style.FullHeight {
+					ch = innerH
+				}
+			}
+			if innerH > 0 && ch > innerH {
+				ch = innerH
+			}
+			cy := innerY
+			if s.ItemsCenter {
+				cy = innerY + (innerH-ch)/2
+			} else if s.ItemsEnd {
+				cy = innerY + (innerH - ch)
+			}
+			layoutNode(c, cx, cy, cw, ch)
+			cx += cw + gap
+		}
+		return
+	}
+
+	// Column layout.
+	totalGap := s.Gap * float64(len(kids)-1)
+	sizes := make([]float64, len(kids))
+	fixedH := 0.0
+	growSum := 0.0
+	for i, c := range kids {
+		if c.Style.FlexGrow > 0 {
+			growSum += c.Style.FlexGrow
+			continue
+		}
+		ch := intrinsicHeight(c, innerW)
+		sizes[i] = ch
+		fixedH += ch
+	}
+	remH := max(0, innerH-fixedH-totalGap)
+	usedH := fixedH + totalGap
+	for i, c := range kids {
+		if c.Style.FlexGrow > 0 && growSum > 0 {
+			sizes[i] = remH * (c.Style.FlexGrow / growSum)
+			usedH += sizes[i]
+		}
+	}
+
+	cy := innerY
+	switch {
+	case s.JustifyCenter && growSum == 0:
+		cy = innerY + max(0, (innerH-usedH)/2)
+	case s.JustifyEnd && growSum == 0:
+		cy = innerY + max(0, innerH-usedH)
+	}
+
+	for i, c := range kids {
+		ch := sizes[i]
+		cw := innerW
+		if c.Style.HasWidth && !c.Style.FullWidth && c.Style.Width < innerW {
+			cw = c.Style.Width
+		}
+		cx := innerX
+		if s.ItemsCenter {
+			cx = innerX + (innerW-cw)/2
+		} else if s.ItemsEnd {
+			cx = innerX + (innerW - cw)
+		}
+		layoutNode(c, cx, cy, cw, ch)
+		cy += ch + s.Gap
+	}
+}
+
+func (s Style) padLeftOrZero() float64 {
+	if s.PadLeft > 0 {
+		return s.PadLeft
+	}
+	return 0
+}

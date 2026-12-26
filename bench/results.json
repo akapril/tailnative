@@ -1,0 +1,50 @@
+[
+  {
+    "binary": "hello",
+    "binary_bytes": 2506658,
+    "binary_mb": 2.51,
+    "first_launch_ms": 921.25,
+    "warm_p50_ms": 129.73,
+    "warm_p95_ms": 164.71,
+    "host_footprint_mib": 18.0,
+    "total_footprint_mib": 18.0,
+    "total_rss_mib": 53.79,
+    "webkit_helper_procs": 0
+  },
+  {
+    "binary": "imagekit",
+    "binary_bytes": 2795506,
+    "binary_mb": 2.8,
+    "first_launch_ms": 477.34,
+    "warm_p50_ms": 128.71,
+    "warm_p95_ms": 146.8,
+    "host_footprint_mib": 19.0,
+    "total_footprint_mib": 19.0,
+    "total_rss_mib": 54.87,
+    "webkit_helper_procs": 0
+  },
+  {
+    "binary": "sysmon",
+    "binary_bytes": 2539922,
+    "binary_mb": 2.54,
+    "first_launch_ms": 484.34,
+    "warm_p50_ms": 126.98,
+    "warm_p95_ms": 135.46,
+    "host_footprint_mib": 19.0,
+    "total_footprint_mib": 19.0,
+    "total_rss_mib": 63.37,
+    "webkit_helper_procs": 0
+  },
+  {
+    "binary": "wkwebview_baseline",
+    "binary_bytes": 2183074,
+    "binary_mb": 2.18,
+    "first_launch_ms": 1289.32,
+    "warm_p50_ms": 351.67,
+    "warm_p95_ms": 412.29,
+    "host_footprint_mib": 21.0,
+    "total_footprint_mib": 55.72,
+    "total_rss_mib": 100.36,
+    "webkit_helper_procs": 4
+  }
+]

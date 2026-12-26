@@ -1,0 +1,879 @@
+//go:build darwin && arm64
+
+package tailnative
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+)
+
+type id = objc.ID
+type sel = objc.SEL
+type rect struct{ x, y, w, h float64 }
+
+var selector = objc.RegisterName
+
+func class(name string) id                { return id(objc.GetClass(name)) }
+func send(obj id, m string, args ...any) id { return obj.Send(selector(m), args...) }
+func ns(value string) id                  { return send(class("NSString"), "stringWithUTF8String:", value) }
+func str(obj id) string {
+	if obj == 0 {
+		return ""
+	}
+	return objc.Send[string](obj, selector("UTF8String"))
+}
+func release(obj id) {
+	if obj != 0 {
+		send(obj, "release")
+	}
+}
+
+type widgetBinding struct {
+	view   id
+	extra  id // progress fill layer or sub-view
+	node   *Node
+	events map[string]string
+	kids   []*widgetBinding
+}
+
+type darwinHost struct {
+	app           id
+	win           id
+	content       id
+	target        id
+	flippedClass  id
+	wakeEvent     id
+	dark          bool
+	width, height float64
+	root          *Node
+	tree          *widgetBinding
+	byView        map[id]*widgetBinding
+	inAction      bool
+	closed        bool
+	a             *App
+	mainThread    func() int32
+}
+
+var activeHost *darwinHost
+
+func (a *App) runPlatform() error {
+	runtime.LockOSThread()
+
+	pool := send(class("NSAutoreleasePool"), "new")
+	h := &darwinHost{
+		a:      a,
+		width:  a.width,
+		height: a.height,
+		byView: map[id]*widgetBinding{},
+	}
+	activeHost = h
+	if err := h.initAppKit(); err != nil {
+		send(pool, "drain")
+		return err
+	}
+
+	a.mu.Lock()
+	a.wakeFn = h.wake
+	a.pickerFn = h.pickPath
+	a.mu.Unlock()
+
+	h.createWindow()
+	h.dark = h.detectDark()
+	if err := h.rerender(true); err != nil {
+		send(pool, "drain")
+		return err
+	}
+
+	send(h.win, "center")
+	send(h.win, "orderFrontRegardless")
+	send(h.win, "displayIfNeeded")
+	send(pool, "drain")
+
+	h.drainEvents(24)
+
+	if a.shotPath != "" {
+		h.waitAndScreenshot(a.shotPath, time.Duration(a.shotDelay)*time.Millisecond)
+		return nil
+	}
+
+	if a.bench {
+		fmt.Printf("READY pid=%d\n", os.Getpid())
+		os.Stdout.Sync()
+		done := make(chan struct{})
+		go func() {
+			sc := bufio.NewScanner(os.Stdin)
+			for sc.Scan() {
+				if strings.TrimSpace(sc.Text()) == "quit" {
+					break
+				}
+			}
+			close(done)
+		}()
+		h.runLoopUntil(done)
+		return nil
+	}
+
+	send(h.app, "activateIgnoringOtherApps:", true)
+	h.runLoopUntil(nil)
+	return nil
+}
+
+func (h *darwinHost) initAppKit() error {
+	for _, name := range []string{"AppKit", "QuartzCore"} {
+		if _, err := purego.Dlopen("/System/Library/Frameworks/"+name+".framework/"+name, purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+			return err
+		}
+	}
+	purego.RegisterLibFunc(&h.mainThread, purego.RTLD_DEFAULT, "pthread_main_np")
+	if h.mainThread() != 1 {
+		return fmt.Errorf("tailnative must run on the main thread")
+	}
+	h.app = send(class("NSApplication"), "sharedApplication")
+	if h.app == 0 {
+		return fmt.Errorf("NSApplication unavailable")
+	}
+	policy := uintptr(0) // NSApplicationActivationPolicyRegular
+	if h.a.bench {
+		policy = 1 // Accessory so bench doesn't steal focus
+	}
+	send(h.app, "setActivationPolicy:", policy)
+	h.installMenu()
+	send(h.app, "finishLaunching")
+
+	const applicationDefined = 15
+	ev := send(class("NSEvent"), "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+		uintptr(applicationDefined), struct{ x, y float64 }{}, uintptr(0), float64(0), uintptr(0), id(0), int16(0), uintptr(0), uintptr(0))
+	h.wakeEvent = send(ev, "retain")
+
+	fc, err := objc.RegisterClass("TailNativeFlippedView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
+		{Cmd: selector("isFlipped"), Fn: func(self id, cmd sel) bool { return true }},
+	})
+	if err != nil {
+		return err
+	}
+	h.flippedClass = id(fc)
+
+	tc, err := objc.RegisterClass("TailNativeDelegate", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+		{Cmd: selector("onAction:"), Fn: func(self id, cmd sel, sender id) {
+			if activeHost != nil {
+				activeHost.handleAction(sender)
+			}
+		}},
+		{Cmd: selector("controlTextDidChange:"), Fn: func(self id, cmd sel, notif id) {
+			if activeHost != nil && notif != 0 {
+				obj := send(notif, "object")
+				activeHost.handleTextChange(obj)
+			}
+		}},
+		{Cmd: selector("control:textView:doCommandBySelector:"), Fn: func(self id, cmd sel, control, tv id, command sel) bool {
+			if activeHost != nil && command == selector("insertNewline:") {
+				return activeHost.handleSubmit(control)
+			}
+			return false
+		}},
+		{Cmd: selector("windowDidResize:"), Fn: func(self id, cmd sel, notif id) {
+			if activeHost != nil {
+				activeHost.handleResize()
+			}
+		}},
+		{Cmd: selector("windowWillClose:"), Fn: func(self id, cmd sel, notif id) {
+			if activeHost != nil {
+				activeHost.closed = true
+			}
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	h.target = send(id(tc), "new")
+	return nil
+}
+
+func (h *darwinHost) installMenu() {
+	menubar := send(class("NSMenu"), "new")
+	appMenuItem := send(class("NSMenuItem"), "new")
+	send(menubar, "addItem:", appMenuItem)
+	appMenu := send(class("NSMenu"), "new")
+	quitTitle := ns("Quit " + h.a.title)
+	quitItem := send(send(class("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:", quitTitle, selector("terminate:"), ns("q"))
+	send(appMenu, "addItem:", quitItem)
+	send(appMenuItem, "setSubmenu:", appMenu)
+
+	editMenuItem := send(class("NSMenuItem"), "new")
+	send(menubar, "addItem:", editMenuItem)
+	editMenu := send(send(class("NSMenu"), "alloc"), "initWithTitle:", ns("Edit"))
+	for _, entry := range [][3]string{
+		{"Cut", "cut:", "x"},
+		{"Copy", "copy:", "c"},
+		{"Paste", "paste:", "v"},
+		{"Select All", "selectAll:", "a"},
+	} {
+		item := send(send(class("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:", ns(entry[0]), selector(entry[1]), ns(entry[2]))
+		send(editMenu, "addItem:", item)
+	}
+	send(editMenuItem, "setSubmenu:", editMenu)
+	send(h.app, "setMainMenu:", menubar)
+}
+
+func (h *darwinHost) createWindow() {
+	// Titled | Closable | Miniaturizable | Resizable = 15
+	h.win = send(send(class("NSWindow"), "alloc"), "initWithContentRect:styleMask:backing:defer:",
+		rect{0, 0, h.width, h.height}, uintptr(15), uintptr(2), false)
+	send(h.win, "setTitle:", ns(h.a.title))
+	send(h.win, "setDelegate:", h.target)
+	send(h.win, "setReleasedWhenClosed:", false)
+
+	switch h.a.darkMode {
+	case "dark":
+		app := send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameDarkAqua"))
+		send(h.win, "setAppearance:", app)
+	case "light":
+		app := send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameAqua"))
+		send(h.win, "setAppearance:", app)
+	}
+
+	h.content = send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, h.width, h.height})
+	send(h.win, "setContentView:", h.content)
+}
+
+func (h *darwinHost) detectDark() bool {
+	switch h.a.darkMode {
+	case "dark":
+		return true
+	case "light":
+		return false
+	}
+	ap := send(h.win, "effectiveAppearance")
+	if ap == 0 {
+		return false
+	}
+	name := str(send(ap, "name"))
+	return strings.Contains(name, "Dark")
+}
+
+func (h *darwinHost) wake() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	p := send(class("NSAutoreleasePool"), "new")
+	defer send(p, "drain")
+	send(h.app, "postEvent:atStart:", h.wakeEvent, false)
+}
+
+func (h *darwinHost) pickPath(title string, dir bool) string {
+	panel := send(class("NSOpenPanel"), "openPanel")
+	if title != "" {
+		send(panel, "setTitle:", ns(title))
+	}
+	send(panel, "setCanChooseFiles:", !dir)
+	send(panel, "setCanChooseDirectories:", dir)
+	send(panel, "setAllowsMultipleSelection:", false)
+	res := objc.Send[int](panel, selector("runModal"))
+	if res != 1 { // NSModalResponseOK
+		return ""
+	}
+	url := send(panel, "URL")
+	if url == 0 {
+		return ""
+	}
+	return str(send(url, "path"))
+}
+
+func (h *darwinHost) drainEvents(max int) {
+	p := send(class("NSAutoreleasePool"), "new")
+	defer send(p, "drain")
+	for i := 0; i < max; i++ {
+		ev := send(h.app, "nextEventMatchingMask:untilDate:inMode:dequeue:",
+			^uintptr(0), send(class("NSDate"), "distantPast"),
+			ns("kCFRunLoopDefaultMode"), true)
+		if ev == 0 {
+			break
+		}
+		send(h.app, "sendEvent:", ev)
+	}
+}
+
+func (h *darwinHost) runLoopUntil(done <-chan struct{}) {
+	for !h.closed {
+		if done != nil {
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+		p := send(class("NSAutoreleasePool"), "new")
+		ev := send(h.app, "nextEventMatchingMask:untilDate:inMode:dequeue:",
+			^uintptr(0), send(class("NSDate"), "dateWithTimeIntervalSinceNow:", 0.05),
+			ns("kCFRunLoopDefaultMode"), true)
+		if ev != 0 {
+			send(h.app, "sendEvent:", ev)
+		}
+		if h.a.takeUpdate() {
+			h.dark = h.detectDark()
+			_ = h.rerender(false)
+		}
+		send(p, "drain")
+	}
+}
+
+func (h *darwinHost) waitAndScreenshot(path string, delay time.Duration) {
+	deadline := time.Now().Add(delay)
+	for time.Now().Before(deadline) {
+		p := send(class("NSAutoreleasePool"), "new")
+		ev := send(h.app, "nextEventMatchingMask:untilDate:inMode:dequeue:",
+			^uintptr(0), send(class("NSDate"), "dateWithTimeIntervalSinceNow:", 0.02),
+			ns("kCFRunLoopDefaultMode"), true)
+		if ev != 0 {
+			send(h.app, "sendEvent:", ev)
+		}
+		if h.a.takeUpdate() {
+			h.dark = h.detectDark()
+			_ = h.rerender(false)
+		}
+		send(p, "drain")
+	}
+	send(h.win, "displayIfNeeded")
+	captureWindow(h.win, path)
+}
+
+func (h *darwinHost) handleResize() {
+	if h.content == 0 || h.root == nil {
+		return
+	}
+	b := objc.Send[rect](h.content, selector("bounds"))
+	if b.w <= 0 || b.h <= 0 {
+		return
+	}
+	h.width, h.height = b.w, b.h
+	Layout(h.root, h.width, h.height)
+	if h.tree != nil {
+		h.patch(h.tree, h.root)
+	}
+}
+
+func (h *darwinHost) handleAction(sender id) {
+	b, ok := h.byView[sender]
+	if !ok || h.inAction {
+		return
+	}
+	h.inAction = true
+	defer func() { h.inAction = false }()
+
+	var ev Event
+	triggered := false
+	switch b.node.Tag {
+	case "button":
+		if name, ok := b.events["click"]; ok {
+			ev = Event{Name: name}
+			if fn, exists := h.a.handlers[name]; exists {
+				fn(ev)
+				triggered = true
+			}
+		}
+	case "checkbox", "toggle":
+		state := objc.Send[int](sender, selector("state"))
+		checked := state != 0
+		for _, k := range []string{"toggle", "change"} {
+			if name, ok := b.events[k]; ok {
+				ev = Event{Name: name, Checked: checked}
+				if fn, exists := h.a.handlers[name]; exists {
+					fn(ev)
+					triggered = true
+				}
+			}
+		}
+	case "select":
+		title := str(send(sender, "titleOfSelectedItem"))
+		if name, ok := b.events["change"]; ok {
+			ev = Event{Name: name, Value: title}
+			if fn, exists := h.a.handlers[name]; exists {
+				fn(ev)
+				triggered = true
+			}
+		}
+	}
+	if triggered {
+		_ = h.rerender(false)
+	}
+}
+
+func (h *darwinHost) handleTextChange(sender id) {
+	b, ok := h.byView[sender]
+	if !ok {
+		return
+	}
+	val := str(send(sender, "stringValue"))
+	if name, ok := b.events["change"]; ok {
+		if fn, exists := h.a.handlers[name]; exists {
+			fn(Event{Name: name, Value: val})
+		}
+	}
+}
+
+func (h *darwinHost) handleSubmit(sender id) bool {
+	b, ok := h.byView[sender]
+	if !ok {
+		return false
+	}
+	name, exists := b.events["submit"]
+	if !exists {
+		return false
+	}
+	fn, ok := h.a.handlers[name]
+	if !ok {
+		return false
+	}
+	val := str(send(sender, "stringValue"))
+	fn(Event{Name: name, Value: val})
+	_ = h.rerender(false)
+	return true
+}
+
+func (h *darwinHost) rerender(force bool) error {
+	root, err := h.a.renderTree(h.dark)
+	if err != nil {
+		return err
+	}
+	Layout(root, h.width, h.height)
+	h.root = root
+
+	if !force && h.tree != nil && canPatch(h.tree, root) {
+		h.patch(h.tree, root)
+		return nil
+	}
+
+	// Rebuild content subviews cleanly.
+	h.clearSubviews(h.content)
+	h.byView = map[id]*widgetBinding{}
+	h.tree = h.mount(h.content, root)
+	if root.Style.Bg.Set {
+		send(h.win, "setBackgroundColor:", nsColor(root.Style.Bg))
+	}
+	return nil
+}
+
+func (h *darwinHost) clearSubviews(parent id) {
+	arr := send(parent, "subviews")
+	count := objc.Send[int](arr, selector("count"))
+	for i := count - 1; i >= 0; i-- {
+		v := send(arr, "objectAtIndex:", uintptr(i))
+		send(v, "removeFromSuperview")
+	}
+}
+
+func canPatch(b *widgetBinding, n *Node) bool {
+	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Style.ScrollY != n.Style.ScrollY {
+		return false
+	}
+	if len(b.kids) != len(n.Children) {
+		return false
+	}
+	for i := range b.kids {
+		if !canPatch(b.kids[i], n.Children[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *darwinHost) patch(b *widgetBinding, n *Node) {
+	prev := b.node
+	b.node = n
+	b.events = n.Events
+	frame := rect{n.X, n.Y, n.W, n.H}
+	send(b.view, "setFrame:", frame)
+	send(b.view, "setHidden:", n.Style.Hidden)
+	if n.Style.HasOpacity {
+		send(b.view, "setAlphaValue:", n.Style.Opacity)
+	}
+
+	switch n.Tag {
+	case "h1", "h2", "h3", "p", "span", "label":
+		tf := b.view
+		isBadge := b.extra != 0
+		if isBadge {
+			tf = b.extra
+			textH := min(n.H, n.Style.FontSize*1.45)
+			ty := max(0, (n.H-textH)/2)
+			send(tf, "setFrame:", rect{n.Style.PadLeft, ty, max(0, n.W-n.Style.PadLeft-n.Style.PadRight), textH})
+			if prev.Style.Bg != n.Style.Bg || prev.Style.Radius != n.Style.Radius || prev.Style.BorderColor != n.Style.BorderColor {
+				applyLayer(b.view, n.Style, n.H)
+			}
+		}
+		if prev.Text != n.Text {
+			send(tf, "setStringValue:", ns(n.Text))
+		}
+		if prev.Style.TextColor != n.Style.TextColor && n.Style.TextColor.Set {
+			send(tf, "setTextColor:", nsColor(n.Style.TextColor))
+		}
+	case "input", "textarea":
+		// Avoid overwriting focused text field during live typing.
+		first := send(h.win, "firstResponder")
+		if first != b.view && send(b.view, "currentEditor") == 0 {
+			if prev.Value != n.Value {
+				send(b.view, "setStringValue:", ns(n.Value))
+			}
+		}
+	case "button":
+		if prev.Text != n.Text {
+			send(b.view, "setTitle:", ns(n.Text))
+		}
+		send(b.view, "setEnabled:", !n.Disabled)
+		if prev.Style.Bg != n.Style.Bg && n.Style.Bg.Set {
+			send(b.view, "setBezelColor:", nsColor(n.Style.Bg))
+		}
+	case "checkbox", "toggle":
+		state := 0
+		if n.Checked {
+			state = 1
+		}
+		send(b.view, "setState:", uintptr(state))
+		send(b.view, "setEnabled:", !n.Disabled)
+	case "progress":
+		if b.extra != 0 {
+			pct := max(0, min(1, n.Progress/100))
+			send(b.extra, "setFrame:", rect{0, 0, n.W * pct, n.H})
+			if n.Style.TextColor.Set {
+				send(b.extra, "setBackgroundColor:", cgColor(n.Style.TextColor))
+			}
+		}
+	default:
+		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.Radius != n.Style.Radius {
+			applyLayer(b.view, n.Style, n.H)
+		}
+		if n.Style.ScrollY {
+			doc := send(b.view, "documentView")
+			if doc != 0 {
+				docH := 0.0
+				for _, c := range n.Children {
+					if end := c.Y + c.H; end > docH {
+						docH = end
+					}
+				}
+				docH = max(n.H, docH+n.Style.PadBottom)
+				send(doc, "setFrame:", rect{0, 0, n.W, docH})
+			}
+		}
+	}
+
+	for i := range b.kids {
+		h.patch(b.kids[i], n.Children[i])
+	}
+}
+
+func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
+	frame := rect{n.X, n.Y, n.W, n.H}
+	b := &widgetBinding{node: n, events: n.Events}
+
+	switch n.Tag {
+	case "h1", "h2", "h3", "p", "span", "label":
+		// If styled as a pill/badge (bg/border/radius), wrap in a flipped container
+		// so padding, border radius, and vertical text centering look crisp in AppKit.
+		if n.Style.Bg.Set || n.Style.Radius > 0 || n.Style.BorderWidth > 0 {
+			box := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
+			applyLayer(box, n.Style, n.H)
+			textH := min(n.H, n.Style.FontSize*1.45)
+			ty := max(0, (n.H-textH)/2)
+			tf := send(send(class("NSTextField"), "alloc"), "initWithFrame:", rect{n.Style.PadLeft, ty, max(0, n.W-n.Style.PadLeft-n.Style.PadRight), textH})
+			send(tf, "setEditable:", false)
+			send(tf, "setSelectable:", false)
+			send(tf, "setBezeled:", false)
+			send(tf, "setDrawsBackground:", false)
+			send(tf, "setStringValue:", ns(n.Text))
+			send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+			send(tf, "setAlignment:", uintptr(1)) // NSTextAlignmentCenter inside pill
+			if n.Style.TextColor.Set {
+				send(tf, "setTextColor:", nsColor(n.Style.TextColor))
+			}
+			send(box, "addSubview:", tf)
+			send(parent, "addSubview:", box)
+			b.view = box
+			b.extra = tf
+			break
+		}
+		tf := send(send(class("NSTextField"), "alloc"), "initWithFrame:", frame)
+		send(tf, "setEditable:", false)
+		send(tf, "setSelectable:", false)
+		send(tf, "setBezeled:", false)
+		send(tf, "setDrawsBackground:", false)
+		send(tf, "setStringValue:", ns(n.Text))
+		send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		if n.Style.TextColor.Set {
+			send(tf, "setTextColor:", nsColor(n.Style.TextColor))
+		}
+		if n.Style.Truncate {
+			send(tf, "setLineBreakMode:", uintptr(4)) // NSLineBreakByTruncatingTail
+		}
+		if n.Style.Align > 0 {
+			send(tf, "setAlignment:", uintptr(n.Style.Align))
+		}
+		send(parent, "addSubview:", tf)
+		b.view = tf
+
+	case "input":
+		cls := "NSTextField"
+		if n.Type == "password" {
+			cls = "NSSecureTextField"
+		}
+		tf := send(send(class(cls), "alloc"), "initWithFrame:", frame)
+		send(tf, "setEditable:", true)
+		send(tf, "setBezeled:", true)
+		send(tf, "setBezelStyle:", uintptr(1)) // NSTextFieldRoundedBezel
+		send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		send(tf, "setDelegate:", h.target)
+		if n.Placeholder != "" {
+			send(tf, "setPlaceholderString:", ns(n.Placeholder))
+		}
+		if n.Value != "" {
+			send(tf, "setStringValue:", ns(n.Value))
+		}
+		send(parent, "addSubview:", tf)
+		b.view = tf
+
+	case "textarea":
+		tf := send(send(class("NSTextField"), "alloc"), "initWithFrame:", frame)
+		send(tf, "setEditable:", true)
+		send(tf, "setBezeled:", true)
+		send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		send(tf, "setDelegate:", h.target)
+		if n.Placeholder != "" {
+			send(tf, "setPlaceholderString:", ns(n.Placeholder))
+		}
+		if n.Value != "" {
+			send(tf, "setStringValue:", ns(n.Value))
+		}
+		send(parent, "addSubview:", tf)
+		b.view = tf
+
+	case "button":
+		btn := send(send(class("NSButton"), "alloc"), "initWithFrame:", frame)
+		send(btn, "setTitle:", ns(n.Text))
+		send(btn, "setBezelStyle:", uintptr(1)) // NSBezelStyleRounded
+		send(btn, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		send(btn, "setTarget:", h.target)
+		send(btn, "setAction:", selector("onAction:"))
+		send(btn, "setEnabled:", !n.Disabled)
+		if n.Style.Bg.Set {
+			send(btn, "setBezelColor:", nsColor(n.Style.Bg))
+		}
+		send(parent, "addSubview:", btn)
+		b.view = btn
+
+	case "checkbox":
+		cb := send(send(class("NSButton"), "alloc"), "initWithFrame:", frame)
+		send(cb, "setButtonType:", uintptr(3)) // NSButtonTypeSwitch
+		send(cb, "setTitle:", ns(n.Text))
+		send(cb, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		send(cb, "setTarget:", h.target)
+		send(cb, "setAction:", selector("onAction:"))
+		state := 0
+		if n.Checked {
+			state = 1
+		}
+		send(cb, "setState:", uintptr(state))
+		send(cb, "setEnabled:", !n.Disabled)
+		send(parent, "addSubview:", cb)
+		b.view = cb
+
+	case "toggle":
+		sw := send(send(class("NSSwitch"), "alloc"), "initWithFrame:", frame)
+		send(sw, "setTarget:", h.target)
+		send(sw, "setAction:", selector("onAction:"))
+		state := 0
+		if n.Checked {
+			state = 1
+		}
+		send(sw, "setState:", uintptr(state))
+		send(sw, "setEnabled:", !n.Disabled)
+		send(parent, "addSubview:", sw)
+		b.view = sw
+
+	case "select":
+		pop := send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", frame, false)
+		send(pop, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		for _, opt := range strings.Split(n.Options, "|") {
+			opt = strings.TrimSpace(opt)
+			if opt != "" {
+				send(pop, "addItemWithTitle:", ns(opt))
+			}
+		}
+		if n.Value != "" {
+			send(pop, "selectItemWithTitle:", ns(n.Value))
+		}
+		send(pop, "setTarget:", h.target)
+		send(pop, "setAction:", selector("onAction:"))
+		send(parent, "addSubview:", pop)
+		b.view = pop
+
+	case "progress":
+		track := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
+		send(track, "setWantsLayer:", true)
+		tl := send(track, "layer")
+		bg := n.Style.Bg
+		if !bg.Set {
+			bg = Color{0.886, 0.910, 0.941, 1, true}
+		}
+		send(tl, "setBackgroundColor:", cgColor(bg))
+		r := n.H / 2
+		send(tl, "setCornerRadius:", r)
+		send(tl, "setMasksToBounds:", true)
+
+		fill := send(class("CALayer"), "layer")
+		pct := max(0, min(1, n.Progress/100))
+		send(fill, "setFrame:", rect{0, 0, n.W * pct, n.H})
+		fc := n.Style.TextColor
+		if !fc.Set {
+			fc = Color{0.145, 0.388, 0.922, 1, true}
+		}
+		send(fill, "setBackgroundColor:", cgColor(fc))
+		send(fill, "setCornerRadius:", r)
+		send(tl, "addSublayer:", fill)
+
+		send(parent, "addSubview:", track)
+		b.view = track
+		b.extra = fill
+
+	case "img":
+		iv := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame)
+		send(iv, "setImageScaling:", uintptr(0)) // NSImageScaleProportionallyDown
+		if strings.HasPrefix(n.Src, "sf:") {
+			symName := n.Src[3:]
+			img := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns(symName), id(0))
+			if img != 0 {
+				send(iv, "setImage:", img)
+			}
+			if n.Style.TextColor.Set {
+				send(iv, "setContentTintColor:", nsColor(n.Style.TextColor))
+			}
+		} else if n.Src != "" {
+			img := send(send(class("NSImage"), "alloc"), "initWithContentsOfFile:", ns(n.Src))
+			if img != 0 {
+				send(iv, "setImage:", img)
+				release(img)
+			}
+		}
+		if n.Style.Radius > 0 || n.Style.Bg.Set || n.Style.BorderWidth > 0 {
+			applyLayer(iv, n.Style, n.H)
+		}
+		send(parent, "addSubview:", iv)
+		b.view = iv
+
+	default:
+		if n.Style.ScrollY {
+			sv := send(send(class("NSScrollView"), "alloc"), "initWithFrame:", frame)
+			send(sv, "setHasVerticalScroller:", true)
+			send(sv, "setDrawsBackground:", false)
+			send(sv, "setAutohidesScrollers:", true)
+			applyLayer(sv, n.Style, n.H)
+			docH := 0.0
+			for _, c := range n.Children {
+				if end := c.Y + c.H; end > docH {
+					docH = end
+				}
+			}
+			docH = max(n.H, docH+n.Style.PadBottom)
+			doc := send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, n.W, docH})
+			for _, c := range n.Children {
+				b.kids = append(b.kids, h.mount(doc, c))
+			}
+			send(sv, "setDocumentView:", doc)
+			send(parent, "addSubview:", sv)
+			b.view = sv
+			break
+		}
+		v := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
+		applyLayer(v, n.Style, n.H)
+		for _, c := range n.Children {
+			b.kids = append(b.kids, h.mount(v, c))
+		}
+		send(parent, "addSubview:", v)
+		b.view = v
+	}
+
+	if n.Style.Hidden {
+		send(b.view, "setHidden:", true)
+	}
+	if n.Style.HasOpacity {
+		send(b.view, "setAlphaValue:", n.Style.Opacity)
+	}
+	h.byView[b.view] = b
+	return b
+}
+
+func nsColor(c Color) id {
+	return send(class("NSColor"), "colorWithSRGBRed:green:blue:alpha:", c.R, c.G, c.B, c.A)
+}
+
+func cgColor(c Color) id {
+	return send(nsColor(c), "CGColor")
+}
+
+func applyLayer(v id, s Style, viewH float64) {
+	if !s.Bg.Set && s.BorderWidth == 0 && s.Radius == 0 && s.Shadow == 0 {
+		return
+	}
+	send(v, "setWantsLayer:", true)
+	layer := send(v, "layer")
+	if layer == 0 {
+		return
+	}
+	if s.Bg.Set {
+		send(layer, "setBackgroundColor:", cgColor(s.Bg))
+	}
+	if s.Radius > 0 {
+		r := s.Radius
+		if r > 100 && viewH > 0 {
+			r = viewH / 2
+		} else if r > 100 {
+			r = 10
+		}
+		send(layer, "setCornerRadius:", r)
+		send(layer, "setMasksToBounds:", s.Shadow == 0)
+	}
+	if s.BorderWidth > 0 {
+		send(layer, "setBorderWidth:", s.BorderWidth)
+		bc := s.BorderColor
+		if !bc.Set {
+			bc = Color{0.886, 0.910, 0.941, 1, true}
+		}
+		send(layer, "setBorderColor:", cgColor(bc))
+	}
+	if s.Shadow > 0 {
+		send(layer, "setShadowColor:", cgColor(Color{0, 0, 0, 1, true}))
+		send(layer, "setShadowOffset:", struct{ w, h float64 }{0, -1.5})
+		if s.Shadow == 1 {
+			send(layer, "setShadowOpacity:", float32(0.06))
+			send(layer, "setShadowRadius:", float64(4))
+		} else {
+			send(layer, "setShadowOpacity:", float32(0.12))
+			send(layer, "setShadowRadius:", float64(10))
+		}
+	}
+}
+
+func makeFont(size float64, weight int, mono bool) id {
+	// NSFontWeight values: regular 0.0, medium 0.23, semibold 0.30, bold 0.40
+	w := 0.0
+	switch {
+	case weight >= 700:
+		w = 0.40
+	case weight >= 600:
+		w = 0.30
+	case weight >= 500:
+		w = 0.23
+	}
+	if mono {
+		return send(class("NSFont"), "monospacedSystemFontOfSize:weight:", size, w)
+	}
+	return send(class("NSFont"), "systemFontOfSize:weight:", size, w)
+}
+
+var _ = unsafe.Sizeof(uintptr(0))

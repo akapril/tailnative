@@ -1,0 +1,105 @@
+# TailNative
+
+**Zero WebView. Zero Chromium. Zero CGO. Build ~2.5 MB, ~18 MiB-RAM native macOS apps with HTML + Tailwind and pure Go.**
+
+TailNative maps a focused HTML + Tailwind CSS subset directly onto real **macOS AppKit** controls (`NSTextField`, `NSButton`, `NSSwitch`, `NSPopUpButton`, `NSScrollView`, `NSImageView`, SF Symbols, `CALayer`) via `purego` — no WebKit, no JS engine, no Node build step, and `CGO_ENABLED=0`.
+
+![TailNative vs WKWebView Benchmark](docs/screenshots/benchmark.svg)
+
+| System Pulse (Dark) | ImageKit (Light) | Hello (Dark) |
+| :---: | :---: | :---: |
+| ![System Pulse Dark](docs/screenshots/sysmon-dark.png) | ![ImageKit Light](docs/screenshots/imagekit-light.png) | ![Hello Dark](docs/screenshots/hello-dark.png) |
+
+## Benchmark: TailNative vs WKWebView (Apple M4)
+
+Measured on macOS 15.8.3 (`darwin/arm64`), Go 1.27.5, `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"`. `otool -L` confirms TailNative binaries link only `libSystem.B.dylib` and `libresolv.9.dylib`.
+
+| App | Binary | Warm Launch (P50 / P95) | Total `phys_footprint` (Activity Monitor) | Total `ps` RSS (incl. shared libs) | Helper Procs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `01-hello` | **2.51 MB** | **129.7 ms** / 164.7 ms | **18.0 MiB** | **53.8 MiB** | **0** |
+| `02-imagekit` | **2.80 MB** | **128.7 ms** / 146.8 ms | **19.0 MiB** | **54.9 MiB** | **0** |
+| `03-sysmon` | **2.54 MB** | **127.0 ms** / 135.5 ms | **19.0 MiB** | **63.4 MiB** | **0** |
+| `wkwebview_baseline` *(same Hello card)* | 2.18 MB | 351.7 ms / 412.3 ms | **55.7 MiB** *(21.0 + 34.7 helpers)* | **100.4 MiB** | **4** |
+
+- **3.1× lower Activity Monitor memory** (`18.0 MiB` vs `55.7 MiB`)
+- **2.7× faster warm launch P50** (`129.7 ms` vs `351.7 ms`)
+- **0 background helper processes** vs **4 WebKit XPC services**
+
+> **Methodology note:** macOS Activity Monitor displays `phys_footprint` (private dirty memory), not `ps` RSS (which includes read-only shared dyld/AppKit framework pages). `bench/compare.py` discovers WebKit XPC helpers via `launchctl print pid/<pid>` and sums both metrics across the full process group. Raw output lives in [`bench/results.json`](bench/results.json).
+>
+> `wkwebview_baseline` has a slightly smaller binary (`2.18 MB`) because it delegates HTML/CSS parsing and layout to system WebKit instead of embedding TailNative's parser/layout engine.
+
+Reproduce:
+
+```sh
+export GOWORK=off CGO_ENABLED=0
+go build -trimpath -ldflags="-s -w" -o dist/hello ./examples/01-hello
+go build -trimpath -ldflags="-s -w" -o dist/imagekit ./examples/02-imagekit
+go build -trimpath -ldflags="-s -w" -o dist/sysmon ./examples/03-sysmon
+go build -trimpath -ldflags="-s -w" -o dist/wkwebview_baseline ./bench/wkwebview_baseline
+python3 -B bench/compare.py dist/hello dist/imagekit dist/sysmon dist/wkwebview_baseline
+```
+
+## Quick Start
+
+```sh
+CGO_ENABLED=0 go run ./examples/01-hello
+CGO_ENABLED=0 go run ./examples/02-imagekit
+CGO_ENABLED=0 go run ./examples/03-sysmon --dark
+```
+
+To enable `--screenshot <path>` (excluded from production builds to keep binaries small):
+
+```sh
+CGO_ENABLED=0 go run -tags tailnative_dev ./examples/02-imagekit --light --screenshot out.png
+```
+
+## Example
+
+```go
+const ui = `
+<div class="flex flex-col gap-4 p-5 bg-slate-50 dark:bg-slate-900">
+  <div class="flex flex-row items-center gap-3">
+    <img src="sf:sparkles" class="w-6 h-6 text-blue-600 dark:text-blue-400" />
+    <div class="flex flex-col flex-1">
+      <h1 class="text-lg font-bold text-slate-900 dark:text-white">TailNative</h1>
+      <p class="text-xs text-slate-500 dark:text-slate-400">Zero WebView · Zero CGO · Pure Go + AppKit</p>
+    </div>
+  </div>
+  <div class="flex flex-row items-center gap-2 p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-sm">
+    <input class="flex-1 text-sm" placeholder="Type your name..." value="{{.Name}}" on:change="setName" on:submit="greet" />
+    <button class="bg-blue-600 text-white rounded-md font-semibold text-sm" on:click="greet">Greet</button>
+  </div>
+  <span class="text-sm font-medium text-slate-700 dark:text-slate-200">{{.Greeting}}</span>
+</div>`
+
+app := tailnative.New("TailNative Hello", 480, 220)
+app.On("setName", func(e tailnative.Event) { s.Name = e.Value })
+app.On("greet", func(tailnative.Event) { s.Greeting = "Hello, " + s.Name + "!" })
+app.Run(ui, s)
+```
+
+## What's Included in v0.1
+
+- **Tags:** `div`, `section`, `h1`–`h3`, `p`, `span`, `label`, `input` (`type="password"`, `placeholder`), `textarea`, `button`, `checkbox`, `toggle` (`NSSwitch`), `select` (`NSPopUpButton`), `progress`, `img` (local files or `sf:<symbol>` SF Symbols)
+- **Tailwind subset:** `flex`, `flex-row`, `flex-col`, `flex-1`, `gap-*`, `p/px/py/pt/pr/pb/pl-*`, `w/h/min-w/min-h/max-w-*`, `w-full`, `h-full`, `items-*`, `justify-*`, `overflow-y-auto`, `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `opacity-*`, `hidden`, `dark:*`
+- **Zero-bloat template engine:** lightweight built-in `{{.Field}}`, `{{if [not] .Cond}}...{{else}}...{{end}}`, and `{{range .Slice}}...{{end}}` with automatic XML escaping (no `html/template`, `net/url`, or `encoding/json`)
+- **Native integration:** live window resize re-layout, automatic dark mode (`effectiveAppearance`), native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, `NSOpenPanel` (`app.PickFolder` / `app.PickFile`), thread-safe `app.Update()`, in-place view patching (5 fixed Objective-C callbacks total)
+
+## What This Is NOT
+
+- **Not a browser.** Arbitrary HTML, CSS Grid spanning, keyframes, pseudo-elements, and JavaScript are intentionally out of scope.
+- **Not cross-platform yet.** v0.1 targets `darwin/arm64` only.
+- **Not a replacement for Wails/Tauri/MyGo** if you need full web ecosystems or mature 3-OS production apps today.
+
+## Development
+
+```sh
+export GOWORK=off CGO_ENABLED=0
+go test -v ./...
+go vet ./...
+```
+
+## License
+
+[Apache-2.0](LICENSE)
