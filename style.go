@@ -116,6 +116,13 @@ func applyToken(s *Style, tok string) {
 		s.FlexWrap = true
 	case "flex-1":
 		s.FlexGrow = 1
+	case "grid":
+		s.IsGrid = true
+		if s.GridCols == 0 {
+			s.GridCols = 2
+		}
+	case "backdrop-blur", "backdrop-blur-sm", "backdrop-blur-md", "backdrop-blur-lg":
+		s.BackdropBlur = true
 	case "items-center":
 		s.ItemsCenter = true
 	case "items-end":
@@ -191,6 +198,11 @@ func applyToken(s *Style, tok string) {
 	}
 
 	switch {
+	case strings.HasPrefix(tok, "grid-cols-"):
+		if n, err := strconv.Atoi(tok[10:]); err == nil && n > 0 {
+			s.IsGrid = true
+			s.GridCols = n
+		}
 	case strings.HasPrefix(tok, "gap-"):
 		s.Gap = parseDim(tok[4:])
 	case strings.HasPrefix(tok, "p-"):

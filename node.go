@@ -38,7 +38,10 @@ type Style struct {
 	FlexDir        string // "col" or "row"
 	FlexGrow       float64
 	FlexWrap       bool
+	IsGrid         bool
+	GridCols       int
 	Gap            float64
+	BackdropBlur   bool
 	PadTop         float64
 	PadRight       float64
 	PadBottom      float64

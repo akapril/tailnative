@@ -48,6 +48,9 @@ type darwinHost struct {
 	app           id
 	win           id
 	content       id
+	fxView        id
+	statusItem    id
+	popover       id
 	target        id
 	flippedClass  id
 	wakeEvent     id
@@ -83,7 +86,38 @@ func (a *App) runPlatform() error {
 	a.mu.Lock()
 	a.wakeFn = h.wake
 	a.pickerFn = h.pickPath
+	a.mbTitleFn = h.setMenubarTitle
+	a.quitFn = func() { h.closed = true }
 	a.mu.Unlock()
+
+	if a.menubar && a.shotPath == "" {
+		h.createMenubar()
+		h.dark = h.detectDark()
+		if err := h.rerender(true); err != nil {
+			send(pool, "drain")
+			return err
+		}
+		send(pool, "drain")
+		h.drainEvents(24)
+		if a.bench {
+			fmt.Printf("READY pid=%d\n", os.Getpid())
+			os.Stdout.Sync()
+			done := make(chan struct{})
+			go func() {
+				sc := bufio.NewScanner(os.Stdin)
+				for sc.Scan() {
+					if strings.TrimSpace(sc.Text()) == "quit" {
+						break
+					}
+				}
+				close(done)
+			}()
+			h.runLoopUntil(done)
+			return nil
+		}
+		h.runLoopUntil(nil)
+		return nil
+	}
 
 	h.createWindow()
 	h.dark = h.detectDark()
@@ -141,8 +175,8 @@ func (h *darwinHost) initAppKit() error {
 		return fmt.Errorf("NSApplication unavailable")
 	}
 	policy := uintptr(0) // NSApplicationActivationPolicyRegular
-	if h.a.bench {
-		policy = 1 // Accessory so bench doesn't steal focus
+	if h.a.bench || (h.a.menubar && h.a.shotPath == "") {
+		policy = 1 // Accessory (menubar / bench: no dock icon)
 	}
 	send(h.app, "setActivationPolicy:", policy)
 	h.installMenu()
@@ -165,6 +199,11 @@ func (h *darwinHost) initAppKit() error {
 		{Cmd: selector("onAction:"), Fn: func(self id, cmd sel, sender id) {
 			if activeHost != nil {
 				activeHost.handleAction(sender)
+			}
+		}},
+		{Cmd: selector("togglePopover:"), Fn: func(self id, cmd sel, sender id) {
+			if activeHost != nil {
+				activeHost.togglePopover()
 			}
 		}},
 		{Cmd: selector("controlTextDidChange:"), Fn: func(self id, cmd sel, notif id) {
@@ -249,7 +288,106 @@ func (h *darwinHost) createWindow() {
 	}
 
 	h.content = send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, h.width, h.height})
+	if h.a.vibrancy {
+		fx := h.makeVibrancyView(h.width, h.height)
+		send(h.content, "setAutoresizingMask:", uintptr(18)) // Width|Height sizable
+		send(fx, "addSubview:", h.content)
+		send(h.win, "setContentView:", fx)
+		h.fxView = fx
+		send(h.win, "setOpaque:", false)
+		send(h.win, "setBackgroundColor:", send(class("NSColor"), "clearColor"))
+		return
+	}
 	send(h.win, "setContentView:", h.content)
+}
+
+func (h *darwinHost) makeVibrancyView(w, ht float64) id {
+	fx := send(send(class("NSVisualEffectView"), "alloc"), "initWithFrame:", rect{0, 0, w, ht})
+	send(fx, "setMaterial:", uintptr(6))     // NSVisualEffectMaterialPopover
+	send(fx, "setBlendingMode:", uintptr(0)) // NSVisualEffectBlendingModeBehindWindow
+	send(fx, "setState:", uintptr(1))        // NSVisualEffectStateActive
+	return fx
+}
+
+func (h *darwinHost) createMenubar() {
+	bar := send(class("NSStatusBar"), "systemStatusBar")
+	item := send(bar, "statusItemWithLength:", float64(-1)) // NSVariableStatusItemLength
+	h.statusItem = send(item, "retain")
+	btn := send(h.statusItem, "button")
+	if btn != 0 {
+		if strings.HasPrefix(h.a.mbIcon, "sf:") {
+			img := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns(h.a.mbIcon[3:]), ns(h.a.title))
+			if img != 0 {
+				send(img, "setTemplate:", true)
+				send(btn, "setImage:", img)
+			}
+		}
+		if h.a.mbTitle != "" {
+			send(btn, "setTitle:", ns(" "+h.a.mbTitle))
+		}
+		send(btn, "setTarget:", h.target)
+		send(btn, "setAction:", selector("togglePopover:"))
+	}
+
+	h.content = send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, h.width, h.height})
+	rootView := h.content
+	if h.a.vibrancy {
+		fx := h.makeVibrancyView(h.width, h.height)
+		send(fx, "addSubview:", h.content)
+		h.fxView = fx
+		rootView = fx
+	}
+	vc := send(class("NSViewController"), "new")
+	send(vc, "setView:", rootView)
+	switch h.a.darkMode {
+	case "dark":
+		send(rootView, "setAppearance:", send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameDarkAqua")))
+	case "light":
+		send(rootView, "setAppearance:", send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameAqua")))
+	}
+
+	pop := send(class("NSPopover"), "new")
+	send(pop, "setBehavior:", uintptr(1)) // NSPopoverBehaviorTransient
+	send(pop, "setContentSize:", struct{ w, h float64 }{h.width, h.height})
+	send(pop, "setContentViewController:", vc)
+	h.popover = pop
+}
+
+func (h *darwinHost) togglePopover() {
+	if h.popover == 0 || h.statusItem == 0 {
+		return
+	}
+	shown := objc.Send[bool](h.popover, selector("isShown"))
+	if shown {
+		send(h.popover, "performClose:", h.statusItem)
+		return
+	}
+	btn := send(h.statusItem, "button")
+	if btn == 0 {
+		return
+	}
+	if d := h.detectDark(); d != h.dark {
+		h.dark = d
+		_ = h.rerender(false)
+	}
+	bounds := objc.Send[rect](btn, selector("bounds"))
+	send(h.popover, "showRelativeToRect:ofView:preferredEdge:", bounds, btn, uintptr(1)) // NSRectEdgeMinY
+	send(h.app, "activateIgnoringOtherApps:", true)
+}
+
+func (h *darwinHost) setMenubarTitle(title string) {
+	if h.statusItem == 0 {
+		return
+	}
+	btn := send(h.statusItem, "button")
+	if btn == 0 {
+		return
+	}
+	if title == "" {
+		send(btn, "setTitle:", ns(""))
+		return
+	}
+	send(btn, "setTitle:", ns(" "+title))
 }
 
 func (h *darwinHost) detectDark() bool {
@@ -259,7 +397,12 @@ func (h *darwinHost) detectDark() bool {
 	case "light":
 		return false
 	}
-	ap := send(h.win, "effectiveAppearance")
+	var ap id
+	if h.win != 0 {
+		ap = send(h.win, "effectiveAppearance")
+	} else {
+		ap = send(h.app, "effectiveAppearance")
+	}
 	if ap == 0 {
 		return false
 	}
@@ -462,7 +605,7 @@ func (h *darwinHost) rerender(force bool) error {
 	h.clearSubviews(h.content)
 	h.byView = map[id]*widgetBinding{}
 	h.tree = h.mount(h.content, root)
-	if root.Style.Bg.Set {
+	if h.win != 0 && root.Style.Bg.Set && !h.a.vibrancy && !root.Style.BackdropBlur {
 		send(h.win, "setBackgroundColor:", nsColor(root.Style.Bg))
 	}
 	return nil

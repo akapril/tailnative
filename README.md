@@ -11,9 +11,9 @@ TailNative maps a focused HTML + Tailwind CSS subset directly onto real **macOS 
 
 ![TailNative vs WKWebView Benchmark](docs/screenshots/benchmark.svg)
 
-| System Pulse (Dark) | ImageKit (Light) | Hello (Dark) |
-| :---: | :---: | :---: |
-| ![System Pulse Dark](docs/screenshots/sysmon-dark.png) | ![ImageKit Light](docs/screenshots/imagekit-light.png) | ![Hello Dark](docs/screenshots/hello-dark.png) |
+| Menubar Pulse (Dark, Vibrancy) | System Pulse (Dark) | ImageKit (Light) | Hello (Dark) |
+| :---: | :---: | :---: | :---: |
+| ![Menubar Dark](docs/screenshots/menubar-dark.png) | ![System Pulse Dark](docs/screenshots/sysmon-dark.png) | ![ImageKit Light](docs/screenshots/imagekit-light.png) | ![Hello Dark](docs/screenshots/hello-dark.png) |
 
 ## Benchmark: TailNative vs WKWebView (Apple M4)
 
@@ -24,6 +24,7 @@ Measured on macOS 15.8.3 (`darwin/arm64`), Go 1.27.5, `CGO_ENABLED=0 go build -t
 | `01-hello` | **2.51 MB** | **129.7 ms** / 164.7 ms | **18.0 MiB** | **53.8 MiB** | **0** |
 | `02-imagekit` | **2.80 MB** | **128.7 ms** / 146.8 ms | **19.0 MiB** | **54.9 MiB** | **0** |
 | `03-sysmon` | **2.54 MB** | **127.0 ms** / 135.5 ms | **19.0 MiB** | **63.4 MiB** | **0** |
+| `04-menubar` *(popover + vibrancy)* | **2.56 MB** | **109.7 ms** / 118.1 ms | **16.3 MiB** | **61.1 MiB** | **0** |
 | `wkwebview_baseline` *(same Hello card)* | 2.18 MB | 351.7 ms / 412.3 ms | **55.7 MiB** *(21.0 + 34.7 helpers)* | **100.4 MiB** | **4** |
 
 - **3.1× lower Activity Monitor memory** (`18.0 MiB` vs `55.7 MiB`)
@@ -51,6 +52,7 @@ python3 -B bench/compare.py dist/hello dist/imagekit dist/sysmon dist/wkwebview_
 CGO_ENABLED=0 go run ./examples/01-hello
 CGO_ENABLED=0 go run ./examples/02-imagekit
 CGO_ENABLED=0 go run ./examples/03-sysmon --dark
+CGO_ENABLED=0 go run ./examples/04-menubar
 ```
 
 To enable `--screenshot <path>` (excluded from production builds to keep binaries small):
@@ -87,9 +89,9 @@ app.Run(ui, s)
 ## What's Included in v0.1
 
 - **Tags:** `div`, `section`, `h1`–`h3`, `p`, `span`, `label`, `input` (`type="password"`, `placeholder`), `textarea`, `button`, `checkbox`, `toggle` (`NSSwitch`), `select` (`NSPopUpButton`), `progress`, `img` (local files or `sf:<symbol>` SF Symbols)
-- **Tailwind subset:** `flex`, `flex-row`, `flex-col`, `flex-1`, `gap-*`, `p/px/py/pt/pr/pb/pl-*`, `w/h/min-w/min-h/max-w-*`, `w-full`, `h-full`, `items-*`, `justify-*`, `overflow-y-auto`, `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `opacity-*`, `hidden`, `dark:*`
+- **Tailwind subset:** `flex`, `flex-row`, `flex-col`, `flex-1`, `grid`, `grid-cols-*`, `gap-*`, `p/px/py/pt/pr/pb/pl-*`, `w/h/min-w/min-h/max-w-*`, `w-full`, `h-full`, `items-*`, `justify-*`, `overflow-y-auto`, `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `backdrop-blur`, `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `opacity-*`, `hidden`, `dark:*`
 - **Zero-bloat template engine:** lightweight built-in `{{.Field}}`, `{{if [not] .Cond}}...{{else}}...{{end}}`, and `{{range .Slice}}...{{end}}` with automatic XML escaping (no `html/template`, `net/url`, or `encoding/json`)
-- **Native integration:** live window resize re-layout, automatic dark mode (`effectiveAppearance` + `windowDidBecomeKey:`), Tailwind-styled primary buttons via `CALayer`, native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, `NSOpenPanel` (`app.PickFolder` / `app.PickFile`), race-free `app.Dispatch(fn)` for background goroutines, in-place view patching (6 fixed Objective-C callbacks total)
+- **Native integration:** menubar status-bar popovers (`app.Menubar(icon, title)` + `app.SetMenubarTitle`), frosted-glass vibrancy (`app.Vibrancy(true)` via `NSVisualEffectView`), live window resize re-layout, automatic dark mode (`effectiveAppearance` + `windowDidBecomeKey:`), Tailwind-styled primary buttons via `CALayer`, native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, `NSOpenPanel` (`app.PickFolder` / `app.PickFile`), race-free `app.Dispatch(fn)` for background goroutines, in-place view patching (7 fixed Objective-C callbacks total)
 
 ## What This Is NOT
 

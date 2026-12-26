@@ -161,3 +161,29 @@ func TestCJKWidthAndColIntrinsic(t *testing.T) {
 		t.Fatalf("expected CJK heading column width >= 90, got %v", left.W)
 	}
 }
+
+func TestGridColsLayout(t *testing.T) {
+	src := `<div class="grid grid-cols-2 gap-2 p-2 backdrop-blur">
+		<div class="h-10">A</div>
+		<div class="h-10">B</div>
+		<div class="h-12">C</div>
+		<div class="h-10">D</div>
+	</div>`
+	root, err := ParseHTML(src, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !root.Style.IsGrid || root.Style.GridCols != 2 || !root.Style.BackdropBlur {
+		t.Fatalf("unexpected grid/blur style: %+v", root.Style)
+	}
+	Layout(root, 224, 200)
+	// innerW = 224 - 16 = 208; gap = 8; colW = (208 - 8) / 2 = 100
+	a, b, c, d := root.Children[0], root.Children[1], root.Children[2], root.Children[3]
+	if a.W != 100 || b.X != 116 {
+		t.Fatalf("row 1 geometry wrong: a=%+v b=%+v", a, b)
+	}
+	// Row 1 height = 40, gap = 8 -> row 2 y = 8 + 40 + 8 = 56; row 2 max height = 48
+	if c.Y != 56 || c.H != 48 || d.H != 48 {
+		t.Fatalf("row 2 geometry wrong: c=%+v d=%+v", c, d)
+	}
+}

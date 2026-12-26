@@ -18,22 +18,28 @@ type Handler func(Event)
 
 // App owns one native window bound to an HTML/Tailwind-subset template.
 type App struct {
-	title     string
-	width     float64
-	height    float64
-	handlers  map[string]Handler
-	tpl       string
-	data      any
-	darkMode  string // "auto", "dark", "light"
-	bench     bool
-	shotPath  string
-	shotDelay int
+	title      string
+	width      float64
+	height     float64
+	handlers   map[string]Handler
+	tpl        string
+	data       any
+	darkMode   string // "auto", "dark", "light"
+	menubar    bool
+	mbIcon     string
+	mbTitle    string
+	vibrancy   bool
+	bench      bool
+	shotPath   string
+	shotDelay  int
 
-	mu            sync.Mutex
-	updatePending bool
-	queue         []func()
-	wakeFn        func()
-	pickerFn      func(title string, dir bool) string
+	mu             sync.Mutex
+	updatePending  bool
+	queue          []func()
+	wakeFn         func()
+	pickerFn       func(title string, dir bool) string
+	mbTitleFn      func(title string)
+	quitFn         func()
 }
 
 // New creates an application window with the given title and initial size (points).
@@ -51,6 +57,42 @@ func New(title string, width, height float64) *App {
 func (a *App) On(name string, fn Handler) *App {
 	a.handlers[name] = fn
 	return a
+}
+
+// Menubar configures the app as a macOS status bar popover utility.
+// icon accepts an SF Symbol name prefixed with "sf:" (e.g. "sf:cpu.fill").
+func (a *App) Menubar(icon, title string) *App {
+	a.menubar = true
+	a.mbIcon = icon
+	a.mbTitle = title
+	return a
+}
+
+// Vibrancy enables macOS frosted-glass NSVisualEffectView behind the window/popover.
+func (a *App) Vibrancy(enabled bool) *App {
+	a.vibrancy = enabled
+	return a
+}
+
+// SetMenubarTitle updates the text next to the menu bar status icon.
+func (a *App) SetMenubarTitle(title string) {
+	a.mu.Lock()
+	a.mbTitle = title
+	fn := a.mbTitleFn
+	a.mu.Unlock()
+	if fn != nil {
+		fn(title)
+	}
+}
+
+// Quit closes the application event loop cleanly.
+func (a *App) Quit() {
+	a.mu.Lock()
+	fn := a.quitFn
+	a.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // Update schedules a thread-safe re-render on the UI thread.

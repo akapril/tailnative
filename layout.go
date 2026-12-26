@@ -63,6 +63,38 @@ func intrinsicHeight(n *Node, availW float64) float64 {
 		return max(s.MinHeight, s.PadTop+s.PadBottom)
 	}
 	innerW := max(0, availW-s.PadLeft-s.PadRight)
+	if s.IsGrid && s.GridCols > 0 {
+		var kids []*Node
+		for _, c := range n.Children {
+			if !c.Style.Hidden {
+				kids = append(kids, c)
+			}
+		}
+		if len(kids) == 0 {
+			return max(s.MinHeight, s.PadTop+s.PadBottom)
+		}
+		cols := s.GridCols
+		colW := max(0, (innerW-s.Gap*float64(cols-1))/float64(cols))
+		total := 0.0
+		rows := (len(kids) + cols - 1) / cols
+		for r := 0; r < rows; r++ {
+			if r > 0 {
+				total += s.Gap
+			}
+			rowH := 0.0
+			for c := 0; c < cols; c++ {
+				idx := r*cols + c
+				if idx >= len(kids) {
+					break
+				}
+				if ch := intrinsicHeight(kids[idx], colW); ch > rowH {
+					rowH = ch
+				}
+			}
+			total += rowH
+		}
+		return max(s.MinHeight, total+s.PadTop+s.PadBottom)
+	}
 	if s.FlexDir == "row" {
 		maxH := 0.0
 		for _, c := range n.Children {
@@ -201,6 +233,30 @@ func layoutNode(n *Node, x, y, w, h float64) {
 			ch := intrinsicHeight(c, rowW)
 			layoutNode(c, s.padLeftOrZero(), cy, rowW, ch)
 			cy += ch
+		}
+		return
+	}
+
+	if s.IsGrid && s.GridCols > 0 {
+		cols := s.GridCols
+		colW := max(0, (innerW-s.Gap*float64(cols-1))/float64(cols))
+		rows := (len(kids) + cols - 1) / cols
+		cy := innerY
+		for r := 0; r < rows; r++ {
+			rowH := 0.0
+			start := r * cols
+			end := min(len(kids), start+cols)
+			for i := start; i < end; i++ {
+				if ch := intrinsicHeight(kids[i], colW); ch > rowH {
+					rowH = ch
+				}
+			}
+			for i := start; i < end; i++ {
+				c := i - start
+				cx := innerX + float64(c)*(colW+s.Gap)
+				layoutNode(kids[i], cx, cy, colW, rowH)
+			}
+			cy += rowH + s.Gap
 		}
 		return
 	}

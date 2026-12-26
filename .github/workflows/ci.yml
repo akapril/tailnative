@@ -30,4 +30,5 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/hello ./examples/01-hello
           go build -trimpath -ldflags="-s -w" -o /tmp/imagekit ./examples/02-imagekit
           go build -trimpath -ldflags="-s -w" -o /tmp/sysmon ./examples/03-sysmon
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon
+          go build -trimpath -ldflags="-s -w" -o /tmp/menubar ./examples/04-menubar
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar
