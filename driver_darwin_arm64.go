@@ -184,6 +184,14 @@ func (h *darwinHost) initAppKit() error {
 				activeHost.handleResize()
 			}
 		}},
+		{Cmd: selector("windowDidBecomeKey:"), Fn: func(self id, cmd sel, notif id) {
+			if activeHost != nil {
+				if d := activeHost.detectDark(); d != activeHost.dark {
+					activeHost.dark = d
+					_ = activeHost.rerender(false)
+				}
+			}
+		}},
 		{Cmd: selector("windowWillClose:"), Fn: func(self id, cmd sel, notif id) {
 			if activeHost != nil {
 				activeHost.closed = true
@@ -316,7 +324,7 @@ func (h *darwinHost) runLoopUntil(done <-chan struct{}) {
 		if ev != 0 {
 			send(h.app, "sendEvent:", ev)
 		}
-		if h.a.takeUpdate() {
+		if h.a.drainQueue() {
 			h.dark = h.detectDark()
 			_ = h.rerender(false)
 		}
@@ -334,7 +342,7 @@ func (h *darwinHost) waitAndScreenshot(path string, delay time.Duration) {
 		if ev != 0 {
 			send(h.app, "sendEvent:", ev)
 		}
-		if h.a.takeUpdate() {
+		if h.a.drainQueue() {
 			h.dark = h.detectDark()
 			_ = h.rerender(false)
 		}
@@ -523,13 +531,28 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			}
 		}
 	case "button":
-		if prev.Text != n.Text {
-			send(b.view, "setTitle:", ns(n.Text))
+		if n.Style.Bg.Set {
+			if prev.Text != n.Text || prev.Style.TextColor != n.Style.TextColor || prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight {
+				applyButtonTitle(b.view, n.Text, n.Style)
+			}
+			if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.Radius != n.Style.Radius {
+				s := n.Style
+				if s.Radius == 0 {
+					s.Radius = 6
+				}
+				applyLayer(b.view, s, n.H)
+			}
+			alpha := 1.0
+			if n.Disabled {
+				alpha = 0.5
+			}
+			send(b.view, "setAlphaValue:", alpha)
+		} else {
+			if prev.Text != n.Text {
+				send(b.view, "setTitle:", ns(n.Text))
+			}
 		}
 		send(b.view, "setEnabled:", !n.Disabled)
-		if prev.Style.Bg != n.Style.Bg && n.Style.Bg.Set {
-			send(b.view, "setBezelColor:", nsColor(n.Style.Bg))
-		}
 	case "checkbox", "toggle":
 		state := 0
 		if n.Checked {
@@ -655,14 +678,28 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 
 	case "button":
 		btn := send(send(class("NSButton"), "alloc"), "initWithFrame:", frame)
-		send(btn, "setTitle:", ns(n.Text))
-		send(btn, "setBezelStyle:", uintptr(1)) // NSBezelStyleRounded
 		send(btn, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 		send(btn, "setTarget:", h.target)
 		send(btn, "setAction:", selector("onAction:"))
 		send(btn, "setEnabled:", !n.Disabled)
 		if n.Style.Bg.Set {
-			send(btn, "setBezelColor:", nsColor(n.Style.Bg))
+			// Render styled Tailwind buttons with CALayer so colors stay vivid
+			// even when the window is unfocused (unlike AppKit bezelColor).
+			send(btn, "setBordered:", false)
+			if n.Style.Radius == 0 {
+				s := n.Style
+				s.Radius = 6
+				applyLayer(btn, s, n.H)
+			} else {
+				applyLayer(btn, n.Style, n.H)
+			}
+			applyButtonTitle(btn, n.Text, n.Style)
+		} else {
+			send(btn, "setTitle:", ns(n.Text))
+			send(btn, "setBezelStyle:", uintptr(1)) // NSBezelStyleRounded
+		}
+		if n.Disabled {
+			send(btn, "setAlphaValue:", float64(0.5))
 		}
 		send(parent, "addSubview:", btn)
 		b.view = btn
@@ -857,6 +894,23 @@ func applyLayer(v id, s Style, viewH float64) {
 			send(layer, "setShadowRadius:", float64(10))
 		}
 	}
+}
+
+func applyButtonTitle(btn id, title string, s Style) {
+	fg := s.TextColor
+	if !fg.Set {
+		fg = Color{1, 1, 1, 1, true}
+	}
+	dict := send(class("NSMutableDictionary"), "dictionary")
+	send(dict, "setObject:forKey:", nsColor(fg), ns("NSColor"))
+	send(dict, "setObject:forKey:", makeFont(s.FontSize, s.FontWeight, s.Mono), ns("NSFont"))
+	para := send(class("NSMutableParagraphStyle"), "new")
+	send(para, "setAlignment:", uintptr(1)) // NSTextAlignmentCenter
+	send(dict, "setObject:forKey:", para, ns("NSParagraphStyle"))
+	send(para, "release")
+	attr := send(send(class("NSAttributedString"), "alloc"), "initWithString:attributes:", ns(title), dict)
+	send(btn, "setAttributedTitle:", attr)
+	send(attr, "release")
 }
 
 func makeFont(size float64, weight int, mono bool) id {

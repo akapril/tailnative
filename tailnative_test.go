@@ -94,3 +94,70 @@ func TestRenderTemplate(t *testing.T) {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
 }
+
+func TestDispatchQueue(t *testing.T) {
+	a := New("test", 100, 100)
+	var order []int
+	a.Dispatch(func() { order = append(order, 1) })
+	a.Dispatch(func() { order = append(order, 2) })
+	if !a.drainQueue() {
+		t.Fatal("expected pending update")
+	}
+	if len(order) != 2 || order[0] != 1 || order[1] != 2 {
+		t.Fatalf("unexpected order: %v", order)
+	}
+	if a.drainQueue() {
+		t.Fatal("expected queue to be empty after drain")
+	}
+}
+
+func TestStyleArbitraryAndOpacity(t *testing.T) {
+	s := ParseStyle("w-[120px] bg-[#ff5500]/50 text-center opacity-75 shadow-md", false)
+	if !s.HasWidth || s.Width != 120 {
+		t.Fatalf("expected width 120, got %v (%v)", s.Width, s.HasWidth)
+	}
+	if !s.Bg.Set || s.Bg.R < 0.99 || s.Bg.A != 0.5 {
+		t.Fatalf("unexpected bg color: %+v", s.Bg)
+	}
+	if s.Align != 1 {
+		t.Fatalf("expected NSTextAlignmentCenter (1), got %d", s.Align)
+	}
+	if !s.HasOpacity || s.Opacity != 0.75 {
+		t.Fatalf("unexpected opacity: %v", s.Opacity)
+	}
+	if s.Shadow != 2 {
+		t.Fatalf("expected shadow-md (2), got %d", s.Shadow)
+	}
+}
+
+func TestNestedIfAndRange(t *testing.T) {
+	type item struct {
+		Name string
+		OK   bool
+	}
+	data := struct{ Items []item }{
+		Items: []item{{Name: "a", OK: true}, {Name: "b", OK: false}},
+	}
+	tpl := `{{range .Items}}<span>{{.Name}}:{{if .OK}}ok{{else}}err{{end}}</span>{{end}}`
+	got, err := renderTemplate(tpl, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `<span>a:ok</span><span>b:err</span>`
+	if got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestCJKWidthAndColIntrinsic(t *testing.T) {
+	src := `<div class="flex flex-row justify-between"><div class="flex flex-col"><h1>中文标题测试</h1><p>subtitle</p></div><span class="px-3">OK</span></div>`
+	root, err := ParseHTML(src, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Layout(root, 400, 100)
+	left := root.Children[0]
+	if left.W < 90 {
+		t.Fatalf("expected CJK heading column width >= 90, got %v", left.W)
+	}
+}

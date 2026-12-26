@@ -1,5 +1,10 @@
 # TailNative
 
+[![CI](https://github.com/akapril/tailnative/actions/workflows/ci.yml/badge.svg)](https://github.com/akapril/tailnative/actions/workflows/ci.yml)
+![Platform](https://img.shields.io/badge/platform-macOS%20arm64-black)
+![CGO](https://img.shields.io/badge/CGO-disabled-10b981)
+![License](https://img.shields.io/badge/license-Apache--2.0-blue)
+
 **Zero WebView. Zero Chromium. Zero CGO. Build ~2.5 MB, ~18 MiB-RAM native macOS apps with HTML + Tailwind and pure Go.**
 
 TailNative maps a focused HTML + Tailwind CSS subset directly onto real **macOS AppKit** controls (`NSTextField`, `NSButton`, `NSSwitch`, `NSPopUpButton`, `NSScrollView`, `NSImageView`, SF Symbols, `CALayer`) via `purego` — no WebKit, no JS engine, no Node build step, and `CGO_ENABLED=0`.
@@ -84,7 +89,7 @@ app.Run(ui, s)
 - **Tags:** `div`, `section`, `h1`–`h3`, `p`, `span`, `label`, `input` (`type="password"`, `placeholder`), `textarea`, `button`, `checkbox`, `toggle` (`NSSwitch`), `select` (`NSPopUpButton`), `progress`, `img` (local files or `sf:<symbol>` SF Symbols)
 - **Tailwind subset:** `flex`, `flex-row`, `flex-col`, `flex-1`, `gap-*`, `p/px/py/pt/pr/pb/pl-*`, `w/h/min-w/min-h/max-w-*`, `w-full`, `h-full`, `items-*`, `justify-*`, `overflow-y-auto`, `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `opacity-*`, `hidden`, `dark:*`
 - **Zero-bloat template engine:** lightweight built-in `{{.Field}}`, `{{if [not] .Cond}}...{{else}}...{{end}}`, and `{{range .Slice}}...{{end}}` with automatic XML escaping (no `html/template`, `net/url`, or `encoding/json`)
-- **Native integration:** live window resize re-layout, automatic dark mode (`effectiveAppearance`), native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, `NSOpenPanel` (`app.PickFolder` / `app.PickFile`), thread-safe `app.Update()`, in-place view patching (5 fixed Objective-C callbacks total)
+- **Native integration:** live window resize re-layout, automatic dark mode (`effectiveAppearance` + `windowDidBecomeKey:`), Tailwind-styled primary buttons via `CALayer`, native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, `NSOpenPanel` (`app.PickFolder` / `app.PickFile`), race-free `app.Dispatch(fn)` for background goroutines, in-place view patching (6 fixed Objective-C callbacks total)
 
 ## What This Is NOT
 

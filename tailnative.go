@@ -31,6 +31,7 @@ type App struct {
 
 	mu            sync.Mutex
 	updatePending bool
+	queue         []func()
 	wakeFn        func()
 	pickerFn      func(title string, dir bool) string
 }
@@ -63,6 +64,34 @@ func (a *App) Update() {
 	}
 }
 
+// Dispatch runs fn on the UI thread and then re-renders the view.
+// Use this from background goroutines to mutate state without data races.
+func (a *App) Dispatch(fn func()) {
+	a.mu.Lock()
+	if fn != nil {
+		a.queue = append(a.queue, fn)
+	}
+	a.updatePending = true
+	wake := a.wakeFn
+	a.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+func (a *App) drainQueue() bool {
+	a.mu.Lock()
+	q := a.queue
+	a.queue = nil
+	pending := a.updatePending
+	a.updatePending = false
+	a.mu.Unlock()
+	for _, fn := range q {
+		fn()
+	}
+	return pending || len(q) > 0
+}
+
 // PickFolder opens a native folder selection dialog and returns "" if canceled.
 func (a *App) PickFolder(title string) string {
 	a.mu.Lock()
@@ -83,14 +112,6 @@ func (a *App) PickFile(title string) string {
 		return ""
 	}
 	return fn(title, false)
-}
-
-func (a *App) takeUpdate() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	v := a.updatePending
-	a.updatePending = false
-	return v
 }
 
 func (a *App) renderTree(dark bool) (*Node, error) {

@@ -115,10 +115,11 @@ func main() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		for range t.C {
-			if !s.Paused {
-				s.refresh()
-				app.Update()
-			}
+			app.Dispatch(func() {
+				if !s.Paused {
+					s.refresh()
+				}
+			})
 		}
 	}()
 

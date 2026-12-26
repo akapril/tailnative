@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/akapril/tailnative"
 )
@@ -64,7 +63,6 @@ type item struct {
 }
 
 type state struct {
-	mu          sync.Mutex
 	InputDir    string
 	InputLabel  string
 	MaxWidth    int
@@ -267,23 +265,26 @@ func main() {
 		go func() {
 			for i, it := range items {
 				dst := filepath.Join(outDir, it.Name)
-				_ = resizeOne(it.Path, dst, maxW)
-				s.mu.Lock()
-				s.Done = i + 1
-				s.Pct = float64(i+1) * 100 / float64(len(items))
-				s.PctLabel = fmt.Sprintf("%d / %d", i+1, len(items))
-				s.Summary = fmt.Sprintf("Processed %s", it.Name)
-				s.mu.Unlock()
-				app.Update()
+				err := resizeOne(it.Path, dst, maxW)
+				idx, name := i+1, it.Name
+				app.Dispatch(func() {
+					s.Done = idx
+					s.Pct = float64(idx) * 100 / float64(len(items))
+					s.PctLabel = fmt.Sprintf("%d / %d", idx, len(items))
+					if err != nil {
+						s.Summary = fmt.Sprintf("Failed %s: %v", name, err)
+					} else {
+						s.Summary = fmt.Sprintf("Processed %s", name)
+					}
+				})
 			}
-			s.mu.Lock()
-			s.Running = false
-			s.CanRun = true
-			s.Badge = "Done"
-			s.RunLabel = "Resize PNGs"
-			s.Summary = fmt.Sprintf("Saved %d PNGs to %s", len(items), filepath.Base(outDir))
-			s.mu.Unlock()
-			app.Update()
+			app.Dispatch(func() {
+				s.Running = false
+				s.CanRun = true
+				s.Badge = "Done"
+				s.RunLabel = "Resize PNGs"
+				s.Summary = fmt.Sprintf("Saved %d PNGs to %s", len(items), filepath.Base(outDir))
+			})
 		}()
 	})
 

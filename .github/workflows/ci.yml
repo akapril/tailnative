@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test & Vet (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test -v ./...
+          go vet ./...
+      - name: Race Detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race ./...
+      - name: Build Examples (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -ldflags="-s -w" -o /tmp/hello ./examples/01-hello
+          go build -trimpath -ldflags="-s -w" -o /tmp/imagekit ./examples/02-imagekit
+          go build -trimpath -ldflags="-s -w" -o /tmp/sysmon ./examples/03-sysmon
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon
