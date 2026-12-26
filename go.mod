@@ -1,4 +1,4 @@
-module github.com/tailnative/tailnative
+module github.com/akapril/tailnative
 
 go 1.25.0
 

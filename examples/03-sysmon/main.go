@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/tailnative/tailnative"
+	"github.com/akapril/tailnative"
 )
 
 const ui = `

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/tailnative/tailnative"
+	"github.com/akapril/tailnative"
 )
 
 const ui = `
