@@ -55,6 +55,16 @@ CGO_ENABLED=0 go run ./examples/03-sysmon --dark
 CGO_ENABLED=0 go run ./examples/04-menubar
 ```
 
+### Live Hot Reload (`--watch` + `//go:embed`)
+
+Keep your UI in a standalone `ui.html` file, embed it for single-binary production builds, and pass `--watch` during development to hot-reload the native AppKit window on every save (without losing Go state or restarting the app):
+
+```sh
+CGO_ENABLED=0 go run ./examples/01-hello --watch examples/01-hello/ui.html
+```
+
+Or load and watch directly in code with `app.RunFile("ui.html", state)`. Broken saves log `[tailnative] reload error` to stderr and keep the last valid native UI on screen.
+
 To enable `--screenshot <path>` (excluded from production builds to keep binaries small):
 
 ```sh
@@ -64,21 +74,9 @@ CGO_ENABLED=0 go run -tags tailnative_dev ./examples/02-imagekit --light --scree
 ## Example
 
 ```go
-const ui = `
-<div class="flex flex-col gap-4 p-5 bg-slate-50 dark:bg-slate-900">
-  <div class="flex flex-row items-center gap-3">
-    <img src="sf:sparkles" class="w-6 h-6 text-blue-600 dark:text-blue-400" />
-    <div class="flex flex-col flex-1">
-      <h1 class="text-lg font-bold text-slate-900 dark:text-white">TailNative</h1>
-      <p class="text-xs text-slate-500 dark:text-slate-400">Zero WebView · Zero CGO · Pure Go + AppKit</p>
-    </div>
-  </div>
-  <div class="flex flex-row items-center gap-2 p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-sm">
-    <input class="flex-1 text-sm" placeholder="Type your name..." value="{{.Name}}" on:change="setName" on:submit="greet" />
-    <button class="bg-blue-600 text-white rounded-md font-semibold text-sm" on:click="greet">Greet</button>
-  </div>
-  <span class="text-sm font-medium text-slate-700 dark:text-slate-200">{{.Greeting}}</span>
-</div>`
+// ui.html lives right next to main.go (see examples/01-hello/ui.html)
+//go:embed ui.html
+var ui string
 
 app := tailnative.New("TailNative Hello", 480, 220)
 app.On("setName", func(e tailnative.Event) { s.Name = e.Value })
@@ -96,8 +94,25 @@ app.Run(ui, s)
 ## What This Is NOT
 
 - **Not a browser.** Arbitrary HTML, CSS Grid spanning, keyframes, pseudo-elements, and JavaScript are intentionally out of scope.
-- **Not cross-platform yet.** v0.1 targets `darwin/arm64` only.
+- **Not cross-platform yet.** Targets `darwin/arm64` only.
 - **Not a replacement for Wails/Tauri/MyGo** if you need full web ecosystems or mature 3-OS production apps today.
+
+## Roadmap
+
+**Done**
+- Pure Go (`CGO_ENABLED=0`) AppKit driver via `purego`, zero WebView / zero helper processes
+- Focused HTML + Tailwind subset with live dark mode, `grid-cols-*`, menubar popovers, and `NSVisualEffectView` vibrancy
+- Race-free `app.Dispatch`, `//go:embed ui.html` support, and `--watch` / `app.RunFile` live hot reload
+
+**Next (driven by real issues & use cases)**
+- `.app` bundler helper (`Info.plist`, icon, ad-hoc codesign)
+- Drag & drop, `NSSavePanel`, global hotkeys, and virtualized lists (`NSTableView`)
+- Multi-window & native menu bar declarations
+- 10-second demo GIF comparing TailNative vs WKWebView launch & memory
+
+**Non-goals**
+- Full browser CSS/DOM parity or JavaScript runtime
+- Custom GPU widget rendering (staying on real AppKit keeps binaries ~2.5 MB and controls native)
 
 ## Development
 

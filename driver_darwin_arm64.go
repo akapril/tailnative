@@ -90,6 +90,12 @@ func (a *App) runPlatform() error {
 	a.quitFn = func() { h.closed = true }
 	a.mu.Unlock()
 
+	if a.watchPath != "" && !a.bench && a.shotPath == "" {
+		stop := make(chan struct{})
+		defer close(stop)
+		go watchFile(a.watchPath, defaultWatchInterval, stop, a.queueReload)
+	}
+
 	if a.menubar && a.shotPath == "" {
 		h.createMenubar()
 		h.dark = h.detectDark()
@@ -467,7 +473,19 @@ func (h *darwinHost) runLoopUntil(done <-chan struct{}) {
 		if ev != 0 {
 			send(h.app, "sendEvent:", ev)
 		}
-		if h.a.drainQueue() {
+		dirty := h.a.drainQueue()
+		if nextTpl, ok := h.a.takePendingTpl(); ok {
+			h.dark = h.detectDark()
+			if root, err := h.a.tryReloadTemplate(nextTpl, h.dark); err != nil {
+				fmt.Fprintf(os.Stderr, "[tailnative] reload error (%s): %v\n", h.a.watchPath, err)
+				if dirty {
+					_ = h.rerender(false)
+				}
+			} else {
+				h.commitTree(root, true)
+				fmt.Fprintf(os.Stderr, "[tailnative] reloaded %s\n", h.a.watchPath)
+			}
+		} else if dirty {
 			h.dark = h.detectDark()
 			_ = h.rerender(false)
 		}
@@ -485,7 +503,19 @@ func (h *darwinHost) waitAndScreenshot(path string, delay time.Duration) {
 		if ev != 0 {
 			send(h.app, "sendEvent:", ev)
 		}
-		if h.a.drainQueue() {
+		dirty := h.a.drainQueue()
+		if nextTpl, ok := h.a.takePendingTpl(); ok {
+			h.dark = h.detectDark()
+			if root, err := h.a.tryReloadTemplate(nextTpl, h.dark); err != nil {
+				fmt.Fprintf(os.Stderr, "[tailnative] reload error (%s): %v\n", h.a.watchPath, err)
+				if dirty {
+					_ = h.rerender(false)
+				}
+			} else {
+				h.commitTree(root, true)
+				fmt.Fprintf(os.Stderr, "[tailnative] reloaded %s\n", h.a.watchPath)
+			}
+		} else if dirty {
 			h.dark = h.detectDark()
 			_ = h.rerender(false)
 		}
@@ -593,12 +623,17 @@ func (h *darwinHost) rerender(force bool) error {
 	if err != nil {
 		return err
 	}
+	h.commitTree(root, force)
+	return nil
+}
+
+func (h *darwinHost) commitTree(root *Node, force bool) {
 	Layout(root, h.width, h.height)
 	h.root = root
 
 	if !force && h.tree != nil && canPatch(h.tree, root) {
 		h.patch(h.tree, root)
-		return nil
+		return
 	}
 
 	// Rebuild content subviews cleanly.
@@ -608,7 +643,6 @@ func (h *darwinHost) rerender(force bool) error {
 	if h.win != 0 && root.Style.Bg.Set && !h.a.vibrancy && !root.Style.BackdropBlur {
 		send(h.win, "setBackgroundColor:", nsColor(root.Style.Bg))
 	}
-	return nil
 }
 
 func (h *darwinHost) clearSubviews(parent id) {

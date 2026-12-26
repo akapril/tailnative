@@ -2,6 +2,7 @@ package tailnative
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"sync"
 )
@@ -32,10 +33,13 @@ type App struct {
 	bench      bool
 	shotPath   string
 	shotDelay  int
+	watchPath  string
 
-	mu             sync.Mutex
-	updatePending  bool
-	queue          []func()
+	mu            sync.Mutex
+	updatePending bool
+	hasPendingTpl bool
+	pendingTpl    string
+	queue         []func()
 	wakeFn         func()
 	pickerFn       func(title string, dir bool) string
 	mbTitleFn      func(title string)
@@ -71,6 +75,13 @@ func (a *App) Menubar(icon, title string) *App {
 // Vibrancy enables macOS frosted-glass NSVisualEffectView behind the window/popover.
 func (a *App) Vibrancy(enabled bool) *App {
 	a.vibrancy = enabled
+	return a
+}
+
+// Watch enables live hot reload from path when the file changes on disk.
+// Can also be passed at runtime via --watch <path>.
+func (a *App) Watch(path string) *App {
+	a.watchPath = path
 	return a
 }
 
@@ -156,12 +167,63 @@ func (a *App) PickFile(title string) string {
 	return fn(title, false)
 }
 
+func (a *App) queueReload(next string) {
+	a.mu.Lock()
+	a.pendingTpl = next
+	a.hasPendingTpl = true
+	a.updatePending = true
+	wake := a.wakeFn
+	a.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+func (a *App) takePendingTpl() (string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.hasPendingTpl {
+		return "", false
+	}
+	tpl := a.pendingTpl
+	a.pendingTpl = ""
+	a.hasPendingTpl = false
+	return tpl, true
+}
+
+func (a *App) tryReloadTemplate(next string, dark bool) (*Node, error) {
+	rendered, err := renderTemplate(next, a.data)
+	if err != nil {
+		return nil, err
+	}
+	root, err := ParseHTML(rendered, dark)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return nil, fmt.Errorf("template produced no root element")
+	}
+	a.tpl = next
+	return root, nil
+}
+
 func (a *App) renderTree(dark bool) (*Node, error) {
 	rendered, err := renderTemplate(a.tpl, a.data)
 	if err != nil {
 		return nil, err
 	}
 	return ParseHTML(rendered, dark)
+}
+
+// RunFile reads an HTML template from path, enables live hot reload on save,
+// and enters the OS event loop.
+func (a *App) RunFile(path string, data any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read template %s: %w", path, err)
+	}
+	a.watchPath = path
+	return a.Run(string(b), data)
 }
 
 // Run parses the template, opens the native window, and enters the OS event loop.
@@ -172,6 +234,7 @@ func (a *App) Run(tpl string, data any) error {
 	bench := fs.Bool("bench", false, "print READY pid=<pid> and exit when stdin closes")
 	shot := fs.String("screenshot", "", "capture window screenshot to path and exit")
 	shotDelay := fs.Int("screenshot-delay-ms", 250, "delay before screenshot capture")
+	watch := fs.String("watch", "", "watch HTML template file and hot-reload on save")
 	_ = fs.Parse(os.Args[1:])
 
 	if *dark {
@@ -182,6 +245,16 @@ func (a *App) Run(tpl string, data any) error {
 	a.bench = *bench
 	a.shotPath = *shot
 	a.shotDelay = *shotDelay
+	if *watch != "" {
+		a.watchPath = *watch
+	}
+	if a.watchPath != "" {
+		b, err := os.ReadFile(a.watchPath)
+		if err != nil {
+			return fmt.Errorf("read watch template %s: %w", a.watchPath, err)
+		}
+		tpl = string(b)
+	}
 
 	a.tpl = tpl
 	a.data = data
