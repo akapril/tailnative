@@ -74,5 +74,6 @@ type Style struct {
 	JustifyCenter  bool
 	JustifyEnd     bool
 	ScrollY        bool
+	WrapText       bool
 	Hidden         bool
 }

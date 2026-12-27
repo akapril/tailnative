@@ -141,6 +141,8 @@ func applyToken(s *Style, tok string) {
 		s.FullHeight = true
 	case "truncate":
 		s.Truncate = true
+	case "whitespace-pre-wrap", "break-words":
+		s.WrapText = true
 	case "font-mono":
 		s.Mono = true
 	case "font-normal":

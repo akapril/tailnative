@@ -86,6 +86,7 @@ func (a *App) runPlatform() error {
 	a.mu.Lock()
 	a.wakeFn = h.wake
 	a.pickerFn = h.pickPath
+	a.saveFn = h.savePath
 	a.mbTitleFn = h.setMenubarTitle
 	a.quitFn = func() { h.closed = true }
 	a.mu.Unlock()
@@ -220,6 +221,10 @@ func (h *darwinHost) initAppKit() error {
 		}},
 		{Cmd: selector("control:textView:doCommandBySelector:"), Fn: func(self id, cmd sel, control, tv id, command sel) bool {
 			if activeHost != nil && command == selector("insertNewline:") {
+				if b, ok := activeHost.byView[control]; ok && b.node.Tag == "textarea" {
+					send(tv, "insertNewlineIgnoringFieldEditor:", control)
+					return true
+				}
 				return activeHost.handleSubmit(control)
 			}
 			return false
@@ -443,6 +448,60 @@ func (h *darwinHost) pickPath(title string, dir bool) string {
 	return str(send(url, "path"))
 }
 
+func (h *darwinHost) savePath(title, defaultName string) string {
+	panel := send(class("NSSavePanel"), "savePanel")
+	if title != "" {
+		send(panel, "setTitle:", ns(title))
+	}
+	if defaultName != "" {
+		send(panel, "setNameFieldStringValue:", ns(defaultName))
+	}
+	res := objc.Send[int](panel, selector("runModal"))
+	if res != 1 { // NSModalResponseOK
+		return ""
+	}
+	url := send(panel, "URL")
+	if url == 0 {
+		return ""
+	}
+	return str(send(url, "path"))
+}
+
+func (h *darwinHost) handleKeyEvent(ev id) bool {
+	if ev == 0 || len(h.a.keyHandlers) == 0 {
+		return false
+	}
+	if objc.Send[uintptr](ev, selector("type")) != 10 { // NSEventTypeKeyDown
+		return false
+	}
+	flags := objc.Send[uintptr](ev, selector("modifierFlags"))
+	const modifierMask = (1 << 18) | (1 << 19) | (1 << 20) // Ctrl | Option | Command
+	if flags&modifierMask != 0 {
+		return false
+	}
+	if h.win != 0 {
+		if fr := send(h.win, "firstResponder"); fr != 0 {
+			if objc.Send[bool](fr, selector("isKindOfClass:"), class("NSTextView")) ||
+				objc.Send[bool](fr, selector("isKindOfClass:"), class("NSTextField")) {
+				return false
+			}
+		}
+	}
+	chars := str(send(ev, "charactersIgnoringModifiers"))
+	if chars == "" {
+		return false
+	}
+	key := strings.ToLower(chars)
+	if chars == " " {
+		key = "space"
+	}
+	if !h.a.dispatchKey(key) {
+		return false
+	}
+	_ = h.rerender(false)
+	return true
+}
+
 func (h *darwinHost) drainEvents(max int) {
 	p := send(class("NSAutoreleasePool"), "new")
 	defer send(p, "drain")
@@ -471,7 +530,9 @@ func (h *darwinHost) runLoopUntil(done <-chan struct{}) {
 			^uintptr(0), send(class("NSDate"), "dateWithTimeIntervalSinceNow:", 0.05),
 			ns("kCFRunLoopDefaultMode"), true)
 		if ev != 0 {
-			send(h.app, "sendEvent:", ev)
+			if !h.handleKeyEvent(ev) {
+				send(h.app, "sendEvent:", ev)
+			}
 		}
 		dirty := h.a.drainQueue()
 		if nextTpl, ok := h.a.takePendingTpl(); ok {
@@ -501,7 +562,9 @@ func (h *darwinHost) waitAndScreenshot(path string, delay time.Duration) {
 			^uintptr(0), send(class("NSDate"), "dateWithTimeIntervalSinceNow:", 0.02),
 			ns("kCFRunLoopDefaultMode"), true)
 		if ev != 0 {
-			send(h.app, "sendEvent:", ev)
+			if !h.handleKeyEvent(ev) {
+				send(h.app, "sendEvent:", ev)
+			}
 		}
 		dirty := h.a.drainQueue()
 		if nextTpl, ok := h.a.takePendingTpl(); ok {
@@ -553,7 +616,7 @@ func (h *darwinHost) handleAction(sender id) {
 	switch b.node.Tag {
 	case "button":
 		if name, ok := b.events["click"]; ok {
-			ev = Event{Name: name}
+			ev = Event{Name: name, Value: b.node.Value}
 			if fn, exists := h.a.handlers[name]; exists {
 				fn(ev)
 				triggered = true
@@ -737,6 +800,16 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		}
 		send(b.view, "setState:", uintptr(state))
 		send(b.view, "setEnabled:", !n.Disabled)
+	case "select":
+		if prev.Options != n.Options {
+			send(b.view, "removeAllItems")
+			for _, opt := range splitSelectOptions(n.Options) {
+				send(b.view, "addItemWithTitle:", ns(opt))
+			}
+		}
+		if n.Value != "" && (prev.Value != n.Value || prev.Options != n.Options) {
+			send(b.view, "selectItemWithTitle:", ns(n.Value))
+		}
 	case "progress":
 		if b.extra != 0 {
 			pct := max(0, min(1, n.Progress/100))
@@ -811,6 +884,9 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		}
 		if n.Style.Truncate {
 			send(tf, "setLineBreakMode:", uintptr(4)) // NSLineBreakByTruncatingTail
+		} else if n.Style.WrapText {
+			send(tf, "setUsesSingleLineMode:", false)
+			send(tf, "setLineBreakMode:", uintptr(0)) // NSLineBreakByWordWrapping
 		}
 		if n.Style.Align > 0 {
 			send(tf, "setAlignment:", uintptr(n.Style.Align))
@@ -842,6 +918,8 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		tf := send(send(class("NSTextField"), "alloc"), "initWithFrame:", frame)
 		send(tf, "setEditable:", true)
 		send(tf, "setBezeled:", true)
+		send(tf, "setUsesSingleLineMode:", false)
+		send(tf, "setLineBreakMode:", uintptr(0)) // NSLineBreakByWordWrapping
 		send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 		send(tf, "setDelegate:", h.target)
 		if n.Placeholder != "" {
@@ -913,11 +991,8 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 	case "select":
 		pop := send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", frame, false)
 		send(pop, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
-		for _, opt := range strings.Split(n.Options, "|") {
-			opt = strings.TrimSpace(opt)
-			if opt != "" {
-				send(pop, "addItemWithTitle:", ns(opt))
-			}
+		for _, opt := range splitSelectOptions(n.Options) {
+			send(pop, "addItemWithTitle:", ns(opt))
 		}
 		if n.Value != "" {
 			send(pop, "selectItemWithTitle:", ns(n.Value))

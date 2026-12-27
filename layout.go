@@ -1,6 +1,9 @@
 package tailnative
 
-import "unicode/utf8"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // Layout computes logical-point rectangles (top-left origin) for the tree.
 func Layout(root *Node, width, height float64) {
@@ -26,6 +29,33 @@ func textAdvance(s string, size float64, mono bool) float64 {
 		}
 	}
 	return w
+}
+
+func wrappedLineCount(text string, availW, fontSize float64, mono bool) int {
+	if text == "" {
+		return 1
+	}
+	lines := strings.Split(text, "\n")
+	if availW <= fontSize {
+		return len(lines)
+	}
+	total := 0
+	for _, line := range lines {
+		if line == "" {
+			total++
+			continue
+		}
+		w := textAdvance(line, fontSize, mono)
+		n := int((w + availW - 1) / availW)
+		if n < 1 {
+			n = 1
+		}
+		total += n
+	}
+	if total < 1 {
+		return 1
+	}
+	return total
 }
 
 func intrinsicHeight(n *Node, availW float64) float64 {
@@ -57,7 +87,12 @@ func intrinsicHeight(n *Node, availW float64) float64 {
 		}
 		return 24
 	case "h1", "h2", "h3", "p", "span", "label":
-		return s.FontSize*1.42 + s.PadTop + s.PadBottom
+		lines := 1
+		if s.WrapText {
+			inner := max(0, availW-s.PadLeft-s.PadRight-4)
+			lines = wrappedLineCount(n.Text, inner, s.FontSize, s.Mono)
+		}
+		return float64(lines)*s.FontSize*1.42 + s.PadTop + s.PadBottom
 	}
 	if len(n.Children) == 0 {
 		return max(s.MinHeight, s.PadTop+s.PadBottom)

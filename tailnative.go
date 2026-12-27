@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -22,8 +23,9 @@ type App struct {
 	title      string
 	width      float64
 	height     float64
-	handlers   map[string]Handler
-	tpl        string
+	handlers    map[string]Handler
+	keyHandlers map[string]Handler
+	tpl         string
 	data       any
 	darkMode   string // "auto", "dark", "light"
 	menubar    bool
@@ -42,6 +44,7 @@ type App struct {
 	queue         []func()
 	wakeFn         func()
 	pickerFn       func(title string, dir bool) string
+	saveFn         func(title, defaultName string) string
 	mbTitleFn      func(title string)
 	quitFn         func()
 }
@@ -49,11 +52,12 @@ type App struct {
 // New creates an application window with the given title and initial size (points).
 func New(title string, width, height float64) *App {
 	return &App{
-		title:    title,
-		width:    width,
-		height:   height,
-		handlers: map[string]Handler{},
-		darkMode: "auto",
+		title:       title,
+		width:       width,
+		height:      height,
+		handlers:    map[string]Handler{},
+		keyHandlers: map[string]Handler{},
+		darkMode:    "auto",
 	}
 }
 
@@ -61,6 +65,40 @@ func New(title string, width, height float64) *App {
 func (a *App) On(name string, fn Handler) *App {
 	a.handlers[name] = fn
 	return a
+}
+
+// OnKey registers a window-level keyboard shortcut callback (e.g. "space", "1", "z").
+// Shortcuts are ignored while a text input or textarea has editing focus.
+func (a *App) OnKey(key string, fn Handler) *App {
+	k := strings.ToLower(strings.TrimSpace(key))
+	if k != "" {
+		a.keyHandlers[k] = fn
+	}
+	return a
+}
+
+func (a *App) dispatchKey(key string) bool {
+	fn, ok := a.keyHandlers[strings.ToLower(key)]
+	if !ok || fn == nil {
+		return false
+	}
+	fn(Event{Name: strings.ToLower(key)})
+	return true
+}
+
+func splitSelectOptions(raw string) []string {
+	sep := "|"
+	if strings.Contains(raw, "\n") {
+		sep = "\n"
+	}
+	var out []string
+	for _, opt := range strings.Split(raw, sep) {
+		opt = strings.TrimSpace(opt)
+		if opt != "" {
+			out = append(out, opt)
+		}
+	}
+	return out
 }
 
 // Menubar configures the app as a macOS status bar popover utility.
@@ -165,6 +203,17 @@ func (a *App) PickFile(title string) string {
 		return ""
 	}
 	return fn(title, false)
+}
+
+// SaveFile opens a native save dialog and returns "" if canceled.
+func (a *App) SaveFile(title, defaultName string) string {
+	a.mu.Lock()
+	fn := a.saveFn
+	a.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	return fn(title, defaultName)
 }
 
 func (a *App) queueReload(next string) {

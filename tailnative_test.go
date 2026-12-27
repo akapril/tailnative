@@ -187,3 +187,52 @@ func TestGridColsLayout(t *testing.T) {
 		t.Fatalf("row 2 geometry wrong: c=%+v d=%+v", c, d)
 	}
 }
+
+func TestWrapTextHeight(t *testing.T) {
+	src := `<div class="flex flex-col p-2">
+		<p class="text-sm whitespace-pre-wrap">第一行内容比较长用于测试自动换行是否生效
+第二行
+第三行</p>
+	</div>`
+	root, err := ParseHTML(src, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !root.Children[0].Style.WrapText {
+		t.Fatalf("expected WrapText=true, got %+v", root.Children[0].Style)
+	}
+	Layout(root, 200, 400)
+	p := root.Children[0]
+	singleLine := p.Style.FontSize * 1.42
+	if p.H <= 2*singleLine {
+		t.Fatalf("expected wrapped height > %v, got %v", 2*singleLine, p.H)
+	}
+}
+
+func TestSplitSelectOptions(t *testing.T) {
+	gotPipe := splitSelectOptions("a|b|c")
+	if len(gotPipe) != 3 || gotPipe[0] != "a" || gotPipe[2] != "c" {
+		t.Fatalf("unexpected pipe split: %v", gotPipe)
+	}
+	gotNL := splitSelectOptions("Deck | 1\nDeck | 2\n")
+	if len(gotNL) != 2 || gotNL[0] != "Deck | 1" || gotNL[1] != "Deck | 2" {
+		t.Fatalf("unexpected newline split: %v", gotNL)
+	}
+}
+
+func TestOnKeyDispatchAndButtonValue(t *testing.T) {
+	a := New("test", 100, 100)
+	var gotKey string
+	a.OnKey("Space", func(ev Event) {
+		gotKey = ev.Name
+	})
+	if !a.dispatchKey("space") {
+		t.Fatal("expected space key to be handled")
+	}
+	if gotKey != "space" {
+		t.Fatalf("expected event name space, got %q", gotKey)
+	}
+	if a.dispatchKey("x") {
+		t.Fatal("expected unregistered key to return false")
+	}
+}
