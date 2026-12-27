@@ -475,7 +475,7 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 		return false
 	}
 	flags := objc.Send[uintptr](ev, selector("modifierFlags"))
-	const modifierMask = (1 << 18) | (1 << 19) | (1 << 20) // Ctrl | Option | Command
+	const modifierMask = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) // Shift | Ctrl | Option | Command
 	if flags&modifierMask != 0 {
 		return false
 	}

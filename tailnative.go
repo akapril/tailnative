@@ -18,13 +18,18 @@ type Event struct {
 // Handler handles a named template event (on:click, on:change, on:toggle, on:submit).
 type Handler func(Event)
 
+type keyBinding struct {
+	active func() bool
+	fn     Handler
+}
+
 // App owns one native window bound to an HTML/Tailwind-subset template.
 type App struct {
-	title      string
-	width      float64
-	height     float64
+	title       string
+	width       float64
+	height      float64
 	handlers    map[string]Handler
-	keyHandlers map[string]Handler
+	keyHandlers map[string]keyBinding
 	tpl         string
 	data       any
 	darkMode   string // "auto", "dark", "light"
@@ -56,7 +61,7 @@ func New(title string, width, height float64) *App {
 		width:       width,
 		height:      height,
 		handlers:    map[string]Handler{},
-		keyHandlers: map[string]Handler{},
+		keyHandlers: map[string]keyBinding{},
 		darkMode:    "auto",
 	}
 }
@@ -70,19 +75,28 @@ func (a *App) On(name string, fn Handler) *App {
 // OnKey registers a window-level keyboard shortcut callback (e.g. "space", "1", "z").
 // Shortcuts are ignored while a text input or textarea has editing focus.
 func (a *App) OnKey(key string, fn Handler) *App {
+	return a.OnKeyWhen(key, nil, fn)
+}
+
+// OnKeyWhen registers a conditional keyboard shortcut callback. When active returns false,
+// the event is NOT consumed and no re-render occurs.
+func (a *App) OnKeyWhen(key string, active func() bool, fn Handler) *App {
 	k := strings.ToLower(strings.TrimSpace(key))
-	if k != "" {
-		a.keyHandlers[k] = fn
+	if k != "" && fn != nil {
+		a.keyHandlers[k] = keyBinding{active: active, fn: fn}
 	}
 	return a
 }
 
 func (a *App) dispatchKey(key string) bool {
-	fn, ok := a.keyHandlers[strings.ToLower(key)]
-	if !ok || fn == nil {
+	kb, ok := a.keyHandlers[strings.ToLower(key)]
+	if !ok || kb.fn == nil {
 		return false
 	}
-	fn(Event{Name: strings.ToLower(key)})
+	if kb.active != nil && !kb.active() {
+		return false
+	}
+	kb.fn(Event{Name: strings.ToLower(key)})
 	return true
 }
 

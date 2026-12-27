@@ -1,6 +1,9 @@
 package tailnative
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseAndStyleDark(t *testing.T) {
 	src := `<div class="flex flex-col gap-3 p-4 bg-white dark:bg-slate-900">
@@ -234,5 +237,22 @@ func TestOnKeyDispatchAndButtonValue(t *testing.T) {
 	}
 	if a.dispatchKey("x") {
 		t.Fatal("expected unregistered key to return false")
+	}
+
+	// Conditional key handler must not consume when inactive.
+	active := false
+	called := 0
+	a.OnKeyWhen("1", func() bool { return active }, func(Event) { called++ })
+	if a.dispatchKey("1") || called != 0 {
+		t.Fatalf("expected inactive OnKeyWhen not to consume or invoke, called=%d", called)
+	}
+	active = true
+	if !a.dispatchKey("1") || called != 1 {
+		t.Fatalf("expected active OnKeyWhen to consume and invoke, called=%d", called)
+	}
+
+	// Float ceil boundary: w=200.9, availW=200 -> 2 lines (not 1).
+	if got := wrappedLineCount(strings.Repeat("a", 28), 200, 13, false); got < 2 {
+		t.Fatalf("expected >= 2 lines for 203.84px text in 200px, got %d", got)
 	}
 }

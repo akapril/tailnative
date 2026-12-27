@@ -1,6 +1,7 @@
 package tailnative
 
 import (
+	"math"
 	"strings"
 	"unicode/utf8"
 )
@@ -46,7 +47,7 @@ func wrappedLineCount(text string, availW, fontSize float64, mono bool) int {
 			continue
 		}
 		w := textAdvance(line, fontSize, mono)
-		n := int((w + availW - 1) / availW)
+		n := int(math.Ceil(w / availW))
 		if n < 1 {
 			n = 1
 		}
