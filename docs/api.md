@@ -74,7 +74,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | SF Symbols (`sf:*`) | ✅ | Skipped | Fallback icon | Skipped | ✅ |
 | Dark mode | ✅ (live) | ✅ (DWM title bar + dark controls) | ✅ (`GTK_THEME` + root CSS) | ✅ (live `onConfigurationChanged`) | ✅ |
 | Rounded colored `progress` | ✅ | ✅ (owner-draw) | ✅ (CSS trough/progress) | ✅ (`LayerDrawable`) | ✅ |
-| Focus & cursor preservation on re-render | ✅ (in-place patch) | ✅ (`EM_GETSEL`/`EM_SETSEL`) | ✅ (`GtkEditable`/`GtkTextBuffer`) | ✅ (`tag` + selection) | — |
+| Focus & cursor preservation on re-render | ✅ (in-place patch) | ✅ (`Reconciler` in-place + `EM_GETSEL`) | ✅ (`Reconciler` in-place + cursor) | ✅ (`Session` in-place patch) | — |
 | `overflow-y-auto` virtualization (`>24` rows) | ✅ | Scrollable | Scrollable | ✅ (`160dp` overscan) | Scrollable |
 | `on:click` on non-buttons | ✅ | ✅ (`SS_NOTIFY` / `WM_LBUTTONUP`) | ✅ (`GtkEventBox`) | ✅ | ✅ |
 | `OnKey` / `OnKeyWhen` | ✅ | ✅ (incl. `WM_SYSKEYDOWN`) | ✅ (`key-press-event`) | — | — |

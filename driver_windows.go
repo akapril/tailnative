@@ -359,6 +359,7 @@ type winCachedBitmap struct {
 type winControl struct {
 	hwnd       uintptr
 	id         uint16
+	nodeID     uint32
 	node       *Node
 	events     map[string]string
 	scrollY    int32
@@ -406,6 +407,8 @@ type winHost struct {
 	ctrls       []*winControl
 	byHwnd      map[uintptr]*winControl
 	byID        map[uint16]*winControl
+	byNodeID    map[uint32]*winControl
+	rec         Reconciler
 	menuActions map[uint16]func()
 	subWins     []*winSubWindow
 	fontCache   map[winFontKey]uintptr
@@ -475,6 +478,7 @@ func (winDriver) run(host hostController) error {
 		nextID:      100,
 		byHwnd:      map[uintptr]*winControl{},
 		byID:        map[uint16]*winControl{},
+		byNodeID:    map[uint32]*winControl{},
 		menuActions: map[uint16]func(){},
 		fontCache:   map[winFontKey]uintptr{},
 		brushCache:  map[uint32]uintptr{},
@@ -765,8 +769,200 @@ func (h *winHost) clearControls(list []*winControl) {
 	for _, c := range list {
 		delete(h.byHwnd, c.hwnd)
 		delete(h.byID, c.id)
+		if c.nodeID > 0 {
+			delete(h.byNodeID, c.nodeID)
+		}
 		if c.hwnd != 0 {
 			procDestroyWindow.Call(c.hwnd)
+		}
+	}
+}
+
+func findReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
+	if root == nil {
+		return nil
+	}
+	if root.ID == id {
+		return root
+	}
+	for _, c := range root.Children {
+		if got := findReconciledNode(c, id); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+func (h *winHost) removeControlByNodeID(id uint32) {
+	c, ok := h.byNodeID[id]
+	if !ok {
+		return
+	}
+	delete(h.byNodeID, id)
+	delete(h.byHwnd, c.hwnd)
+	delete(h.byID, c.id)
+	for i, cur := range h.ctrls {
+		if cur == c {
+			h.ctrls = append(h.ctrls[:i], h.ctrls[i+1:]...)
+			break
+		}
+	}
+	if c.hwnd != 0 {
+		procDestroyWindow.Call(c.hwnd)
+	}
+}
+
+func (h *winHost) patchWinControl(c *winControl, n *Node) {
+	old := c.node
+	c.node = n
+	c.events = n.Events
+	c.boxStyle = n.Style
+
+	if n.Style.TextColor.Set {
+		c.textRGB = rgbRef(n.Style.TextColor)
+	} else if h.dark {
+		c.textRGB = rgbRef(Color{0.945, 0.961, 0.976, 1, true})
+	} else {
+		c.textRGB = rgbRef(Color{0.059, 0.090, 0.165, 1, true})
+	}
+	if n.Style.Bg.Set && n.Style.Bg.A > 0.01 {
+		c.bgBrush = h.getBrush(n.Style.Bg)
+	} else {
+		c.bgBrush = 0
+	}
+
+	if old.X != n.X || old.Y != n.Y || old.W != n.W || old.H != n.H {
+		x := int32(h.scale(n.X))
+		y := int32(h.scale(n.Y))
+		w := int32(max(1, h.scale(n.W)))
+		ht := int32(max(1, h.scale(n.H)))
+		procSetWindowPos.Call(c.hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), swpNoZOrder|swpNoActivate)
+	}
+
+	switch n.Tag {
+	case "h1", "h2", "h3", "p", "span", "label":
+		if c.isBadge {
+			procInvalidateRect.Call(c.hwnd, 0, 0)
+		} else if old.Text != n.Text {
+			procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16(n.Text))))
+		} else {
+			procInvalidateRect.Call(c.hwnd, 0, 0)
+		}
+	case "button":
+		if old.Text != n.Text {
+			procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16(n.Text))))
+		}
+		if old.Disabled != n.Disabled {
+			if n.Disabled {
+				procEnableWindow.Call(c.hwnd, 0)
+			} else {
+				procEnableWindow.Call(c.hwnd, 1)
+			}
+		}
+		procInvalidateRect.Call(c.hwnd, 0, 0)
+	case "checkbox", "toggle":
+		if old.Text != n.Text {
+			procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16(n.Text))))
+		}
+		if old.Checked != n.Checked {
+			chk := uintptr(0)
+			if n.Checked {
+				chk = bstChecked
+			}
+			procSendMessageW.Call(c.hwnd, bmSetCheck, chk, 0)
+		}
+		if old.Disabled != n.Disabled {
+			if n.Disabled {
+				procEnableWindow.Call(c.hwnd, 0)
+			} else {
+				procEnableWindow.Call(c.hwnd, 1)
+			}
+		}
+	case "input":
+		if readHwndText(c.hwnd) != n.Value {
+			procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16(n.Value))))
+		}
+		if old.Disabled != n.Disabled {
+			if n.Disabled {
+				procEnableWindow.Call(c.hwnd, 0)
+			} else {
+				procEnableWindow.Call(c.hwnd, 1)
+			}
+		}
+	case "textarea":
+		if readHwndText(c.hwnd) != n.Value {
+			procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16(winCRLF(n.Value)))))
+		}
+		if old.Disabled != n.Disabled {
+			if n.Disabled {
+				procEnableWindow.Call(c.hwnd, 0)
+			} else {
+				procEnableWindow.Call(c.hwnd, 1)
+			}
+		}
+	case "select":
+		if old.Options != n.Options {
+			procSendMessageW.Call(c.hwnd, cbResetContent, 0, 0)
+			selIdx := -1
+			for i, opt := range splitSelectOptions(n.Options) {
+				procSendMessageW.Call(c.hwnd, cbAddString, 0, uintptr(unsafe.Pointer(u16(opt))))
+				if opt == n.Value {
+					selIdx = i
+				}
+			}
+			if selIdx >= 0 {
+				procSendMessageW.Call(c.hwnd, cbSetCurSel, uintptr(selIdx), 0)
+			}
+		} else if old.Value != n.Value {
+			for i, opt := range splitSelectOptions(n.Options) {
+				if opt == n.Value {
+					procSendMessageW.Call(c.hwnd, cbSetCurSel, uintptr(i), 0)
+					break
+				}
+			}
+		}
+		if old.Disabled != n.Disabled {
+			if n.Disabled {
+				procEnableWindow.Call(c.hwnd, 0)
+			} else {
+				procEnableWindow.Call(c.hwnd, 1)
+			}
+		}
+	case "progress":
+		procInvalidateRect.Call(c.hwnd, 0, 0)
+	case "img":
+		if old.Src != n.Src {
+			c.imgPath = n.Src
+			procInvalidateRect.Call(c.hwnd, 0, 0)
+		}
+	default:
+		procInvalidateRect.Call(c.hwnd, 0, 0)
+	}
+}
+
+func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
+	for _, op := range ops {
+		switch op.Op {
+		case PatchRemove:
+			h.removeControlByNodeID(op.ID)
+		case PatchUpdate:
+			if c, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
+				h.patchWinControl(c, op.Node)
+			}
+		case PatchCreate:
+			parent := h.byNodeID[op.ParentID]
+			if parent == nil {
+				continue
+			}
+			sub := findReconciledNode(rn, op.ID)
+			if sub == nil {
+				continue
+			}
+			pbg := parent.parentBg
+			if parent.boxStyle.Bg.Set && parent.boxStyle.Bg.A > 0.5 {
+				pbg = parent.boxStyle.Bg
+			}
+			h.mountReconciled(parent.hwnd, nil, sub, pbg, &h.ctrls)
 		}
 	}
 }
@@ -784,36 +980,42 @@ func (h *winHost) rerender() error {
 		return err
 	}
 	if root != nil {
-		// Preserve focused EDIT identity & caret across full re-renders.
-		focusOrd := 0
-		var selStart, selEnd uint32
-		if focus, _, _ := procGetFocus.Call(); focus != 0 {
-			if fc, ok := h.byHwnd[focus]; ok && fc.subWin == nil && fc.editOrd > 0 {
-				focusOrd = fc.editOrd
-				procSendMessageW.Call(focus, emGetSel, uintptr(unsafe.Pointer(&selStart)), uintptr(unsafe.Pointer(&selEnd)))
-			}
-		}
 		Layout(root, h.width, h.height)
-		h.root = root
-		h.clearControls(h.ctrls)
-		h.ctrls = nil
-		h.editSeq = 0
-		baseBg := h.defaultBg()
-		if root.Style.Bg.Set && root.Style.Bg.A > 0.5 {
-			baseBg = root.Style.Bg
-		}
-		h.mountTree(h.mainHwnd, nil, root, baseBg, &h.ctrls)
-		if focusOrd > 0 {
-			for _, c := range h.ctrls {
-				if c.editOrd == focusOrd && c.hwnd != 0 {
-					procSetFocus.Call(c.hwnd)
-					procSendMessageW.Call(c.hwnd, emSetSel, uintptr(selStart), uintptr(selEnd))
-					break
+		ops, rn := h.rec.Reconcile(root)
+		if len(ops) > 0 {
+			h.root = root
+			if len(ops) == 1 && ops[0].Op == PatchReplace {
+				focusOrd := 0
+				var selStart, selEnd uint32
+				if focus, _, _ := procGetFocus.Call(); focus != 0 {
+					if fc, ok := h.byHwnd[focus]; ok && fc.subWin == nil && fc.editOrd > 0 {
+						focusOrd = fc.editOrd
+						procSendMessageW.Call(focus, emGetSel, uintptr(unsafe.Pointer(&selStart)), uintptr(unsafe.Pointer(&selEnd)))
+					}
 				}
+				h.clearControls(h.ctrls)
+				h.ctrls = nil
+				h.editSeq = 0
+				baseBg := h.defaultBg()
+				if root.Style.Bg.Set && root.Style.Bg.A > 0.5 {
+					baseBg = root.Style.Bg
+				}
+				h.mountReconciled(h.mainHwnd, nil, rn, baseBg, &h.ctrls)
+				if focusOrd > 0 {
+					for _, c := range h.ctrls {
+						if c.editOrd == focusOrd && c.hwnd != 0 {
+							procSetFocus.Call(c.hwnd)
+							procSendMessageW.Call(c.hwnd, emSetSel, uintptr(selStart), uintptr(selEnd))
+							break
+						}
+					}
+				}
+				// RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+				procRedrawWindow.Call(h.mainHwnd, 0, 0, 0x0185)
+			} else {
+				h.applyWinOps(ops, rn)
 			}
 		}
-		// RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
-		procRedrawWindow.Call(h.mainHwnd, 0, 0, 0x0185)
 	}
 	for _, sw := range h.subWins {
 		h.renderSubWindow(sw)
@@ -821,7 +1023,18 @@ func (h *winHost) rerender() error {
 	return nil
 }
 
+func (h *winHost) mountReconciled(parent uintptr, sw *winSubWindow, rn *ReconciledNode, parentBg Color, dst *[]*winControl) {
+	if rn == nil || rn.Node == nil || rn.Node.Style.Hidden {
+		return
+	}
+	h.mountNode(parent, sw, rn.Node, rn, parentBg, dst)
+}
+
 func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg Color, dst *[]*winControl) {
+	h.mountNode(parent, sw, n, nil, parentBg, dst)
+}
+
+func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *ReconciledNode, parentBg Color, dst *[]*winControl) {
 	if n == nil || n.Style.Hidden {
 		return
 	}
@@ -833,6 +1046,9 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 
 	var hwnd uintptr
 	ctrl := &winControl{id: cid, node: n, events: n.Events, subWin: sw, boxStyle: n.Style, parentBg: parentBg}
+	if rn != nil && sw == nil {
+		ctrl.nodeID = rn.ID
+	}
 	if n.Style.TextColor.Set {
 		ctrl.textRGB = rgbRef(n.Style.TextColor)
 	} else if h.dark {
@@ -859,6 +1075,9 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 			*dst = append(*dst, ctrl)
 			h.byHwnd[hwnd] = ctrl
 			h.byID[cid] = ctrl
+			if ctrl.nodeID > 0 {
+				h.byNodeID[ctrl.nodeID] = ctrl
+			}
 			return
 		}
 		style := uintptr(wsChild | wsVisible)
@@ -928,6 +1147,9 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 		*dst = append(*dst, ctrl)
 		h.byHwnd[hwnd] = ctrl
 		h.byID[cid] = ctrl
+		if ctrl.nodeID > 0 {
+			h.byNodeID[ctrl.nodeID] = ctrl
+		}
 		return
 	case "textarea":
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(winCRLF(n.Value)))),
@@ -966,6 +1188,9 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 		*dst = append(*dst, ctrl)
 		h.byHwnd[hwnd] = ctrl
 		h.byID[cid] = ctrl
+		if ctrl.nodeID > 0 {
+			h.byNodeID[ctrl.nodeID] = ctrl
+		}
 		return
 	default:
 		style := uintptr(wsChild | wsVisible | wsClipChildren)
@@ -978,12 +1203,27 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 		*dst = append(*dst, ctrl)
 		h.byHwnd[hwnd] = ctrl
 		h.byID[cid] = ctrl
+		if ctrl.nodeID > 0 {
+			h.byNodeID[ctrl.nodeID] = ctrl
+		}
 		docH := 0.0
-		for _, c := range n.Children {
-			if end := c.Y + c.H; end > docH {
-				docH = end
+		if rn != nil {
+			for _, rc := range rn.Children {
+				if rc == nil || rc.Node == nil {
+					continue
+				}
+				if end := rc.Node.Y + rc.Node.H; end > docH {
+					docH = end
+				}
+				h.mountReconciled(hwnd, sw, rc, childBg, dst)
 			}
-			h.mountTree(hwnd, sw, c, childBg, dst)
+		} else {
+			for _, c := range n.Children {
+				if end := c.Y + c.H; end > docH {
+					docH = end
+				}
+				h.mountTree(hwnd, sw, c, childBg, dst)
+			}
 		}
 		if n.Style.ScrollY {
 			ctrl.docH = int32(h.scale(docH + n.Style.PadBottom))
@@ -1000,6 +1240,9 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 		*dst = append(*dst, ctrl)
 		h.byHwnd[hwnd] = ctrl
 		h.byID[cid] = ctrl
+		if ctrl.nodeID > 0 {
+			h.byNodeID[ctrl.nodeID] = ctrl
+		}
 	}
 }
 

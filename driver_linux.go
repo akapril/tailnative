@@ -91,14 +91,18 @@ type gtkLib struct {
 	eventBoxNew            func() uintptr
 	fixedNew               func() uintptr
 	fixedPut               func(fixed, widget uintptr, x, y int32)
+	fixedMove              func(fixed, widget uintptr, x, y int32)
+	widgetGetParent        func(w uintptr) uintptr
 	scrolledWindowNew      func(hadj, vadj uintptr) uintptr
 	scrolledSetPolicy      func(sw uintptr, hpol, vpol int32)
 	labelNew               func(text string) uintptr
 	labelSetXAlign         func(lbl uintptr, xalign float32)
 	labelSetJustify        func(lbl uintptr, j int32)
 	labelSetLineWrap       func(lbl uintptr, wrap int32)
+	labelSetText           func(lbl uintptr, text string)
 	labelSetEllipsize      func(lbl uintptr, mode int32)
 	buttonNewWithLabel     func(label string) uintptr
+	buttonSetLabel         func(btn uintptr, label string)
 	checkButtonNewWithLbl  func(label string) uintptr
 	switchNew              func() uintptr
 	switchSetActive        func(sw uintptr, active int32)
@@ -125,11 +129,13 @@ type gtkLib struct {
 	textIterGetOffset      func(iter uintptr) int32
 	comboTextNew           func() uintptr
 	comboTextAppend        func(c uintptr, text string)
+	comboTextRemoveAll     func(c uintptr)
 	comboTextGetActiveText func(c uintptr) string
 	comboSetActive         func(c uintptr, idx int32)
 	progressBarNew         func() uintptr
 	progressSetFraction    func(p uintptr, frac float64)
 	imageNewFromFile       func(path string) uintptr
+	imageSetFromFile       func(img uintptr, path string)
 	imageNewFromIconName   func(name string, size int32) uintptr
 	menuBarNew             func() uintptr
 	menuNew                func() uintptr
@@ -208,14 +214,18 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.eventBoxNew, gtkH, "gtk_event_box_new")
 		purego.RegisterLibFunc(&g.fixedNew, gtkH, "gtk_fixed_new")
 		purego.RegisterLibFunc(&g.fixedPut, gtkH, "gtk_fixed_put")
+		purego.RegisterLibFunc(&g.fixedMove, gtkH, "gtk_fixed_move")
+		purego.RegisterLibFunc(&g.widgetGetParent, gtkH, "gtk_widget_get_parent")
 		purego.RegisterLibFunc(&g.scrolledWindowNew, gtkH, "gtk_scrolled_window_new")
 		purego.RegisterLibFunc(&g.scrolledSetPolicy, gtkH, "gtk_scrolled_window_set_policy")
 		purego.RegisterLibFunc(&g.labelNew, gtkH, "gtk_label_new")
+		purego.RegisterLibFunc(&g.labelSetText, gtkH, "gtk_label_set_text")
 		purego.RegisterLibFunc(&g.labelSetXAlign, gtkH, "gtk_label_set_xalign")
 		purego.RegisterLibFunc(&g.labelSetJustify, gtkH, "gtk_label_set_justify")
 		purego.RegisterLibFunc(&g.labelSetLineWrap, gtkH, "gtk_label_set_line_wrap")
 		purego.RegisterLibFunc(&g.labelSetEllipsize, gtkH, "gtk_label_set_ellipsize")
 		purego.RegisterLibFunc(&g.buttonNewWithLabel, gtkH, "gtk_button_new_with_label")
+		purego.RegisterLibFunc(&g.buttonSetLabel, gtkH, "gtk_button_set_label")
 		purego.RegisterLibFunc(&g.checkButtonNewWithLbl, gtkH, "gtk_check_button_new_with_label")
 		purego.RegisterLibFunc(&g.switchNew, gtkH, "gtk_switch_new")
 		purego.RegisterLibFunc(&g.switchSetActive, gtkH, "gtk_switch_set_active")
@@ -242,11 +252,13 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.textIterGetOffset, gtkH, "gtk_text_iter_get_offset")
 		purego.RegisterLibFunc(&g.comboTextNew, gtkH, "gtk_combo_box_text_new")
 		purego.RegisterLibFunc(&g.comboTextAppend, gtkH, "gtk_combo_box_text_append_text")
+		purego.RegisterLibFunc(&g.comboTextRemoveAll, gtkH, "gtk_combo_box_text_remove_all")
 		purego.RegisterLibFunc(&g.comboTextGetActiveText, gtkH, "gtk_combo_box_text_get_active_text")
 		purego.RegisterLibFunc(&g.comboSetActive, gtkH, "gtk_combo_box_set_active")
 		purego.RegisterLibFunc(&g.progressBarNew, gtkH, "gtk_progress_bar_new")
 		purego.RegisterLibFunc(&g.progressSetFraction, gtkH, "gtk_progress_bar_set_fraction")
 		purego.RegisterLibFunc(&g.imageNewFromFile, gtkH, "gtk_image_new_from_file")
+		purego.RegisterLibFunc(&g.imageSetFromFile, gtkH, "gtk_image_set_from_file")
 		purego.RegisterLibFunc(&g.imageNewFromIconName, gtkH, "gtk_image_new_from_icon_name")
 		purego.RegisterLibFunc(&g.menuBarNew, gtkH, "gtk_menu_bar_new")
 		purego.RegisterLibFunc(&g.menuNew, gtkH, "gtk_menu_new")
@@ -293,7 +305,11 @@ type gdkEventKey struct {
 }
 
 type gtkWidgetRef struct {
+	rid       uintptr
+	nodeID    uint32
 	widget    uintptr
+	container uintptr
+	label     uintptr
 	focusable uintptr
 	buf       uintptr
 	editOrd   int
@@ -325,6 +341,8 @@ type gtkHost struct {
 
 	nextRef     uintptr
 	editSeq     int
+	rec         Reconciler
+	byNodeID    map[uint32]*gtkWidgetRef
 	refs        map[uintptr]*gtkWidgetRef
 	mainRefs    []uintptr
 	menuActions map[uintptr]func()
@@ -366,6 +384,7 @@ func (gtkDriver) run(host hostController) error {
 		width:       cfg.width,
 		height:      cfg.height,
 		nextRef:     1,
+		byNodeID:    map[uint32]*gtkWidgetRef{},
 		refs:        map[uintptr]*gtkWidgetRef{},
 		menuActions: map[uintptr]func(){},
 		winRefs:     map[uintptr]*gtkSubWindow{},
@@ -891,68 +910,260 @@ func applyGtkCSS(w uintptr, id uintptr, tag string, s Style) {
 	gtk.objectUnref(prov)
 }
 
+func findGtkReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
+	if root == nil {
+		return nil
+	}
+	if root.ID == id {
+		return root
+	}
+	for _, c := range root.Children {
+		if got := findGtkReconciledNode(c, id); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
+	old := ref.node
+	ref.node = n
+	ref.events = n.Events
+
+	if old.X != n.X || old.Y != n.Y {
+		if parent := gtk.widgetGetParent(ref.widget); parent != 0 {
+			gtk.fixedMove(parent, ref.widget, int32(n.X), int32(n.Y))
+		}
+	}
+	if old.W != n.W || old.H != n.H {
+		gtk.widgetSetSizeRequest(ref.widget, int32(max(1, n.W)), int32(max(1, n.H)))
+	}
+
+	switch n.Tag {
+	case "h1", "h2", "h3", "p", "span", "label":
+		if old.Text != n.Text && ref.label != 0 {
+			gtk.labelSetText(ref.label, n.Text)
+		}
+	case "button":
+		if old.Text != n.Text {
+			gtk.buttonSetLabel(ref.widget, n.Text)
+		}
+		if old.Disabled != n.Disabled {
+			sens := int32(1)
+			if n.Disabled {
+				sens = 0
+			}
+			gtk.widgetSetSensitive(ref.widget, sens)
+		}
+	case "checkbox":
+		if old.Checked != n.Checked {
+			act := int32(0)
+			if n.Checked {
+				act = 1
+			}
+			gtk.toggleSetActive(ref.widget, act)
+		}
+		if old.Disabled != n.Disabled {
+			sens := int32(1)
+			if n.Disabled {
+				sens = 0
+			}
+			gtk.widgetSetSensitive(ref.widget, sens)
+		}
+	case "toggle":
+		if old.Checked != n.Checked {
+			act := int32(0)
+			if n.Checked {
+				act = 1
+			}
+			gtk.switchSetActive(ref.widget, act)
+		}
+		if old.Disabled != n.Disabled {
+			sens := int32(1)
+			if n.Disabled {
+				sens = 0
+			}
+			gtk.widgetSetSensitive(ref.widget, sens)
+		}
+	case "input":
+		if gtk.entryGetText(ref.widget) != n.Value {
+			gtk.entrySetText(ref.widget, n.Value)
+		}
+		if old.Disabled != n.Disabled {
+			sens := int32(1)
+			if n.Disabled {
+				sens = 0
+			}
+			gtk.widgetSetSensitive(ref.widget, sens)
+		}
+	case "textarea":
+		if ref.buf != 0 {
+			var startIter, endIter [16]uint64
+			gtk.textBufferGetBounds(ref.buf, uintptr(unsafe.Pointer(&startIter)), uintptr(unsafe.Pointer(&endIter)))
+			cur := gtk.textBufferGetText(ref.buf, uintptr(unsafe.Pointer(&startIter)), uintptr(unsafe.Pointer(&endIter)), 1)
+			if cur != n.Value {
+				gtk.textBufferSetText(ref.buf, n.Value, -1)
+			}
+		}
+		if old.Disabled != n.Disabled && ref.focusable != 0 {
+			sens := int32(1)
+			if n.Disabled {
+				sens = 0
+			}
+			gtk.widgetSetSensitive(ref.focusable, sens)
+		}
+	case "select":
+		if old.Options != n.Options {
+			gtk.comboTextRemoveAll(ref.widget)
+			selIdx := -1
+			for i, opt := range splitSelectOptions(n.Options) {
+				gtk.comboTextAppend(ref.widget, opt)
+				if opt == n.Value {
+					selIdx = i
+				}
+			}
+			if selIdx >= 0 {
+				gtk.comboSetActive(ref.widget, int32(selIdx))
+			}
+		} else if old.Value != n.Value {
+			for i, opt := range splitSelectOptions(n.Options) {
+				if opt == n.Value {
+					gtk.comboSetActive(ref.widget, int32(i))
+					break
+				}
+			}
+		}
+		if old.Disabled != n.Disabled {
+			sens := int32(1)
+			if n.Disabled {
+				sens = 0
+			}
+			gtk.widgetSetSensitive(ref.widget, sens)
+		}
+	case "progress":
+		if old.Progress != n.Progress {
+			gtk.progressSetFraction(ref.widget, max(0, min(1, n.Progress/100)))
+		}
+	case "img":
+		if old.Src != n.Src && !strings.HasPrefix(n.Src, "sf:") {
+			gtk.imageSetFromFile(ref.widget, n.Src)
+		}
+	}
+
+	applyGtkCSS(ref.widget, ref.rid, n.Tag, n.Style)
+	if n.Style.HasOpacity {
+		gtk.widgetSetOpacity(ref.widget, n.Style.Opacity)
+	}
+}
+
+func (h *gtkHost) applyGtkOps(ops []PatchOp, rn *ReconciledNode) {
+	prevIn := h.inAction
+	h.inAction = true
+	defer func() { h.inAction = prevIn }()
+
+	for _, op := range ops {
+		switch op.Op {
+		case PatchRemove:
+			ref, ok := h.byNodeID[op.ID]
+			if !ok {
+				continue
+			}
+			delete(h.byNodeID, op.ID)
+			delete(h.refs, ref.rid)
+			if ref.widget != 0 {
+				if parent := gtk.widgetGetParent(ref.widget); parent != 0 {
+					gtk.containerRemove(parent, ref.widget)
+				}
+				gtk.widgetDestroy(ref.widget)
+			}
+		case PatchUpdate:
+			if ref, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
+				h.patchGtkRef(ref, op.Node)
+			}
+		case PatchCreate:
+			parentRef := h.byNodeID[op.ParentID]
+			if parentRef == nil || parentRef.container == 0 {
+				continue
+			}
+			sub := findGtkReconciledNode(rn, op.ID)
+			if sub == nil {
+				continue
+			}
+			h.mountReconciled(parentRef.container, sub, &h.mainRefs)
+			gtk.widgetShowAll(parentRef.container)
+		}
+	}
+}
+
 func (h *gtkHost) rerender() error {
 	root, err := h.host.renderTree(h.dark)
 	if err != nil {
 		return err
 	}
 	if root != nil {
-		// Preserve focused Entry/TextView identity & cursor across re-renders.
-		focusOrd := 0
-		cursorPos := int32(0)
-		if focus := gtk.windowGetFocus(h.mainWin); focus != 0 {
-			for _, id := range h.mainRefs {
-				if ref := h.refs[id]; ref != nil && (ref.focusable == focus || ref.widget == focus) && ref.editOrd > 0 {
-					focusOrd = ref.editOrd
-					if ref.node.Tag == "input" {
-						cursorPos = gtk.editableGetPos(focus)
-					} else if ref.buf != 0 {
-						var iter [16]uint64
-						mark := gtk.textBufferGetInsert(ref.buf)
-						gtk.textBufferGetIterMark(ref.buf, uintptr(unsafe.Pointer(&iter)), mark)
-						cursorPos = gtk.textIterGetOffset(uintptr(unsafe.Pointer(&iter)))
-					}
-					break
-				}
-			}
-		}
-
 		Layout(root, h.width, h.height)
-		bg := root.Style.Bg
-		if !bg.Set {
-			if h.dark {
-				bg = Color{0.059, 0.090, 0.165, 1, true}
-			} else {
-				bg = Color{0.973, 0.980, 0.988, 1, true}
-			}
-		}
-		applyGtkCSS(h.mainWin, 0, "window", Style{Bg: bg})
-
-		h.dropRefs(&h.mainRefs)
-		h.editSeq = 0
-		if h.fixed != 0 {
-			gtk.containerRemove(h.vbox, h.fixed)
-			gtk.widgetDestroy(h.fixed)
-		}
-		h.fixed = gtk.fixedNew()
-		h.mountTree(h.fixed, root, &h.mainRefs)
-		gtk.signalConnectData(h.fixed, "size-allocate", h.cbResize, 0, 0, 0)
-		gtk.boxPackStart(h.vbox, h.fixed, 1, 1, 0)
-		gtk.widgetShowAll(h.fixed)
-
-		if focusOrd > 0 {
-			for _, id := range h.mainRefs {
-				if ref := h.refs[id]; ref != nil && ref.editOrd == focusOrd && ref.focusable != 0 {
-					gtk.widgetGrabFocus(ref.focusable)
-					if ref.node.Tag == "input" {
-						gtk.editableSetPos(ref.focusable, cursorPos)
-					} else if ref.buf != 0 {
-						var iter [16]uint64
-						gtk.textBufferGetIterOff(ref.buf, uintptr(unsafe.Pointer(&iter)), cursorPos)
-						gtk.textBufferPlaceCursor(ref.buf, uintptr(unsafe.Pointer(&iter)))
+		ops, rn := h.rec.Reconcile(root)
+		if len(ops) > 0 {
+			if len(ops) == 1 && ops[0].Op == PatchReplace {
+				focusOrd := 0
+				cursorPos := int32(0)
+				if focus := gtk.windowGetFocus(h.mainWin); focus != 0 {
+					for _, id := range h.mainRefs {
+						if ref := h.refs[id]; ref != nil && (ref.focusable == focus || ref.widget == focus) && ref.editOrd > 0 {
+							focusOrd = ref.editOrd
+							if ref.node.Tag == "input" {
+								cursorPos = gtk.editableGetPos(focus)
+							} else if ref.buf != 0 {
+								var iter [16]uint64
+								mark := gtk.textBufferGetInsert(ref.buf)
+								gtk.textBufferGetIterMark(ref.buf, uintptr(unsafe.Pointer(&iter)), mark)
+								cursorPos = gtk.textIterGetOffset(uintptr(unsafe.Pointer(&iter)))
+							}
+							break
+						}
 					}
-					break
 				}
+
+				bg := root.Style.Bg
+				if !bg.Set {
+					if h.dark {
+						bg = Color{0.059, 0.090, 0.165, 1, true}
+					} else {
+						bg = Color{0.973, 0.980, 0.988, 1, true}
+					}
+				}
+				applyGtkCSS(h.mainWin, 0, "window", Style{Bg: bg})
+
+				clear(h.byNodeID)
+				h.dropRefs(&h.mainRefs)
+				h.editSeq = 0
+				if h.fixed != 0 {
+					gtk.containerRemove(h.vbox, h.fixed)
+					gtk.widgetDestroy(h.fixed)
+				}
+				h.fixed = gtk.fixedNew()
+				h.mountReconciled(h.fixed, rn, &h.mainRefs)
+				gtk.signalConnectData(h.fixed, "size-allocate", h.cbResize, 0, 0, 0)
+				gtk.boxPackStart(h.vbox, h.fixed, 1, 1, 0)
+				gtk.widgetShowAll(h.fixed)
+
+				if focusOrd > 0 {
+					for _, id := range h.mainRefs {
+						if ref := h.refs[id]; ref != nil && ref.editOrd == focusOrd && ref.focusable != 0 {
+							gtk.widgetGrabFocus(ref.focusable)
+							if ref.node.Tag == "input" {
+								gtk.editableSetPos(ref.focusable, cursorPos)
+							} else if ref.buf != 0 {
+								var iter [16]uint64
+								gtk.textBufferGetIterOff(ref.buf, uintptr(unsafe.Pointer(&iter)), cursorPos)
+								gtk.textBufferPlaceCursor(ref.buf, uintptr(unsafe.Pointer(&iter)))
+							}
+							break
+						}
+					}
+				}
+			} else {
+				h.applyGtkOps(ops, rn)
 			}
 		}
 	}
@@ -962,17 +1173,34 @@ func (h *gtkHost) rerender() error {
 	return nil
 }
 
+func (h *gtkHost) mountReconciled(parent uintptr, rn *ReconciledNode, owner *[]uintptr) {
+	if rn == nil || rn.Node == nil || rn.Node.Style.Hidden {
+		return
+	}
+	h.mountNode(parent, rn.Node, rn, owner)
+}
+
 func (h *gtkHost) mountTree(parent uintptr, n *Node, owner *[]uintptr) {
+	h.mountNode(parent, n, nil, owner)
+}
+
+func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *[]uintptr) {
 	if n == nil || n.Style.Hidden {
 		return
 	}
 	ref := &gtkWidgetRef{node: n, events: n.Events}
 	rid := h.allocRef(ref, owner)
+	ref.rid = rid
+	if rn != nil && owner == &h.mainRefs {
+		ref.nodeID = rn.ID
+		h.byNodeID[rn.ID] = ref
+	}
 	var w uintptr
 
 	switch n.Tag {
 	case "h1", "h2", "h3", "p", "span", "label":
 		lbl := gtk.labelNew(n.Text)
+		ref.label = lbl
 		switch n.Style.Align {
 		case 1:
 			gtk.labelSetXAlign(lbl, 0.5)
@@ -1093,15 +1321,29 @@ func (h *gtkHost) mountTree(parent uintptr, n *Node, owner *[]uintptr) {
 			sw := gtk.scrolledWindowNew(0, 0)
 			gtk.scrolledSetPolicy(sw, gtkPolicyNever, gtkPolicyAuto)
 			inner := gtk.fixedNew()
-			for _, c := range n.Children {
-				h.mountTree(inner, c, owner)
+			ref.container = inner
+			if rn != nil {
+				for _, rc := range rn.Children {
+					h.mountReconciled(inner, rc, owner)
+				}
+			} else {
+				for _, c := range n.Children {
+					h.mountTree(inner, c, owner)
+				}
 			}
 			gtk.containerAdd(sw, inner)
 			w = sw
 		} else {
 			f := gtk.fixedNew()
-			for _, c := range n.Children {
-				h.mountTree(f, c, owner)
+			ref.container = f
+			if rn != nil {
+				for _, rc := range rn.Children {
+					h.mountReconciled(f, rc, owner)
+				}
+			} else {
+				for _, c := range n.Children {
+					h.mountTree(f, c, owner)
+				}
 			}
 			if n.Events["click"] != "" {
 				eb := gtk.eventBoxNew()
