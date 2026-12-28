@@ -21,14 +21,14 @@ Measured on macOS 15.8.3 (`darwin/arm64`), Go 1.27.5, `CGO_ENABLED=0 go build -t
 
 | App | Binary | Warm Launch (P50 / P95) | Total `phys_footprint` (Activity Monitor) | Total `ps` RSS (incl. shared libs) | Helper Procs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `01-hello` | **2.51 MB** | **129.7 ms** / 164.7 ms | **18.0 MiB** | **53.8 MiB** | **0** |
-| `02-imagekit` | **2.80 MB** | **128.7 ms** / 146.8 ms | **19.0 MiB** | **54.9 MiB** | **0** |
-| `03-sysmon` | **2.54 MB** | **127.0 ms** / 135.5 ms | **19.0 MiB** | **63.4 MiB** | **0** |
-| `04-menubar` *(popover + vibrancy)* | **2.56 MB** | **109.7 ms** / 118.1 ms | **16.3 MiB** | **61.1 MiB** | **0** |
-| `wkwebview_baseline` *(same Hello card)* | 2.18 MB | 351.7 ms / 412.3 ms | **55.7 MiB** *(21.0 + 34.7 helpers)* | **100.4 MiB** | **4** |
+| `01-hello` | **2.66 MB** | **119.9 ms** / 128.1 ms | **17.0 MiB** | **58.3 MiB** | **0** |
+| `02-imagekit` | **2.92 MB** | **120.8 ms** / 141.2 ms | **19.0 MiB** | **66.0 MiB** | **0** |
+| `03-sysmon` | **2.68 MB** | **122.1 ms** / 130.6 ms | **19.4 MiB** | **57.1 MiB** | **0** |
+| `04-menubar` *(popover + vibrancy)* | **2.68 MB** | **114.7 ms** / 174.9 ms | **17.1 MiB** | **52.7 MiB** | **0** |
+| `wkwebview_baseline` *(same Hello card)* | 2.18 MB | 240.6 ms / 289.4 ms | **55.5 MiB** *(21.0 + 34.5 helpers)* | **103.4 MiB** | **4** |
 
-- **3.1× lower Activity Monitor memory** (`18.0 MiB` vs `55.7 MiB`)
-- **2.7× faster warm launch P50** (`129.7 ms` vs `351.7 ms`)
+- **3.3× lower Activity Monitor memory** (`17.0 MiB` vs `55.5 MiB`)
+- **2.0× faster warm launch P50** (`119.9 ms` vs `240.6 ms`)
 - **0 background helper processes** vs **4 WebKit XPC services**
 
 > **Methodology note:** macOS Activity Monitor displays `phys_footprint` (private dirty memory), not `ps` RSS (which includes read-only shared dyld/AppKit framework pages). `bench/compare.py` discovers WebKit XPC helpers via `launchctl print pid/<pid>` and sums both metrics across the full process group. Raw output lives in [`bench/results.json`](bench/results.json).
@@ -42,8 +42,9 @@ export GOWORK=off CGO_ENABLED=0
 go build -trimpath -ldflags="-s -w" -o dist/hello ./examples/01-hello
 go build -trimpath -ldflags="-s -w" -o dist/imagekit ./examples/02-imagekit
 go build -trimpath -ldflags="-s -w" -o dist/sysmon ./examples/03-sysmon
+go build -trimpath -ldflags="-s -w" -o dist/menubar ./examples/04-menubar
 go build -trimpath -ldflags="-s -w" -o dist/wkwebview_baseline ./bench/wkwebview_baseline
-python3 -B bench/compare.py dist/hello dist/imagekit dist/sysmon dist/wkwebview_baseline
+python3 -B bench/compare.py dist/hello dist/imagekit dist/sysmon dist/menubar dist/wkwebview_baseline
 ```
 
 ## Quick Start
