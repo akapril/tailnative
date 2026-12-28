@@ -18,8 +18,7 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 
 ### P1 — Native Text Measurement & Golden Layout Tests
 - [x] Add `MeasureText` interface with bounded LRU cache (`measure.go`, `512` entries).
-- [x] Wire native OS measurers on macOS (`NSString.boundingRectWithSize:`), Windows (`GDI DrawTextW`), and iOS (`NSString.boundingRectWithSize:`).
-- [ ] Wire native OS measurers on Linux (`Pango`) and Android (`StaticLayout`).
+- [x] Wire native OS measurers on macOS (`NSString.boundingRectWithSize:`), Windows (`GDI DrawTextW`), iOS (`NSString.boundingRectWithSize:`), Linux (`Pango`), and Android (`StaticLayout` helper in `TailNativeView.java`).
 - [x] Add cross-platform Golden JSON snapshot tests (`golden_test.go`, `testdata/golden/*.json`) covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
 
 ### P2 — Reusable Lists, Routing & Static Checker

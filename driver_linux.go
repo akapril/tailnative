@@ -156,6 +156,13 @@ type gtkLib struct {
 	fileChooserSetCurrName func(fc uintptr, name string)
 	dragDestSet            func(w uintptr, flags int32, targets uintptr, nTargets int32, actions int32)
 	selectionDataGetURIs   func(data uintptr) **byte
+	createPangoLayout      func(widget uintptr, text string) uintptr
+	pangoSetFontDesc       func(layout, desc uintptr)
+	pangoSetWidth          func(layout uintptr, width int32)
+	pangoGetPixelSize      func(layout uintptr, w, h *int32)
+	pangoFontDescFromStr   func(str string) uintptr
+	pangoFontDescFree      func(desc uintptr)
+	hasPango               bool
 }
 
 var gtk = &gtkLib{}
@@ -279,6 +286,15 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.fileChooserSetCurrName, gtkH, "gtk_file_chooser_set_current_name")
 		purego.RegisterLibFunc(&g.dragDestSet, gtkH, "gtk_drag_dest_set")
 		purego.RegisterLibFunc(&g.selectionDataGetURIs, gtkH, "gtk_selection_data_get_uris")
+		purego.RegisterLibFunc(&g.createPangoLayout, gtkH, "gtk_widget_create_pango_layout")
+		if pangoH, err := purego.Dlopen("libpango-1.0.so.0", purego.RTLD_LAZY); err == nil {
+			purego.RegisterLibFunc(&g.pangoSetFontDesc, pangoH, "pango_layout_set_font_description")
+			purego.RegisterLibFunc(&g.pangoSetWidth, pangoH, "pango_layout_set_width")
+			purego.RegisterLibFunc(&g.pangoGetPixelSize, pangoH, "pango_layout_get_pixel_size")
+			purego.RegisterLibFunc(&g.pangoFontDescFromStr, pangoH, "pango_font_description_from_string")
+			purego.RegisterLibFunc(&g.pangoFontDescFree, pangoH, "pango_font_description_free")
+			g.hasPango = true
+		}
 	})
 	return g.loadErr
 }
@@ -390,10 +406,16 @@ func (gtkDriver) run(host hostController) error {
 		winRefs:     map[uintptr]*gtkSubWindow{},
 	}
 	activeGtkHost = h
-	defer func() { activeGtkHost = nil }()
+	defer func() {
+		SetTextMeasurer(nil)
+		activeGtkHost = nil
+	}()
 	h.initCallbacks()
 
 	h.mainWin = gtk.windowNew(gtkWindowTopLevel)
+	if gtk.hasPango {
+		SetTextMeasurer(gtkTextMeasurer{h: h})
+	}
 	gtk.windowSetTitle(h.mainWin, cfg.title)
 	gtk.windowSetDefaultSize(h.mainWin, int32(cfg.width), int32(cfg.height))
 	gtk.signalConnectData(h.mainWin, "destroy", h.cbQuit, 0, 0, 0)
@@ -472,6 +494,47 @@ func (gtkDriver) run(host hostController) error {
 
 	gtk.main()
 	return nil
+}
+
+type gtkTextMeasurer struct{ h *gtkHost }
+
+func (m gtkTextMeasurer) MeasureText(text string, fontSize float64, weight int, mono bool, maxWidth float64) TextMetrics {
+	if text == "" {
+		return TextMetrics{Height: fontSize * 1.42}
+	}
+	if !gtk.hasPango || m.h == nil || m.h.mainWin == 0 {
+		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
+	}
+	layout := gtk.createPangoLayout(m.h.mainWin, text)
+	if layout == 0 {
+		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
+	}
+	defer gtk.objectUnref(layout)
+	family := "Sans"
+	if mono {
+		family = "Monospace"
+	}
+	wStr := ""
+	if weight >= 700 {
+		wStr = "Bold "
+	} else if weight >= 500 {
+		wStr = "Medium "
+	}
+	desc := gtk.pangoFontDescFromStr(fmt.Sprintf("%s %s%gpx", family, wStr, fontSize))
+	if desc != 0 {
+		gtk.pangoSetFontDesc(layout, desc)
+		gtk.pangoFontDescFree(desc)
+	}
+	if maxWidth > 0 {
+		gtk.pangoSetWidth(layout, int32(maxWidth*1024)) // PANGO_SCALE = 1024
+	}
+	var w, ht int32
+	gtk.pangoGetPixelSize(layout, &w, &ht)
+	fh := float64(ht)
+	if fh < fontSize*1.2 {
+		fh = fontSize * 1.42
+	}
+	return TextMetrics{Width: float64(w), Height: fh}
 }
 
 func detectGtkDark(mode string) bool {

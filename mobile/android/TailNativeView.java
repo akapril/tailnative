@@ -13,6 +13,9 @@ import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
@@ -97,6 +100,33 @@ public class TailNativeView extends FrameLayout {
 
     public int getLastPatchOps() {
         return lastPatchOps;
+    }
+
+    /**
+     * Native Android text measurement helper (StaticLayout) returning {widthDp, heightDp}.
+     */
+    public static float[] measureText(Context ctx, String text, float fontSizeSp, int weight, boolean mono, float maxWidthDp) {
+        if (text == null || text.isEmpty()) {
+            return new float[]{0f, fontSizeSp * 1.42f};
+        }
+        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        TextPaint paint = new TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, dm));
+        int style = weight >= 600 ? Typeface.BOLD : Typeface.NORMAL;
+        paint.setTypeface(Typeface.create(mono ? Typeface.MONOSPACE : Typeface.SANS_SERIF, style));
+        int widthPx = maxWidthDp > 0
+            ? Math.max(1, Math.round(maxWidthDp * dm.density))
+            : Math.max(1, (int) Math.ceil(paint.measureText(text)));
+        StaticLayout sl = StaticLayout.Builder.obtain(text, 0, text.length(), paint, widthPx)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setIncludePad(false)
+            .build();
+        float maxLineW = 0f;
+        for (int i = 0; i < sl.getLineCount(); i++) {
+            float lw = sl.getLineWidth(i);
+            if (lw > maxLineW) maxLineW = lw;
+        }
+        return new float[]{maxLineW / dm.density, Math.max(fontSizeSp * 1.2f, sl.getHeight() / dm.density)};
     }
 
     public void render() {
