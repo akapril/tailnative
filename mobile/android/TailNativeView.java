@@ -16,6 +16,7 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.util.LruCache;
 import android.util.SparseArray;
 import android.util.TypedValue;
@@ -63,7 +64,12 @@ public class TailNativeView extends FrameLayout {
     private boolean dark = false;
     private boolean suppressEvents = false;
     private int nodeSeq = 0;
+    private int rootNodeId = -1;
+    private int lastPatchOps = 0;
     private final LruCache<String, Bitmap> bitmapCache = new LruCache<>(16);
+    private final SparseArray<View> viewsById = new SparseArray<>();
+    private final SparseArray<ViewGroup> containersById = new SparseArray<>();
+    private final SparseArray<JSONObject> metaById = new SparseArray<>();
 
     public TailNativeView(Context context, Bridge bridge) {
         super(context);
@@ -87,6 +93,10 @@ public class TailNativeView extends FrameLayout {
 
     public void setDark(boolean dark) {
         this.dark = dark;
+    }
+
+    public int getLastPatchOps() {
+        return lastPatchOps;
     }
 
     public void render() {
@@ -115,8 +125,16 @@ public class TailNativeView extends FrameLayout {
     }
 
     private void applyTree(String json) {
+        if (json == null || json.isEmpty()) {
+            return;
+        }
+        String trimmed = json.trim();
+        if (trimmed.startsWith("[")) {
+            applyPatch(trimmed);
+            return;
+        }
         try {
-            // Preserve focused EditText identity & cursor across re-renders.
+            // Preserve focused EditText identity & cursor across full re-renders.
             int focusTag = -1;
             int selStart = -1;
             int selEnd = -1;
@@ -128,9 +146,12 @@ public class TailNativeView extends FrameLayout {
                 selEnd = fet.getSelectionEnd();
             }
 
-            JSONObject obj = new JSONObject(json);
+            JSONObject obj = new JSONObject(trimmed);
             suppressEvents = true;
             nodeSeq = 0;
+            viewsById.clear();
+            containersById.clear();
+            metaById.clear();
             removeAllViews();
 
             int rootBg = obj.optInt("bg", dark ? 0xFF0F172A : 0xFFF8FAFC);
@@ -139,6 +160,7 @@ public class TailNativeView extends FrameLayout {
                 themeListener.onRootBackgroundChanged(rootBg, dark);
             }
 
+            rootNodeId = obj.optInt("id", -1);
             View tree = buildView(obj);
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -146,6 +168,8 @@ public class TailNativeView extends FrameLayout {
             );
             lp.topMargin = topInsetPx;
             addView(tree, lp);
+            lastPatchOps = -1;
+            Log.d("TailNative", "full mount id=" + rootNodeId + " views=" + viewsById.size());
 
             if (focusTag >= 0) {
                 View restored = findViewWithTag(focusTag);
@@ -168,6 +192,292 @@ public class TailNativeView extends FrameLayout {
         } finally {
             post(() -> suppressEvents = false);
         }
+    }
+
+    private void applyPatch(String json) {
+        try {
+            JSONArray ops = new JSONArray(json);
+            suppressEvents = true;
+            for (int i = 0; i < ops.length(); i++) {
+                JSONObject opObj = ops.optJSONObject(i);
+                if (opObj == null) continue;
+                String op = opObj.optString("op", "");
+                int id = opObj.optInt("id", -1);
+                int pid = opObj.optInt("pid", -1);
+                JSONObject n = opObj.optJSONObject("n");
+                switch (op) {
+                    case "r": {
+                        View v = viewsById.get(id);
+                        if (v != null) {
+                            if (v.getParent() instanceof ViewGroup) {
+                                ((ViewGroup) v.getParent()).removeView(v);
+                            }
+                            unregisterSubtree(id);
+                        }
+                        break;
+                    }
+                    case "c": {
+                        if (n == null) break;
+                        ViewGroup parent = containersById.get(pid);
+                        if (parent == null) {
+                            View pv = viewsById.get(pid);
+                            if (pv instanceof ViewGroup) {
+                                parent = (ViewGroup) pv;
+                            }
+                        }
+                        if (parent != null) {
+                            View child = buildView(n);
+                            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                                Math.max(1, dp(n.optDouble("w", 0))),
+                                Math.max(1, dp(n.optDouble("h", 0)))
+                            );
+                            clp.leftMargin = dp(n.optDouble("x", 0));
+                            clp.topMargin = dp(n.optDouble("y", 0));
+                            parent.addView(child, clp);
+                        }
+                        break;
+                    }
+                    case "u": {
+                        View v = viewsById.get(id);
+                        if (v != null && n != null) {
+                            patchView(id, v, metaById.get(id), n);
+                        }
+                        break;
+                    }
+                    case "m": {
+                        View v = viewsById.get(id);
+                        if (v != null) {
+                            v.bringToFront();
+                        }
+                        break;
+                    }
+                }
+            }
+            lastPatchOps = ops.length();
+            Log.d("TailNative", "patch ops=" + lastPatchOps);
+        } catch (Exception e) {
+            Log.e("TailNative", "patch error: " + e.getMessage());
+            render();
+        } finally {
+            post(() -> suppressEvents = false);
+        }
+    }
+
+    private void unregisterSubtree(int id) {
+        viewsById.remove(id);
+        containersById.remove(id);
+        metaById.remove(id);
+    }
+
+    private void patchView(int id, View v, JSONObject old, JSONObject n) {
+        String tag = n.optString("t", "div");
+        boolean disabled = n.optBoolean("dis", false);
+        JSONObject ev = n.optJSONObject("ev");
+
+        // Update frame only when coordinates or size changed.
+        if (id == rootNodeId) {
+            int newH = Math.max(1, dp(n.optDouble("h", heightDp)));
+            ViewGroup.LayoutParams glp = v.getLayoutParams();
+            if (glp instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) glp;
+                if (flp.height != newH || flp.topMargin != topInsetPx) {
+                    flp.height = newH;
+                    flp.topMargin = topInsetPx;
+                    v.setLayoutParams(flp);
+                }
+            }
+            int rootBg = n.optInt("bg", dark ? 0xFF0F172A : 0xFFF8FAFC);
+            if (old == null || old.optInt("bg", 0) != n.optInt("bg", 0)) {
+                setBackgroundColor(rootBg);
+                if (themeListener != null) {
+                    themeListener.onRootBackgroundChanged(rootBg, dark);
+                }
+            }
+        } else if (v.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            int nx = dp(n.optDouble("x", 0));
+            int ny = dp(n.optDouble("y", 0));
+            int nw = Math.max(1, dp(n.optDouble("w", 0)));
+            int nh = Math.max(1, dp(n.optDouble("h", 0)));
+            FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) v.getLayoutParams();
+            if (flp.leftMargin != nx || flp.topMargin != ny || flp.width != nw || flp.height != nh) {
+                flp.leftMargin = nx;
+                flp.topMargin = ny;
+                flp.width = nw;
+                flp.height = nh;
+                v.setLayoutParams(flp);
+            }
+        }
+
+        boolean styleChanged = old == null
+            || old.optInt("bg", 0) != n.optInt("bg", 0)
+            || old.optInt("bd", 0) != n.optInt("bd", 0)
+            || old.optDouble("bw", 0) != n.optDouble("bw", 0)
+            || old.optDouble("r", 0) != n.optDouble("r", 0)
+            || old.optInt("c", 0) != n.optInt("c", 0);
+
+        switch (tag) {
+            case "h1":
+            case "h2":
+            case "h3":
+            case "p":
+            case "span":
+            case "label": {
+                TextView tv = (TextView) v;
+                String newTx = n.optString("tx", "");
+                if (!tv.getText().toString().equals(newTx)) {
+                    tv.setText(newTx);
+                }
+                if (styleChanged) {
+                    tv.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
+                    boolean isBadge = n.optInt("bg", 0) != 0 || n.optDouble("r", 0) > 0 || n.optDouble("bw", 0) > 0;
+                    if (isBadge) {
+                        tv.setBackground(makeBg(n, Color.TRANSPARENT));
+                    } else {
+                        tv.setBackground(null);
+                    }
+                }
+                break;
+            }
+            case "button": {
+                Button btn = (Button) v;
+                String newTx = n.optString("tx", "");
+                if (!btn.getText().toString().equals(newTx)) {
+                    btn.setText(newTx);
+                }
+                if (btn.isEnabled() == disabled) {
+                    btn.setEnabled(!disabled);
+                }
+                if (styleChanged || (old != null && old.optBoolean("dis", false) != disabled)) {
+                    btn.setTextColor(n.optInt("c", 0xFFFFFFFF));
+                    btn.setBackground(makeButtonBg(n, 0xFF2563EB, disabled));
+                }
+                String clickEv = ev != null ? ev.optString("click", "") : "";
+                String btnVal = n.optString("v", "");
+                btn.setOnClickListener(clickEv.isEmpty() ? null : x -> dispatchEvent(clickEv, btnVal, false));
+                break;
+            }
+            case "input":
+            case "textarea": {
+                EditText et = (EditText) v;
+                String newVal = n.optString("v", "");
+                // Never stomp text if the native EditText already matches (preserves cursor & IME composition).
+                if (!et.getText().toString().equals(newVal)) {
+                    int sel = et.getSelectionStart();
+                    et.setText(newVal);
+                    int len = et.getText().length();
+                    if (sel >= 0) {
+                        et.setSelection(Math.min(sel, len));
+                    }
+                }
+                et.setEnabled(!disabled);
+                if (styleChanged) {
+                    et.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
+                    et.setBackground(makeBg(n, dark ? 0xFF1E293B : 0xFFFFFFFF));
+                }
+                break;
+            }
+            case "select": {
+                Spinner sp = (Spinner) v;
+                String oldOp = old != null ? old.optString("op", "") : "";
+                String newOp = n.optString("op", "");
+                List<String> opts = splitOptions(newOp);
+                if (!oldOp.equals(newOp)) {
+                    final int fg = n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A);
+                    final float fs = (float) n.optDouble("fs", 13);
+                    ArrayAdapter<String> adapter = new ArrayAdapter<String>(getContext(), android.R.layout.simple_spinner_item, opts) {
+                        @Override public View getView(int pos, View conv, ViewGroup parent) {
+                            TextView tv = (TextView) super.getView(pos, conv, parent);
+                            tv.setTextColor(fg);
+                            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, fs);
+                            return tv;
+                        }
+                        @Override public View getDropDownView(int pos, View conv, ViewGroup parent) {
+                            TextView tv = (TextView) super.getDropDownView(pos, conv, parent);
+                            tv.setTextColor(dark ? 0xFFF1F5F9 : 0xFF0F172A);
+                            tv.setBackgroundColor(dark ? 0xFF1E293B : 0xFFFFFFFF);
+                            tv.setPadding(dp(12), dp(10), dp(12), dp(10));
+                            return tv;
+                        }
+                    };
+                    adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                    sp.setAdapter(adapter);
+                }
+                int idx = opts.indexOf(n.optString("v", ""));
+                if (idx >= 0 && sp.getSelectedItemPosition() != idx) {
+                    sp.setSelection(idx, false);
+                }
+                sp.setEnabled(!disabled);
+                if (styleChanged) {
+                    sp.setBackground(makeBg(n, dark ? 0xFF1E293B : 0xFFFFFFFF));
+                }
+                break;
+            }
+            case "toggle": {
+                Switch sw = (Switch) v;
+                boolean ck = n.optBoolean("ck", false);
+                if (sw.isChecked() != ck) {
+                    sw.setChecked(ck);
+                }
+                sw.setEnabled(!disabled);
+                break;
+            }
+            case "checkbox": {
+                CheckBox cb = (CheckBox) v;
+                String newTx = n.optString("tx", "");
+                if (!cb.getText().toString().equals(newTx)) {
+                    cb.setText(newTx);
+                }
+                boolean ck = n.optBoolean("ck", false);
+                if (cb.isChecked() != ck) {
+                    cb.setChecked(ck);
+                }
+                cb.setEnabled(!disabled);
+                break;
+            }
+            case "progress": {
+                ProgressBar pb = (ProgressBar) v;
+                if (styleChanged) {
+                    pb.setProgressDrawable(makeProgressDrawable(n));
+                }
+                int pr = (int) Math.max(0, Math.min(100, n.optDouble("pr", 0)));
+                if (pb.getProgress() != pr) {
+                    pb.setProgress(pr);
+                }
+                break;
+            }
+            case "img": {
+                ImageView iv = (ImageView) v;
+                String oldSrc = old != null ? old.optString("src", "") : "";
+                String newSrc = n.optString("src", "");
+                if (!oldSrc.equals(newSrc)) {
+                    iv.setImageBitmap(getCachedBitmap(newSrc));
+                }
+                break;
+            }
+            default: {
+                if (styleChanged && (n.optInt("bg", 0) != 0 || n.optDouble("r", 0) > 0 || n.optDouble("bw", 0) > 0)) {
+                    v.setBackground(makeBg(n, Color.TRANSPARENT));
+                }
+                break;
+            }
+        }
+
+        if (!"button".equals(tag) && ev != null) {
+            final String clickEv = ev.optString("click", "");
+            if (!clickEv.isEmpty() && !disabled) {
+                final String val = n.optString("v", "");
+                v.setClickable(true);
+                v.setOnClickListener(x -> dispatchEvent(clickEv, val, false));
+            }
+        }
+        if (n.optBoolean("hop", false)) {
+            v.setAlpha((float) n.optDouble("opac", 1.0));
+        } else if (disabled && !"button".equals(tag)) {
+            v.setAlpha(0.55f);
+        } else {
+            v.setAlpha(1.0f);
+        }
+        metaById.put(id, n);
     }
 
     private GradientDrawable makeBg(JSONObject n, int fallbackBg) {
@@ -296,7 +606,8 @@ public class TailNativeView extends FrameLayout {
         String tag = n.optString("t", "div");
         JSONObject ev = n.optJSONObject("ev");
         boolean disabled = n.optBoolean("dis", false);
-        int viewIdTag = nodeSeq++;
+        int nodeId = n.optInt("id", -1);
+        int viewIdTag = nodeId > 0 ? nodeId : nodeSeq++;
         View v;
 
         switch (tag) {
@@ -540,6 +851,9 @@ public class TailNativeView extends FrameLayout {
                     syncVirtualChildren(box, ch, 0, viewH, mounted);
                     sv.setOnScrollChangeListener((view, scrollX, curY, oldX, oldY) ->
                         syncVirtualChildren(box, ch, curY, viewH, mounted));
+                    if (nodeId > 0) {
+                        containersById.put(nodeId, box);
+                    }
                     v = sv;
                 } else {
                     if (ch != null) {
@@ -563,10 +877,16 @@ public class TailNativeView extends FrameLayout {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             Math.max(dp(n.optDouble("h", 0)), dp(docH))
                         ));
+                        if (nodeId > 0) {
+                            containersById.put(nodeId, box);
+                        }
                         v = sv;
                     } else {
                         if (n.optInt("bg", 0) != 0 || n.optDouble("r", 0) > 0 || n.optDouble("bw", 0) > 0) {
                             box.setBackground(makeBg(n, Color.TRANSPARENT));
+                        }
+                        if (nodeId > 0) {
+                            containersById.put(nodeId, box);
                         }
                         v = box;
                     }
@@ -584,6 +904,10 @@ public class TailNativeView extends FrameLayout {
             }
         }
         v.setTag(viewIdTag);
+        if (nodeId > 0) {
+            viewsById.put(nodeId, v);
+            metaById.put(nodeId, n);
+        }
         if (n.optBoolean("hop", false)) {
             v.setAlpha((float) n.optDouble("opac", 1.0));
         } else if (disabled && !"button".equals(tag)) {

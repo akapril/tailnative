@@ -12,6 +12,7 @@ import (
 
 // RenderNode is a flattened, layout-resolved UI element for native mobile rendering.
 type RenderNode struct {
+	ID          uint32            `json:"id,omitempty"`
 	Tag         string            `json:"t"`
 	Text        string            `json:"tx,omitempty"`
 	Value       string            `json:"v,omitempty"`
@@ -57,13 +58,44 @@ func argb(c tailnative.Color) uint32 {
 	return (a << 24) | (r << 16) | (g << 8) | b
 }
 
+// ConvertReconciled converts a ReconciledNode tree (with stable IDs) into RenderNode.
+func ConvertReconciled(rn *tailnative.ReconciledNode) RenderNode {
+	if rn == nil || rn.Node == nil {
+		return RenderNode{}
+	}
+	out := nodeToRenderNode(rn.Node, rn.ID)
+	if len(rn.Children) > 0 {
+		out.Children = make([]RenderNode, 0, len(rn.Children))
+		for _, c := range rn.Children {
+			if c != nil && c.Node != nil {
+				out.Children = append(out.Children, ConvertReconciled(c))
+			}
+		}
+	}
+	return out
+}
+
 // ConvertTree converts a laid-out TailNative Node tree into a RenderNode tree.
 func ConvertTree(n *tailnative.Node) RenderNode {
 	if n == nil {
 		return RenderNode{}
 	}
+	out := nodeToRenderNode(n, 0)
+	if len(n.Children) > 0 {
+		out.Children = make([]RenderNode, 0, len(n.Children))
+		for _, c := range n.Children {
+			if c != nil && !c.Style.Hidden {
+				out.Children = append(out.Children, ConvertTree(c))
+			}
+		}
+	}
+	return out
+}
+
+func nodeToRenderNode(n *tailnative.Node, id uint32) RenderNode {
 	s := n.Style
-	out := RenderNode{
+	return RenderNode{
+		ID:          id,
 		Tag:         n.Tag,
 		Text:        n.Text,
 		Value:       n.Value,
@@ -95,15 +127,114 @@ func ConvertTree(n *tailnative.Node) RenderNode {
 		HasOpacity:  s.HasOpacity,
 		Events:      n.Events,
 	}
-	if len(n.Children) > 0 {
-		out.Children = make([]RenderNode, 0, len(n.Children))
-		for _, c := range n.Children {
-			if c != nil && !c.Style.Hidden {
-				out.Children = append(out.Children, ConvertTree(c))
+}
+
+// PatchOp is the JSON wire representation of one incremental UI mutation.
+type PatchOp struct {
+	Op       string      `json:"op"`
+	ID       uint32      `json:"id"`
+	ParentID uint32      `json:"pid,omitempty"`
+	Index    int         `json:"idx,omitempty"`
+	Node     *RenderNode `json:"n,omitempty"`
+}
+
+// Session tracks the previous reconciled tree so mobile hosts receive compact
+// incremental JSON patch arrays instead of rebuilding the entire native tree.
+type Session struct {
+	rec tailnative.Reconciler
+}
+
+// Reset forces the next Render call to send a full tree snapshot.
+func (s *Session) Reset() {
+	s.rec.Reset()
+}
+
+// RenderFull always resets reconciliation state and returns a full JSON RenderNode tree
+// carrying stable IDs on every node.
+func (s *Session) RenderFull(html string, width, height float64, dark bool) (string, error) {
+	s.rec.Reset()
+	root, err := tailnative.ParseHTML(html, dark)
+	if err != nil {
+		return "", err
+	}
+	if root == nil {
+		return "", fmt.Errorf("empty template root")
+	}
+	tailnative.Layout(root, width, height)
+	_, rn := s.rec.Reconcile(root)
+	b, err := json.Marshal(ConvertReconciled(rn))
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// RenderPatch diffs html against the last rendered tree and returns a JSON array
+// of PatchOp mutations (or "" when nothing changed). If the root changed or no
+// prior tree exists, it returns a full JSON RenderNode object.
+func (s *Session) RenderPatch(html string, width, height float64, dark bool) (string, error) {
+	root, err := tailnative.ParseHTML(html, dark)
+	if err != nil {
+		return "", err
+	}
+	if root == nil {
+		return "", fmt.Errorf("empty template root")
+	}
+	tailnative.Layout(root, width, height)
+	ops, rn := s.rec.Reconcile(root)
+	if len(ops) == 0 {
+		return "", nil
+	}
+	if len(ops) == 1 && ops[0].Op == tailnative.PatchReplace {
+		b, err := json.Marshal(ConvertReconciled(rn))
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
+	wire := make([]PatchOp, 0, len(ops))
+	for _, op := range ops {
+		w := PatchOp{
+			Op:       string(op.Op),
+			ID:       op.ID,
+			ParentID: op.ParentID,
+			Index:    op.Index,
+		}
+		if op.Op == tailnative.PatchCreate {
+			if sub := findReconciled(rn, op.ID); sub != nil {
+				cn := ConvertReconciled(sub)
+				w.Node = &cn
+			} else if op.Node != nil {
+				cn := ConvertTree(op.Node)
+				cn.ID = op.ID
+				w.Node = &cn
 			}
+		} else if op.Op == tailnative.PatchUpdate && op.Node != nil {
+			cn := nodeToRenderNode(op.Node, op.ID)
+			w.Node = &cn
+		}
+		wire = append(wire, w)
+	}
+	b, err := json.Marshal(wire)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func findReconciled(root *tailnative.ReconciledNode, id uint32) *tailnative.ReconciledNode {
+	if root == nil {
+		return nil
+	}
+	if root.ID == id {
+		return root
+	}
+	for _, c := range root.Children {
+		if got := findReconciled(c, id); got != nil {
+			return got
 		}
 	}
-	return out
+	return nil
 }
 
 // MarshalTree parses, lays out, and encodes HTML into compact JSON for native mobile shells.

@@ -1,0 +1,260 @@
+package tailnative
+
+// PatchOpKind identifies an incremental UI mutation emitted by Reconciler.
+type PatchOpKind string
+
+const (
+	PatchReplace PatchOpKind = "x" // Replace entire root tree (first render or root tag change)
+	PatchCreate  PatchOpKind = "c" // Create and insert a new node subtree under ParentID
+	PatchRemove  PatchOpKind = "r" // Remove node ID (and its descendants) from ParentID
+	PatchMove    PatchOpKind = "m" // Move existing node ID within ParentID to Index
+	PatchUpdate  PatchOpKind = "u" // Update changed properties/geometry on existing node ID
+)
+
+// PatchOp is one minimal mutation produced when diffing two laid-out Node trees.
+type PatchOp struct {
+	Op       PatchOpKind
+	ID       uint32
+	ParentID uint32
+	Index    int
+	Node     *Node // populated for PatchReplace, PatchCreate, PatchUpdate
+}
+
+// ReconciledNode associates a laid-out Node snapshot with a stable integer ID.
+type ReconciledNode struct {
+	ID       uint32
+	Node     *Node
+	Children []*ReconciledNode
+}
+
+// Reconciler diffs consecutive laid-out Node trees into minimal PatchOp lists.
+// Nodes keep their stable ID across renders whenever Tag and Key (or positional
+// index when unkeyed) match.
+type Reconciler struct {
+	nextID uint32
+	prev   *ReconciledNode
+}
+
+// Reset clears previous tree state so the next Reconcile emits PatchReplace.
+func (r *Reconciler) Reset() {
+	r.prev = nil
+}
+
+// Prev returns the last reconciled tree (or nil before the first render).
+func (r *Reconciler) Prev() *ReconciledNode {
+	return r.prev
+}
+
+func (r *Reconciler) allocID() uint32 {
+	r.nextID++
+	return r.nextID
+}
+
+// Reconcile assigns stable IDs to next, updates r.prev, and returns the minimal
+// ordered patch operations to transform the previous tree into next.
+// Returns (ops, root) where root carries the assigned IDs (useful for initial mount).
+func (r *Reconciler) Reconcile(next *Node) ([]PatchOp, *ReconciledNode) {
+	if next == nil {
+		if r.prev == nil {
+			return nil, nil
+		}
+		oldID := r.prev.ID
+		r.prev = nil
+		return []PatchOp{{Op: PatchRemove, ID: oldID}}, nil
+	}
+	if r.prev == nil || r.prev.Node.Tag != next.Tag || r.prev.Node.Key != next.Key ||
+		r.prev.Node.Style.ScrollY != next.Style.ScrollY {
+		rn := r.buildTree(next)
+		r.prev = rn
+		return []PatchOp{{Op: PatchReplace, ID: rn.ID, Node: next}}, rn
+	}
+
+	var ops []PatchOp
+	nextRoot := r.diffNode(r.prev, next, 0, &ops)
+	r.prev = nextRoot
+	return ops, nextRoot
+}
+
+func (r *Reconciler) buildTree(n *Node) *ReconciledNode {
+	rn := &ReconciledNode{
+		ID:   r.allocID(),
+		Node: n,
+	}
+	for _, c := range n.Children {
+		if c == nil || c.Style.Hidden {
+			continue
+		}
+		rn.Children = append(rn.Children, r.buildTree(c))
+	}
+	return rn
+}
+
+func visibleChildren(n *Node) []*Node {
+	if len(n.Children) == 0 {
+		return nil
+	}
+	out := make([]*Node, 0, len(n.Children))
+	for _, c := range n.Children {
+		if c != nil && !c.Style.Hidden {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (r *Reconciler) diffNode(old *ReconciledNode, next *Node, parentID uint32, ops *[]PatchOp) *ReconciledNode {
+	if !nodeEqual(old.Node, next) {
+		*ops = append(*ops, PatchOp{
+			Op:       PatchUpdate,
+			ID:       old.ID,
+			ParentID: parentID,
+			Node:     next,
+		})
+	}
+
+	newRN := &ReconciledNode{
+		ID:   old.ID,
+		Node: next,
+	}
+
+	oldKids := old.Children
+	nextKids := visibleChildren(next)
+	if len(oldKids) == 0 && len(nextKids) == 0 {
+		return newRN
+	}
+
+	// Index keyed old children by (Tag, Key).
+	keyedOld := map[string]int{}
+	usedOld := make([]bool, len(oldKids))
+	for i, ok := range oldKids {
+		if ok.Node.Key != "" {
+			keyedOld[ok.Node.Tag+"\x00"+ok.Node.Key] = i
+		}
+	}
+
+	matchedOld := make([]int, len(nextKids))
+	for i := range matchedOld {
+		matchedOld[i] = -1
+	}
+
+	// Pass 1: match keyed children by (Tag, Key).
+	for i, nk := range nextKids {
+		if nk.Key == "" {
+			continue
+		}
+		if oi, ok := keyedOld[nk.Tag+"\x00"+nk.Key]; ok && !usedOld[oi] {
+			if oldKids[oi].Node.Style.ScrollY == nk.Style.ScrollY {
+				matchedOld[i] = oi
+				usedOld[oi] = true
+			}
+		}
+	}
+
+	// Pass 2: match unkeyed children positionally when Tag & ScrollY match.
+	for i, nk := range nextKids {
+		if nk.Key != "" || i >= len(oldKids) || usedOld[i] {
+			continue
+		}
+		ok := oldKids[i]
+		if ok.Node.Key == "" && ok.Node.Tag == nk.Tag && ok.Node.Style.ScrollY == nk.Style.ScrollY {
+			matchedOld[i] = i
+			usedOld[i] = true
+		}
+	}
+
+	// Emit removals first so stale views/IDs are cleared before inserts/reuses.
+	for oi, ok := range oldKids {
+		if !usedOld[oi] {
+			*ops = append(*ops, PatchOp{
+				Op:       PatchRemove,
+				ID:       ok.ID,
+				ParentID: old.ID,
+			})
+		}
+	}
+
+	// Track surviving order indices to emit PatchMove only when relative order changed.
+	lastOldPos := -1
+	newRN.Children = make([]*ReconciledNode, len(nextKids))
+	for i, nk := range nextKids {
+		oi := matchedOld[i]
+		if oi < 0 {
+			created := r.buildTree(nk)
+			newRN.Children[i] = created
+			*ops = append(*ops, PatchOp{
+				Op:       PatchCreate,
+				ID:       created.ID,
+				ParentID: old.ID,
+				Index:    i,
+				Node:     nk,
+			})
+			continue
+		}
+		if oi < lastOldPos {
+			*ops = append(*ops, PatchOp{
+				Op:       PatchMove,
+				ID:       oldKids[oi].ID,
+				ParentID: old.ID,
+				Index:    i,
+			})
+		} else {
+			lastOldPos = oi
+		}
+		newRN.Children[i] = r.diffNode(oldKids[oi], nk, old.ID, ops)
+	}
+
+	return newRN
+}
+
+func nodeEqual(a, b *Node) bool {
+	if a.Tag != b.Tag ||
+		a.Text != b.Text ||
+		a.Value != b.Value ||
+		a.Placeholder != b.Placeholder ||
+		a.Src != b.Src ||
+		a.Type != b.Type ||
+		a.Options != b.Options ||
+		a.Checked != b.Checked ||
+		a.Disabled != b.Disabled ||
+		a.Progress != b.Progress ||
+		a.X != b.X ||
+		a.Y != b.Y ||
+		a.W != b.W ||
+		a.H != b.H {
+		return false
+	}
+	if !styleEqual(a.Style, b.Style) {
+		return false
+	}
+	return eventsEqual(a.Events, b.Events)
+}
+
+func styleEqual(a, b Style) bool {
+	return a.Bg == b.Bg &&
+		a.BorderColor == b.BorderColor &&
+		a.BorderWidth == b.BorderWidth &&
+		a.Radius == b.Radius &&
+		a.TextColor == b.TextColor &&
+		a.FontSize == b.FontSize &&
+		a.FontWeight == b.FontWeight &&
+		a.Align == b.Align &&
+		a.Mono == b.Mono &&
+		a.ScrollY == b.ScrollY &&
+		a.PadBottom == b.PadBottom &&
+		a.WrapText == b.WrapText &&
+		a.Truncate == b.Truncate &&
+		a.HasOpacity == b.HasOpacity &&
+		a.Opacity == b.Opacity
+}
+
+func eventsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		if vb, ok := b[k]; !ok || va != vb {
+			return false
+		}
+	}
+	return true
+}

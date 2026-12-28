@@ -50,3 +50,45 @@ func TestMarshalTreeImageSrc(t *testing.T) {
 		t.Fatalf("expected img src to serialize, got %+v", root.Children)
 	}
 }
+
+func TestSessionIncrementalPatch(t *testing.T) {
+	var sess Session
+	tpl1 := `<div class="flex flex-col gap-2 p-4"><span>0 calls</span><progress class="h-2" progress="0" /></div>`
+	fullRaw, err := sess.RenderFull(tpl1, 400, 300, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root RenderNode
+	if err := json.Unmarshal([]byte(fullRaw), &root); err != nil {
+		t.Fatalf("expected full tree JSON object: %v\n%s", err, fullRaw)
+	}
+	if root.ID == 0 || len(root.Children) != 2 || root.Children[0].ID == 0 {
+		t.Fatalf("expected assigned IDs on full tree: %+v", root)
+	}
+
+	// No-op update returns empty string.
+	noop, err := sess.RenderPatch(tpl1, 400, 300, false)
+	if err != nil || noop != "" {
+		t.Fatalf("expected empty noop patch, got %q err=%v", noop, err)
+	}
+
+	// Update text + progress: expect only 2 "u" patch ops.
+	tpl2 := `<div class="flex flex-col gap-2 p-4"><span>1 calls</span><progress class="h-2" progress="20" /></div>`
+	patchRaw, err := sess.RenderPatch(tpl2, 400, 300, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ops []PatchOp
+	if err := json.Unmarshal([]byte(patchRaw), &ops); err != nil {
+		t.Fatalf("expected patch array JSON: %v\n%s", err, patchRaw)
+	}
+	if len(ops) != 2 {
+		t.Fatalf("expected 2 patch ops, got %d: %s", len(ops), patchRaw)
+	}
+	if ops[0].Op != "u" || ops[0].ID != root.Children[0].ID || ops[0].Node.Text != "1 calls" {
+		t.Fatalf("unexpected op[0]: %+v", ops[0])
+	}
+	if ops[1].Op != "u" || ops[1].ID != root.Children[1].ID || ops[1].Node.Progress != 20 {
+		t.Fatalf("unexpected op[1]: %+v", ops[1])
+	}
+}

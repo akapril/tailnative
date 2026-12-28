@@ -39,14 +39,18 @@ type appState struct {
 	autoSync bool
 }
 
-var st = &appState{
-	mode:     "Balanced",
-	note:     "Multiline native EditText\nShared Go layout engine",
-	greeting: "Tap Greet to test native Android View!",
-	autoSync: true,
-}
+var (
+	st = &appState{
+		mode:     "Balanced",
+		note:     "Multiline native EditText\nShared Go layout engine",
+		greeting: "Tap Greet to test native Android View!",
+		autoSync: true,
+	}
+	sessMu sync.Mutex
+	sess   mobile.Session
+)
 
-func renderHTML(width, height float64, dark bool) string {
+func renderHTML(width, height float64, dark bool, full bool) string {
 	st.mu.Lock()
 	name := html.EscapeString(st.name)
 	mode := html.EscapeString(st.mode)
@@ -122,7 +126,17 @@ func renderHTML(width, height float64, dark bool) string {
   </div>
 </div>`, name, greeting, count, (count*20)%101, mode, mode, syncLabel, checkedAttr, note)
 
-	out, err := mobile.MarshalTree(tpl, width, height, dark)
+	sessMu.Lock()
+	var (
+		out string
+		err error
+	)
+	if full {
+		out, err = sess.RenderFull(tpl, width, height, dark)
+	} else {
+		out, err = sess.RenderPatch(tpl, width, height, dark)
+	}
+	sessMu.Unlock()
 	if err != nil {
 		return `{"t":"span","tx":"` + html.EscapeString(err.Error()) + `","x":16,"y":40,"w":300,"h":40}`
 	}
@@ -131,7 +145,7 @@ func renderHTML(width, height float64, dark bool) string {
 
 //export Java_dev_tailnative_hello_TailNativeActivity_nativeRender
 func Java_dev_tailnative_hello_TailNativeActivity_nativeRender(env *C.JNIEnv, _ C.jobject, width C.jfloat, height C.jfloat, dark C.jboolean) C.jstring {
-	out := renderHTML(float64(width), float64(height), dark != 0)
+	out := renderHTML(float64(width), float64(height), dark != 0, true)
 	cs := C.CString(out)
 	defer C.free(unsafe.Pointer(cs))
 	return C.jni_str(env, cs)
@@ -179,7 +193,7 @@ func Java_dev_tailnative_hello_TailNativeActivity_nativeEvent(env *C.JNIEnv, _ C
 		defer C.free(unsafe.Pointer(empty))
 		return C.jni_str(env, empty)
 	}
-	out := renderHTML(float64(width), float64(height), dark != 0)
+	out := renderHTML(float64(width), float64(height), dark != 0, false)
 	cs := C.CString(out)
 	defer C.free(unsafe.Pointer(cs))
 	return C.jni_str(env, cs)
