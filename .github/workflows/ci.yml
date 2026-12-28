@@ -19,6 +19,7 @@ jobs:
         run: |
           go test -v ./...
           go vet ./...
+          go test -tags tailnative_web -count=1 ./...
       - name: Race Detector
         env:
           CGO_ENABLED: "1"
@@ -32,3 +33,77 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/sysmon ./examples/03-sysmon
           go build -trimpath -ldflags="-s -w" -o /tmp/menubar ./examples/04-menubar
           ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install GTK3 & Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-0 xvfb
+      - name: Test & Vet (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test -v ./...
+          go vet ./...
+          go test -tags tailnative_web -count=1 ./...
+      - name: Race Detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race ./...
+      - name: Build Examples & Smoke Launch under Xvfb
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -ldflags="-s -w" -o /tmp/hello ./examples/01-hello
+          go build -trimpath -ldflags="-s -w" -o /tmp/imagekit ./examples/02-imagekit
+          go build -trimpath -ldflags="-s -w" -o /tmp/sysmon ./examples/03-sysmon
+          go build -trimpath -ldflags="-s -w" -o /tmp/menubar ./examples/04-menubar
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar
+          OUT=$(printf "quit\n" | timeout 15 xvfb-run -a /tmp/hello --bench)
+          echo "$OUT"
+          echo "$OUT" | grep -q "READY pid="
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test & Vet (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        shell: bash
+        run: |
+          go test -v ./...
+          go vet ./...
+          go test -tags tailnative_web -count=1 ./...
+      - name: Build Examples & Smoke Launch
+        env:
+          CGO_ENABLED: "0"
+        shell: pwsh
+        run: |
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\hello.exe" ./examples/01-hello
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\imagekit.exe" ./examples/02-imagekit
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\sysmon.exe" ./examples/03-sysmon
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\menubar.exe" ./examples/04-menubar
+          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe" | Select-Object Name,Length
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = "$env:TEMP\hello.exe"
+          $psi.Arguments = "--bench"
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.UseShellExecute = $false
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $line = $p.StandardOutput.ReadLine()
+          Write-Host "GOT: $line"
+          $p.StandardInput.WriteLine("quit")
+          $p.StandardInput.Close()
+          if (-not $p.WaitForExit(10000)) { $p.Kill(); throw "hello.exe did not exit after quit" }
+          if ($line -notmatch "^READY pid=") { throw "unexpected ready line: $line" }

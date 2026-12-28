@@ -1,0 +1,1238 @@
+//go:build windows && !tailnative_web
+
+package tailnative
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	modUser32   = syscall.NewLazyDLL("user32.dll")
+	modGdi32    = syscall.NewLazyDLL("gdi32.dll")
+	modKernel32 = syscall.NewLazyDLL("kernel32.dll")
+	modComctl32 = syscall.NewLazyDLL("comctl32.dll")
+	modComdlg32 = syscall.NewLazyDLL("comdlg32.dll")
+	modShell32  = syscall.NewLazyDLL("shell32.dll")
+
+	procRegisterClassExW      = modUser32.NewProc("RegisterClassExW")
+	procCreateWindowExW       = modUser32.NewProc("CreateWindowExW")
+	procDestroyWindow         = modUser32.NewProc("DestroyWindow")
+	procShowWindow            = modUser32.NewProc("ShowWindow")
+	procUpdateWindow          = modUser32.NewProc("UpdateWindow")
+	procGetMessageW           = modUser32.NewProc("GetMessageW")
+	procTranslateMessage      = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW      = modUser32.NewProc("DispatchMessageW")
+	procPostQuitMessage       = modUser32.NewProc("PostQuitMessage")
+	procPostMessageW          = modUser32.NewProc("PostMessageW")
+	procSendMessageW          = modUser32.NewProc("SendMessageW")
+	procDefWindowProcW        = modUser32.NewProc("DefWindowProcW")
+	procLoadCursorW           = modUser32.NewProc("LoadCursorW")
+	procSetWindowTextW        = modUser32.NewProc("SetWindowTextW")
+	procGetWindowTextLengthW  = modUser32.NewProc("GetWindowTextLengthW")
+	procGetWindowTextW        = modUser32.NewProc("GetWindowTextW")
+	procSetWindowPos          = modUser32.NewProc("SetWindowPos")
+	procGetClientRect         = modUser32.NewProc("GetClientRect")
+	procInvalidateRect        = modUser32.NewProc("InvalidateRect")
+	procBeginPaint            = modUser32.NewProc("BeginPaint")
+	procEndPaint              = modUser32.NewProc("EndPaint")
+	procFillRect              = modUser32.NewProc("FillRect")
+	procMessageBoxW           = modUser32.NewProc("MessageBoxW")
+	procSetProcessDPIAware    = modUser32.NewProc("SetProcessDPIAware")
+	procCreateMenu            = modUser32.NewProc("CreateMenu")
+	procCreatePopupMenu       = modUser32.NewProc("CreatePopupMenu")
+	procAppendMenuW           = modUser32.NewProc("AppendMenuW")
+	procSetMenu               = modUser32.NewProc("SetMenu")
+	procOpenClipboard         = modUser32.NewProc("OpenClipboard")
+	procCloseClipboard        = modUser32.NewProc("CloseClipboard")
+	procEmptyClipboard        = modUser32.NewProc("EmptyClipboard")
+	procSetClipboardData      = modUser32.NewProc("SetClipboardData")
+	procGetClipboardData      = modUser32.NewProc("GetClipboardData")
+	procGetFocus              = modUser32.NewProc("GetFocus")
+	procEnableWindow          = modUser32.NewProc("EnableWindow")
+	procGetDC                 = modUser32.NewProc("GetDC")
+	procReleaseDC             = modUser32.NewProc("ReleaseDC")
+	procSetScrollInfo         = modUser32.NewProc("SetScrollInfo")
+	procGetScrollInfo         = modUser32.NewProc("GetScrollInfo")
+	procScrollWindow          = modUser32.NewProc("ScrollWindow")
+	procGetKeyState           = modUser32.NewProc("GetKeyState")
+	procCreateSolidBrush      = modGdi32.NewProc("CreateSolidBrush")
+	procCreatePen             = modGdi32.NewProc("CreatePen")
+	procCreateFontW           = modGdi32.NewProc("CreateFontW")
+	procSelectObject          = modGdi32.NewProc("SelectObject")
+	procDeleteObject          = modGdi32.NewProc("DeleteObject")
+	procRoundRect             = modGdi32.NewProc("RoundRect")
+	procSetBkMode             = modGdi32.NewProc("SetBkMode")
+	procSetTextColor          = modGdi32.NewProc("SetTextColor")
+	procGetDeviceCaps         = modGdi32.NewProc("GetDeviceCaps")
+	procGetModuleHandleW      = modKernel32.NewProc("GetModuleHandleW")
+	procGlobalAlloc           = modKernel32.NewProc("GlobalAlloc")
+	procGlobalLock            = modKernel32.NewProc("GlobalLock")
+	procGlobalUnlock          = modKernel32.NewProc("GlobalUnlock")
+	procGlobalSize            = modKernel32.NewProc("GlobalSize")
+	procRtlMoveMemory         = modKernel32.NewProc("RtlMoveMemory")
+	procInitCommonControlsEx  = modComctl32.NewProc("InitCommonControlsEx")
+	procGetOpenFileNameW      = modComdlg32.NewProc("GetOpenFileNameW")
+	procGetSaveFileNameW      = modComdlg32.NewProc("GetSaveFileNameW")
+	procDragAcceptFiles       = modShell32.NewProc("DragAcceptFiles")
+	procDragQueryFileW        = modShell32.NewProc("DragQueryFileW")
+	procDragFinish            = modShell32.NewProc("DragFinish")
+)
+
+const (
+	winClassName    = "TailNativeWindow"
+	winBoxClassName = "TailNativeBox"
+
+	wmDestroy        = 0x0002
+	wmSize           = 0x0005
+	wmPaint          = 0x000F
+	wmClose          = 0x0010
+	wmSetFont        = 0x0030
+	wmGetMinMaxInfo  = 0x0024
+	wmCommand        = 0x0111
+	wmVScroll        = 0x0115
+	wmMouseWheel     = 0x020A
+	wmKeyDown        = 0x0100
+	wmCtlColorStatic = 0x0138
+	wmCtlColorBtn    = 0x0135
+	wmCtlColorEdit   = 0x0133
+	wmDropFiles      = 0x0233
+	wmWake           = 0x8001 // WM_APP + 1
+
+	wsOverlappedWindow = 0x00CF0000
+	wsChild            = 0x40000000
+	wsVisible          = 0x10000000
+	wsClipChildren     = 0x02000000
+	wsVScroll          = 0x00200000
+	wsTabStop          = 0x00010000
+	wsBorder           = 0x00800000
+	wsExClientEdge     = 0x00000200
+
+	bsPushButton   = 0x00000000
+	bsAutoCheckbox = 0x00000003
+	bmGetCheck     = 0x00F0
+	bmSetCheck     = 0x00F1
+	bstChecked     = 1
+
+	esMultiline   = 0x0004
+	esAutoVScroll = 0x0040
+	esAutoHScroll = 0x0080
+	esPassword    = 0x0020
+	esWantReturn  = 0x1000
+	emSetCue      = 0x1501
+
+	ssLeft         = 0x0000
+	ssCenter       = 0x0001
+	ssRight        = 0x0002
+	ssLeftNoWord   = 0x000C
+	ssEndEllipsis  = 0x8000
+	ssCenterImage  = 0x0200
+
+	cbsDropdownList = 0x0003
+	cbAddString     = 0x0143
+	cbResetContent  = 0x014B
+	cbSetCurSel     = 0x014E
+	cbGetCurSel     = 0x0147
+	cbGetLBTextLen  = 0x0149
+	cbGetLBText     = 0x0148
+
+	pbmSetPos = 0x0402
+
+	bnClicked    = 0
+	enChange     = 0x0300
+	cbnSelChange = 1
+
+	swShow          = 5
+	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	cwUseDefault    = 0x80000000
+	idcArrow        = 32512
+	colorWindow     = 5
+	transparentMode = 1
+	psSolid         = 0
+	psNull          = 5
+	logPixelSY      = 90
+	cfUnicodeText   = 13
+	gmemMoveable    = 0x0002
+	mbOK            = 0x00000000
+	mbOKCancel      = 0x00000001
+	mbIconInfo      = 0x00000040
+	mbIconQuestion  = 0x00000020
+	idOK            = 1
+	mfString        = 0x0000
+	mfPopup         = 0x0010
+	mfSeparator     = 0x0800
+	vkReturn        = 0x0D
+	vkSpace         = 0x20
+	vkControl       = 0x11
+	vkMenu          = 0x12
+	vkShift         = 0x10
+
+	sbLineUp        = 0
+	sbLineDown      = 1
+	sbPageUp        = 2
+	sbPageDown      = 3
+	sbThumbPosition = 4
+	sbThumbTrack    = 5
+	sbVert          = 1
+	sifRange        = 0x0001
+	sifPage         = 0x0002
+	sifPos          = 0x0004
+	sifTrackPos     = 0x0010
+	sifAll          = sifRange | sifPage | sifPos | sifTrackPos
+
+	ofnFileMustExist = 0x00001000
+	ofnPathMustExist = 0x00000800
+	ofnOverwrite     = 0x00000002
+)
+
+type winDriver struct{}
+
+func newPlatformDriver() platformDriver { return winDriver{} }
+
+type wndClassExW struct {
+	cbSize        uint32
+	style         uint32
+	lpfnWndProc   uintptr
+	cbClsExtra    int32
+	cbWndExtra    int32
+	hInstance     uintptr
+	hIcon         uintptr
+	hCursor       uintptr
+	hbrBackground uintptr
+	lpszMenuName  *uint16
+	lpszClassName *uint16
+	hIconSm       uintptr
+}
+
+type winPoint struct{ x, y int32 }
+type winRect struct{ left, top, right, bottom int32 }
+type winMinMaxInfo struct {
+	reserved     winPoint
+	maxSize      winPoint
+	maxPosition  winPoint
+	minTrackSize winPoint
+	maxTrackSize winPoint
+}
+
+type winMsg struct {
+	hwnd    uintptr
+	message uint32
+	wParam  uintptr
+	lParam  uintptr
+	time    uint32
+	pt      winPoint
+}
+
+type paintStruct struct {
+	hdc         uintptr
+	fErase      int32
+	rcPaint     winRect
+	fRestore    int32
+	fIncUpdate  int32
+	rgbReserved [32]byte
+}
+
+type scrollInfo struct {
+	cbSize    uint32
+	fMask     uint32
+	nMin      int32
+	nMax      int32
+	nPage     uint32
+	nPos      int32
+	nTrackPos int32
+}
+
+type initCommonControlsEx struct {
+	dwSize uint32
+	dwICC  uint32
+}
+
+type openFileNameW struct {
+	lStructSize       uint32
+	hwndOwner         uintptr
+	hInstance         uintptr
+	lpstrFilter       *uint16
+	lpstrCustomFilter *uint16
+	nMaxCustFilter    uint32
+	nFilterIndex      uint32
+	lpstrFile         *uint16
+	nMaxFile          uint32
+	lpstrFileTitle    *uint16
+	nMaxFileTitle     uint32
+	lpstrInitialDir   *uint16
+	lpstrTitle        *uint16
+	flags             uint32
+	nFileOffset       uint16
+	nFileExtension    uint16
+	lpstrDefExt       *uint16
+	lCustData         uintptr
+	lpfnHook          uintptr
+	lpTemplateName    *uint16
+	pvReserved        uintptr
+	dwReserved        uint32
+	flagsEx           uint32
+}
+
+type winFontKey struct {
+	size   int32
+	weight int32
+	mono   bool
+}
+
+type winControl struct {
+	hwnd     uintptr
+	id       uint16
+	node     *Node
+	events   map[string]string
+	scrollY  int32
+	docH     int32
+	boxStyle Style
+	textRGB  uintptr
+	bgBrush  uintptr
+	subWin   *winSubWindow
+}
+
+type winSubWindow struct {
+	handle *Window
+	hwnd   uintptr
+	width  float64
+	height float64
+	tpl    string
+	data   any
+	root   *Node
+	ctrls  []*winControl
+}
+
+type winHost struct {
+	host      hostController
+	cfg       windowConfig
+	hInst     uintptr
+	mainHwnd  uintptr
+	dark      bool
+	width     float64
+	height    float64
+	root      *Node
+	dpi       int32
+	wndProcCB uintptr
+
+	mu          sync.Mutex
+	inAction    bool
+	closed      bool
+	nextID      uint16
+	ctrls       []*winControl
+	byHwnd      map[uintptr]*winControl
+	byID        map[uint16]*winControl
+	menuActions map[uint16]func()
+	subWins     []*winSubWindow
+	fontCache   map[winFontKey]uintptr
+	brushCache  map[uint32]uintptr
+}
+
+var activeWinHost *winHost
+
+func rgbRef(c Color) uintptr {
+	r := uint32(c.R*255 + 0.5)
+	g := uint32(c.G*255 + 0.5)
+	b := uint32(c.B*255 + 0.5)
+	return uintptr(r | (g << 8) | (b << 16))
+}
+
+func u16(s string) *uint16 {
+	p, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		p, _ = syscall.UTF16PtrFromString("")
+	}
+	return p
+}
+
+func readHwndText(hwnd uintptr) string {
+	n, _, _ := procGetWindowTextLengthW.Call(hwnd)
+	if n == 0 {
+		return ""
+	}
+	buf := make([]uint16, n+1)
+	procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	return syscall.UTF16ToString(buf)
+}
+
+func (winDriver) run(host hostController) error {
+	runtime.LockOSThread()
+	procSetProcessDPIAware.Call()
+	icc := initCommonControlsEx{dwSize: uint32(unsafe.Sizeof(initCommonControlsEx{})), dwICC: 0x00004020} // ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS
+	procInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&icc)))
+
+	cfg := host.windowConfig()
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	dpi := int32(96)
+	if hdc, _, _ := procGetDC.Call(0); hdc != 0 {
+		d, _, _ := procGetDeviceCaps.Call(hdc, logPixelSY)
+		if d > 0 {
+			dpi = int32(d)
+		}
+		procReleaseDC.Call(0, hdc)
+	}
+
+	h := &winHost{
+		host:        host,
+		cfg:         cfg,
+		hInst:       hInst,
+		dark:        cfg.darkMode == "dark",
+		width:       cfg.width,
+		height:      cfg.height,
+		dpi:         dpi,
+		nextID:      100,
+		byHwnd:      map[uintptr]*winControl{},
+		byID:        map[uint16]*winControl{},
+		menuActions: map[uint16]func(){},
+		fontCache:   map[winFontKey]uintptr{},
+		brushCache:  map[uint32]uintptr{},
+	}
+	h.wndProcCB = syscall.NewCallback(winWndProc)
+	activeWinHost = h
+	defer func() {
+		h.cleanupGDI()
+		activeWinHost = nil
+	}()
+
+	if err := h.registerClasses(); err != nil {
+		return err
+	}
+
+	w := int32(h.scale(h.width))
+	ht := int32(h.scale(h.height))
+	hwnd, _, err := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(u16(winClassName))),
+		uintptr(unsafe.Pointer(u16(cfg.title))),
+		wsOverlappedWindow|wsClipChildren,
+		cwUseDefault, cwUseDefault, uintptr(w), uintptr(ht),
+		0, 0, hInst, 0,
+	)
+	if hwnd == 0 {
+		return fmt.Errorf("CreateWindowExW failed: %w", err)
+	}
+	h.mainHwnd = hwnd
+	if len(cfg.menus) > 0 {
+		h.installMenu(hwnd, cfg.menus)
+	}
+	if host.hasDropHandler() {
+		procDragAcceptFiles.Call(hwnd, 1)
+	}
+
+	host.attachCallbacks(hostCallbacks{
+		wake:     h.wake,
+		pick:     h.pickFile,
+		save:     h.saveFile,
+		mbTitle:  func(string) {},
+		winTitle: h.setWindowTitle,
+		resize:   h.resizeWindow,
+		copyText: h.copyText,
+		paste:    h.pasteText,
+		alert:    h.showAlert,
+		confirm:  h.showConfirm,
+		openWin:  h.openSubWindow,
+		closeWin: h.closeSubWindow,
+		subTitle: h.setSubWindowTitle,
+		quit:     func() { procPostMessageW.Call(h.mainHwnd, wmClose, 0, 0) },
+	})
+
+	if err := h.rerender(); err != nil {
+		return err
+	}
+	for _, spec := range host.takePendingWins() {
+		h.openSubWindow(spec)
+	}
+
+	procShowWindow.Call(hwnd, swShow)
+	procUpdateWindow.Call(hwnd)
+
+	if wp := host.watchFilePath(); wp != "" && !cfg.bench && cfg.shotPath == "" {
+		stop := make(chan struct{})
+		defer close(stop)
+		go watchFile(wp, defaultWatchInterval, stop, host.queueReload)
+	}
+
+	if cfg.bench {
+		fmt.Printf("READY pid=%d\n", os.Getpid())
+		os.Stdout.Sync()
+		go func() {
+			sc := bufio.NewScanner(os.Stdin)
+			for sc.Scan() {
+				if strings.TrimSpace(sc.Text()) == "quit" {
+					break
+				}
+			}
+			procPostMessageW.Call(h.mainHwnd, wmClose, 0, 0)
+		}()
+	}
+
+	var msg winMsg
+	for {
+		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		if int32(r) <= 0 {
+			break
+		}
+		if !h.handleKeyMsg(&msg) {
+			procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
+		}
+	}
+	return nil
+}
+
+func (h *winHost) scale(pt float64) float64 {
+	return pt * float64(h.dpi) / 96.0
+}
+
+func (h *winHost) registerClasses() error {
+	cur, _, _ := procLoadCursorW.Call(0, idcArrow)
+	for _, name := range []string{winClassName, winBoxClassName} {
+		wc := wndClassExW{
+			cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+			lpfnWndProc:   h.wndProcCB,
+			hInstance:     h.hInst,
+			hCursor:       cur,
+			hbrBackground: colorWindow + 1,
+			lpszClassName: u16(name),
+		}
+		atom, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		if atom == 0 && err != syscall.Errno(1410) { // ERROR_CLASS_ALREADY_EXISTS
+			return fmt.Errorf("RegisterClassExW(%s): %w", name, err)
+		}
+	}
+	return nil
+}
+
+func (h *winHost) wake() {
+	if h.mainHwnd != 0 {
+		procPostMessageW.Call(h.mainHwnd, wmWake, 0, 0)
+	}
+}
+
+func (h *winHost) processPending() {
+	dirty := h.host.drainQueue()
+	if nextTpl, ok := h.host.takePendingTpl(); ok {
+		wp := h.host.watchFilePath()
+		if _, err := h.host.tryReloadTemplate(nextTpl, h.dark); err != nil {
+			fmt.Fprintf(os.Stderr, "[tailnative] reload error (%s): %v\n", wp, err)
+			if dirty {
+				_ = h.rerender()
+			}
+			return
+		}
+		_ = h.rerender()
+		return
+	}
+	if dirty {
+		_ = h.rerender()
+	}
+}
+
+func (h *winHost) installMenu(hwnd uintptr, menus []Menu) {
+	menubar, _, _ := procCreateMenu.Call()
+	for _, m := range menus {
+		popup, _, _ := procCreatePopupMenu.Call()
+		for _, item := range m.Items {
+			if item.Title == "" {
+				procAppendMenuW.Call(popup, mfSeparator, 0, 0)
+				continue
+			}
+			id := h.allocID()
+			label := item.Title
+			if item.Shortcut != "" {
+				label += "\tCtrl+" + strings.ToUpper(item.Shortcut)
+			}
+			procAppendMenuW.Call(popup, mfString, uintptr(id), uintptr(unsafe.Pointer(u16(label))))
+			h.menuActions[id] = item.OnClick
+		}
+		procAppendMenuW.Call(menubar, mfPopup, popup, uintptr(unsafe.Pointer(u16(m.Title))))
+	}
+	procSetMenu.Call(hwnd, menubar)
+}
+
+func (h *winHost) allocID() uint16 {
+	h.nextID++
+	return h.nextID
+}
+
+func (h *winHost) getBrush(c Color) uintptr {
+	key := uint32(rgbRef(c))
+	if b, ok := h.brushCache[key]; ok {
+		return b
+	}
+	b, _, _ := procCreateSolidBrush.Call(uintptr(key))
+	if b != 0 {
+		h.brushCache[key] = b
+	}
+	return b
+}
+
+func (h *winHost) getFont(size float64, weight int, mono bool) uintptr {
+	px := -int32(h.scale(size))
+	w := int32(400)
+	if weight >= 700 {
+		w = 700
+	} else if weight >= 600 {
+		w = 600
+	} else if weight >= 500 {
+		w = 500
+	}
+	key := winFontKey{size: px, weight: w, mono: mono}
+	if f, ok := h.fontCache[key]; ok {
+		return f
+	}
+	face := "Segoe UI"
+	if mono {
+		face = "Consolas"
+	}
+	f, _, _ := procCreateFontW.Call(
+		uintptr(int64(px)), 0, 0, 0, uintptr(w),
+		0, 0, 0, 1, 0, 0, 5, 0, // DEFAULT_CHARSET, CLEARTYPE_QUALITY
+		uintptr(unsafe.Pointer(u16(face))),
+	)
+	if f != 0 {
+		h.fontCache[key] = f
+	}
+	return f
+}
+
+func (h *winHost) cleanupGDI() {
+	for _, f := range h.fontCache {
+		procDeleteObject.Call(f)
+	}
+	for _, b := range h.brushCache {
+		procDeleteObject.Call(b)
+	}
+	clear(h.fontCache)
+	clear(h.brushCache)
+}
+
+func (h *winHost) clearControls(list []*winControl) {
+	for _, c := range list {
+		delete(h.byHwnd, c.hwnd)
+		delete(h.byID, c.id)
+		if c.hwnd != 0 {
+			procDestroyWindow.Call(c.hwnd)
+		}
+	}
+}
+
+func (h *winHost) rerender() error {
+	root, err := h.host.renderTree(h.dark)
+	if err != nil {
+		return err
+	}
+	if root != nil {
+		Layout(root, h.width, h.height)
+		h.root = root
+		h.clearControls(h.ctrls)
+		h.ctrls = nil
+		h.mountTree(h.mainHwnd, nil, root, &h.ctrls)
+		procInvalidateRect.Call(h.mainHwnd, 0, 1)
+	}
+	for _, sw := range h.subWins {
+		h.renderSubWindow(sw)
+	}
+	return nil
+}
+
+func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, dst *[]*winControl) {
+	if n == nil || n.Style.Hidden {
+		return
+	}
+	x := int32(h.scale(n.X))
+	y := int32(h.scale(n.Y))
+	w := int32(max(1, h.scale(n.W)))
+	ht := int32(max(1, h.scale(n.H)))
+	cid := h.allocID()
+
+	var hwnd uintptr
+	ctrl := &winControl{id: cid, node: n, events: n.Events, subWin: sw, boxStyle: n.Style}
+	if n.Style.TextColor.Set {
+		ctrl.textRGB = rgbRef(n.Style.TextColor)
+	} else if h.dark {
+		ctrl.textRGB = rgbRef(Color{0.945, 0.961, 0.976, 1, true})
+	} else {
+		ctrl.textRGB = rgbRef(Color{0.059, 0.090, 0.165, 1, true})
+	}
+	if n.Style.Bg.Set {
+		ctrl.bgBrush = h.getBrush(n.Style.Bg)
+	}
+
+	switch n.Tag {
+	case "h1", "h2", "h3", "p", "span", "label":
+		style := uintptr(wsChild | wsVisible)
+		switch n.Style.Align {
+		case 1:
+			style |= ssCenter
+		case 2:
+			style |= ssRight
+		default:
+			style |= ssLeft
+		}
+		if n.Style.Truncate {
+			style |= ssLeftNoWord | ssEndEllipsis
+		}
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), uintptr(unsafe.Pointer(u16(n.Text))),
+			style, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+	case "button":
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16(n.Text))),
+			wsChild|wsVisible|wsTabStop|bsPushButton, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+		if n.Disabled {
+			procEnableWindow.Call(hwnd, 0)
+		}
+	case "checkbox", "toggle":
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16(n.Text))),
+			wsChild|wsVisible|wsTabStop|bsAutoCheckbox, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+		if n.Checked {
+			procSendMessageW.Call(hwnd, bmSetCheck, bstChecked, 0)
+		}
+		if n.Disabled {
+			procEnableWindow.Call(hwnd, 0)
+		}
+	case "input":
+		style := uintptr(wsChild | wsVisible | wsTabStop | wsBorder | esAutoHScroll)
+		if n.Type == "password" {
+			style |= esPassword
+		}
+		hwnd, _, _ = procCreateWindowExW.Call(wsExClientEdge, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
+			style, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+		if n.Placeholder != "" {
+			procSendMessageW.Call(hwnd, emSetCue, 1, uintptr(unsafe.Pointer(u16(n.Placeholder))))
+		}
+	case "textarea":
+		hwnd, _, _ = procCreateWindowExW.Call(wsExClientEdge, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
+			wsChild|wsVisible|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
+			uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+	case "select":
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("COMBOBOX"))), 0,
+			wsChild|wsVisible|wsTabStop|wsVScroll|cbsDropdownList,
+			uintptr(x), uintptr(y), uintptr(w), uintptr(max(ht, 200)), parent, uintptr(cid), h.hInst, 0)
+		selIdx := -1
+		for i, opt := range splitSelectOptions(n.Options) {
+			procSendMessageW.Call(hwnd, cbAddString, 0, uintptr(unsafe.Pointer(u16(opt))))
+			if opt == n.Value {
+				selIdx = i
+			}
+		}
+		if selIdx >= 0 {
+			procSendMessageW.Call(hwnd, cbSetCurSel, uintptr(selIdx), 0)
+		}
+	case "progress":
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("msctls_progress32"))), 0,
+			wsChild|wsVisible, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+		procSendMessageW.Call(hwnd, pbmSetPos, uintptr(int(max(0, min(100, n.Progress)))), 0)
+	default:
+		style := uintptr(wsChild | wsVisible | wsClipChildren)
+		if n.Style.ScrollY {
+			style |= wsVScroll
+		}
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winBoxClassName))), 0,
+			style, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+		ctrl.hwnd = hwnd
+		*dst = append(*dst, ctrl)
+		h.byHwnd[hwnd] = ctrl
+		h.byID[cid] = ctrl
+		docH := 0.0
+		for _, c := range n.Children {
+			if end := c.Y + c.H; end > docH {
+				docH = end
+			}
+			h.mountTree(hwnd, sw, c, dst)
+		}
+		if n.Style.ScrollY {
+			ctrl.docH = int32(h.scale(docH + n.Style.PadBottom))
+			si := scrollInfo{cbSize: uint32(unsafe.Sizeof(scrollInfo{})), fMask: sifRange | sifPage | sifPos, nMin: 0, nMax: max(0, ctrl.docH-1), nPage: uint32(ht), nPos: 0}
+			procSetScrollInfo.Call(hwnd, sbVert, uintptr(unsafe.Pointer(&si)), 1)
+		}
+		return
+	}
+
+	if hwnd != 0 {
+		font := h.getFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono)
+		procSendMessageW.Call(hwnd, wmSetFont, font, 1)
+		ctrl.hwnd = hwnd
+		*dst = append(*dst, ctrl)
+		h.byHwnd[hwnd] = ctrl
+		h.byID[cid] = ctrl
+	}
+}
+
+func (h *winHost) handleKeyMsg(msg *winMsg) bool {
+	if msg.message != wmKeyDown || !h.host.hasKeyHandlers() {
+		return false
+	}
+	focus, _, _ := procGetFocus.Call()
+	if c, ok := h.byHwnd[focus]; ok && (c.node.Tag == "input" || c.node.Tag == "textarea") {
+		if msg.wParam == vkReturn && c.node.Tag == "input" {
+			if evName, exists := c.events["submit"]; exists {
+				if h.host.emitEvent(evName, Event{Name: evName, Value: readHwndText(focus)}) {
+					_ = h.rerender()
+					return true
+				}
+			}
+		}
+		return false
+	}
+	key := ""
+	switch msg.wParam {
+	case vkSpace:
+		key = "space"
+	case vkReturn:
+		key = "enter"
+	default:
+		if msg.wParam >= 'A' && msg.wParam <= 'Z' {
+			key = strings.ToLower(string(rune(msg.wParam)))
+		} else if msg.wParam >= '0' && msg.wParam <= '9' {
+			key = string(rune(msg.wParam))
+		}
+	}
+	if key == "" {
+		return false
+	}
+	var mods []string
+	if isDown(vkControl) {
+		mods = append(mods, "ctrl")
+	}
+	if isDown(vkMenu) {
+		mods = append(mods, "alt")
+	}
+	if isDown(vkShift) {
+		mods = append(mods, "shift")
+	}
+	if len(mods) > 0 {
+		key = strings.Join(mods, "+") + "+" + key
+	}
+	if !h.host.emitKey(key) {
+		return false
+	}
+	_ = h.rerender()
+	return true
+}
+
+func isDown(vk uintptr) bool {
+	r, _, _ := procGetKeyState.Call(vk)
+	return r&0x8000 != 0
+}
+
+func (h *winHost) setWindowTitle(title string) {
+	if h.mainHwnd != 0 {
+		procSetWindowTextW.Call(h.mainHwnd, uintptr(unsafe.Pointer(u16(title))))
+	}
+}
+
+func (h *winHost) resizeWindow(w, ht float64) {
+	h.width, h.height = w, ht
+	if h.mainHwnd != 0 {
+		procSetWindowPos.Call(h.mainHwnd, 0, 0, 0, uintptr(int32(h.scale(w))), uintptr(int32(h.scale(ht))), swpNoMove|swpNoZOrder|swpNoActivate)
+	}
+}
+
+func (h *winHost) copyText(text string) {
+	r, _, _ := procOpenClipboard.Call(h.mainHwnd)
+	if r == 0 {
+		return
+	}
+	defer procCloseClipboard.Call()
+	procEmptyClipboard.Call()
+	u, err := syscall.UTF16FromString(text)
+	if err != nil {
+		return
+	}
+	size := uintptr(len(u) * 2)
+	hMem, _, _ := procGlobalAlloc.Call(gmemMoveable, size)
+	if hMem == 0 {
+		return
+	}
+	ptr, _, _ := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return
+	}
+	procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&u[0])), size)
+	procGlobalUnlock.Call(hMem)
+	procSetClipboardData.Call(cfUnicodeText, hMem)
+}
+
+func (h *winHost) pasteText() string {
+	r, _, _ := procOpenClipboard.Call(h.mainHwnd)
+	if r == 0 {
+		return ""
+	}
+	defer procCloseClipboard.Call()
+	hData, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if hData == 0 {
+		return ""
+	}
+	bytesLen, _, _ := procGlobalSize.Call(hData)
+	if bytesLen < 2 {
+		return ""
+	}
+	if bytesLen > 4<<20 {
+		bytesLen = 4 << 20
+	}
+	ptr, _, _ := procGlobalLock.Call(hData)
+	if ptr == 0 {
+		return ""
+	}
+	defer procGlobalUnlock.Call(hData)
+	buf := make([]uint16, bytesLen/2)
+	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&buf[0])), ptr, uintptr(len(buf)*2))
+	return syscall.UTF16ToString(buf)
+}
+
+func (h *winHost) showAlert(title, msg string) {
+	procMessageBoxW.Call(h.mainHwnd, uintptr(unsafe.Pointer(u16(msg))), uintptr(unsafe.Pointer(u16(title))), mbOK|mbIconInfo)
+}
+
+func (h *winHost) showConfirm(title, msg string) bool {
+	r, _, _ := procMessageBoxW.Call(h.mainHwnd, uintptr(unsafe.Pointer(u16(msg))), uintptr(unsafe.Pointer(u16(title))), mbOKCancel|mbIconQuestion)
+	return int32(r) == idOK
+}
+
+func (h *winHost) pickFile(title string, _ bool) string {
+	buf := make([]uint16, 4096)
+	ofn := openFileNameW{
+		lStructSize: uint32(unsafe.Sizeof(openFileNameW{})),
+		hwndOwner:   h.mainHwnd,
+		lpstrFile:   &buf[0],
+		nMaxFile:    uint32(len(buf)),
+		lpstrTitle:  u16(title),
+		flags:       ofnFileMustExist | ofnPathMustExist,
+	}
+	r, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	if r == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf)
+}
+
+func (h *winHost) saveFile(title, defaultName string) string {
+	buf := make([]uint16, 4096)
+	if def, err := syscall.UTF16FromString(defaultName); err == nil && len(def) < len(buf) {
+		copy(buf, def)
+	}
+	ofn := openFileNameW{
+		lStructSize: uint32(unsafe.Sizeof(openFileNameW{})),
+		hwndOwner:   h.mainHwnd,
+		lpstrFile:   &buf[0],
+		nMaxFile:    uint32(len(buf)),
+		lpstrTitle:  u16(title),
+		flags:       ofnOverwrite | ofnPathMustExist,
+	}
+	r, _, _ := procGetSaveFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	if r == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf)
+}
+
+func (h *winHost) openSubWindow(spec *subWindowSpec) {
+	if spec == nil || spec.width <= 0 || spec.height <= 0 {
+		return
+	}
+	hwnd, _, _ := procCreateWindowExW.Call(
+		0, uintptr(unsafe.Pointer(u16(winClassName))), uintptr(unsafe.Pointer(u16(spec.title))),
+		wsOverlappedWindow|wsClipChildren, cwUseDefault, cwUseDefault,
+		uintptr(int32(h.scale(spec.width))), uintptr(int32(h.scale(spec.height))),
+		0, 0, h.hInst, 0,
+	)
+	if hwnd == 0 {
+		return
+	}
+	sw := &winSubWindow{handle: spec.handle, hwnd: hwnd, width: spec.width, height: spec.height, tpl: spec.tpl, data: spec.data}
+	h.subWins = append(h.subWins, sw)
+	h.renderSubWindow(sw)
+	procShowWindow.Call(hwnd, swShow)
+}
+
+func (h *winHost) renderSubWindow(sw *winSubWindow) {
+	rendered, err := renderTemplate(sw.tpl, sw.data)
+	if err != nil {
+		return
+	}
+	root, err := ParseHTML(rendered, h.dark)
+	if err != nil || root == nil {
+		return
+	}
+	Layout(root, sw.width, sw.height)
+	sw.root = root
+	h.clearControls(sw.ctrls)
+	sw.ctrls = nil
+	h.mountTree(sw.hwnd, sw, root, &sw.ctrls)
+	procInvalidateRect.Call(sw.hwnd, 0, 1)
+}
+
+func (h *winHost) findSubByHwnd(hwnd uintptr) *winSubWindow {
+	for _, sw := range h.subWins {
+		if sw.hwnd == hwnd {
+			return sw
+		}
+	}
+	return nil
+}
+
+func (h *winHost) closeSubWindow(handle *Window) {
+	for _, sw := range h.subWins {
+		if sw.handle == handle && sw.hwnd != 0 {
+			procDestroyWindow.Call(sw.hwnd)
+			return
+		}
+	}
+}
+
+func (h *winHost) setSubWindowTitle(handle *Window, title string) {
+	for _, sw := range h.subWins {
+		if sw.handle == handle && sw.hwnd != 0 {
+			procSetWindowTextW.Call(sw.hwnd, uintptr(unsafe.Pointer(u16(title))))
+			return
+		}
+	}
+}
+
+func (h *winHost) detachSubWindow(sw *winSubWindow) {
+	h.clearControls(sw.ctrls)
+	sw.ctrls = nil
+	for i, cur := range h.subWins {
+		if cur == sw {
+			h.subWins = append(h.subWins[:i], h.subWins[i+1:]...)
+			break
+		}
+	}
+}
+
+func (h *winHost) handleCommand(wParam, lParam uintptr) {
+	if h.inAction {
+		return
+	}
+	id := uint16(wParam & 0xFFFF)
+	code := uint16((wParam >> 16) & 0xFFFF)
+	if fn, ok := h.menuActions[id]; ok && fn != nil {
+		h.inAction = true
+		fn()
+		_ = h.rerender()
+		h.inAction = false
+		return
+	}
+	c, ok := h.byID[id]
+	if !ok {
+		return
+	}
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	switch c.node.Tag {
+	case "button":
+		if code == bnClicked {
+			if name, exists := c.events["click"]; exists {
+				if h.host.emitEvent(name, Event{Name: name, Value: c.node.Value}) {
+					_ = h.rerender()
+				}
+			}
+		}
+	case "checkbox", "toggle":
+		if code == bnClicked {
+			chk, _, _ := procSendMessageW.Call(lParam, bmGetCheck, 0, 0)
+			for _, k := range []string{"toggle", "change"} {
+				if name, exists := c.events[k]; exists {
+					if h.host.emitEvent(name, Event{Name: name, Checked: chk == bstChecked}) {
+						_ = h.rerender()
+					}
+				}
+			}
+		}
+	case "input", "textarea":
+		if code == enChange {
+			if name, exists := c.events["change"]; exists {
+				h.host.emitEvent(name, Event{Name: name, Value: readHwndText(lParam)})
+			}
+		}
+	case "select":
+		if code == cbnSelChange {
+			idx, _, _ := procSendMessageW.Call(lParam, cbGetCurSel, 0, 0)
+			if int32(idx) >= 0 {
+				n, _, _ := procSendMessageW.Call(lParam, cbGetLBTextLen, idx, 0)
+				buf := make([]uint16, n+1)
+				procSendMessageW.Call(lParam, cbGetLBText, idx, uintptr(unsafe.Pointer(&buf[0])))
+				if name, exists := c.events["change"]; exists {
+					if h.host.emitEvent(name, Event{Name: name, Value: syscall.UTF16ToString(buf)}) {
+						_ = h.rerender()
+					}
+				}
+			}
+		}
+	}
+}
+
+func (h *winHost) handleVScroll(hwnd uintptr, code uint16, wheelDelta int16) {
+	c, ok := h.byHwnd[hwnd]
+	if !ok || !c.node.Style.ScrollY {
+		return
+	}
+	si := scrollInfo{cbSize: uint32(unsafe.Sizeof(scrollInfo{})), fMask: sifAll}
+	procGetScrollInfo.Call(hwnd, sbVert, uintptr(unsafe.Pointer(&si)))
+	pos := si.nPos
+	if wheelDelta != 0 {
+		pos -= int32(wheelDelta) / 2
+	} else {
+		switch code {
+		case sbLineUp:
+			pos -= 30
+		case sbLineDown:
+			pos += 30
+		case sbPageUp:
+			pos -= int32(si.nPage)
+		case sbPageDown:
+			pos += int32(si.nPage)
+		case sbThumbPosition, sbThumbTrack:
+			pos = si.nTrackPos
+		}
+	}
+	maxPos := max(0, si.nMax-int32(si.nPage)+1)
+	if pos < 0 {
+		pos = 0
+	} else if pos > maxPos {
+		pos = maxPos
+	}
+	dy := si.nPos - pos
+	if dy != 0 {
+		si.fMask = sifPos
+		si.nPos = pos
+		procSetScrollInfo.Call(hwnd, sbVert, uintptr(unsafe.Pointer(&si)), 1)
+		procScrollWindow.Call(hwnd, 0, uintptr(int64(dy)), 0, 0)
+	}
+}
+
+func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	h := activeWinHost
+	if h == nil {
+		r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+		return r
+	}
+	switch msg {
+	case wmWake:
+		h.processPending()
+		return 0
+	case wmCommand:
+		h.handleCommand(wParam, lParam)
+		return 0
+	case wmVScroll:
+		h.handleVScroll(hwnd, uint16(wParam&0xFFFF), 0)
+		return 0
+	case wmMouseWheel:
+		delta := int16((wParam >> 16) & 0xFFFF)
+		h.handleVScroll(hwnd, 0, delta)
+		return 0
+	case wmGetMinMaxInfo:
+		if hwnd == h.mainHwnd && (h.cfg.minWidth > 0 || h.cfg.minHeight > 0) {
+			var mmi winMinMaxInfo
+			procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&mmi)), lParam, unsafe.Sizeof(mmi))
+			mmi.minTrackSize.x = int32(h.scale(h.cfg.minWidth))
+			mmi.minTrackSize.y = int32(h.scale(h.cfg.minHeight))
+			procRtlMoveMemory.Call(lParam, uintptr(unsafe.Pointer(&mmi)), unsafe.Sizeof(mmi))
+			return 0
+		}
+	case wmSize:
+		var rc winRect
+		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		w := float64(rc.right-rc.left) * 96.0 / float64(h.dpi)
+		ht := float64(rc.bottom-rc.top) * 96.0 / float64(h.dpi)
+		if w > 0 && ht > 0 {
+			if hwnd == h.mainHwnd {
+				h.width, h.height = w, ht
+				_ = h.rerender()
+			} else if sw := h.findSubByHwnd(hwnd); sw != nil {
+				sw.width, sw.height = w, ht
+				h.renderSubWindow(sw)
+			}
+		}
+		return 0
+	case wmPaint:
+		if c, ok := h.byHwnd[hwnd]; ok {
+			var ps paintStruct
+			hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			var rc winRect
+			procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+			s := c.boxStyle
+			if s.Bg.Set || s.BorderWidth > 0 {
+				var brush, pen uintptr
+				if s.Bg.Set {
+					brush = h.getBrush(s.Bg)
+				} else {
+					brush = h.getBrush(Color{1, 1, 1, 0, true})
+				}
+				if s.BorderWidth > 0 {
+					bc := s.BorderColor
+					if !bc.Set {
+						bc = Color{0.886, 0.910, 0.941, 1, true}
+					}
+					pen, _, _ = procCreatePen.Call(psSolid, uintptr(int32(max(1, h.scale(s.BorderWidth)))), rgbRef(bc))
+				} else {
+					pen, _, _ = procCreatePen.Call(psNull, 0, 0)
+				}
+				oldB, _, _ := procSelectObject.Call(hdc, brush)
+				oldP, _, _ := procSelectObject.Call(hdc, pen)
+				if s.Radius > 0 {
+					rad := uintptr(int32(h.scale(s.Radius) * 2))
+					procRoundRect.Call(hdc, uintptr(rc.left), uintptr(rc.top), uintptr(rc.right), uintptr(rc.bottom), rad, rad)
+				} else {
+					procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), brush)
+				}
+				procSelectObject.Call(hdc, oldB)
+				procSelectObject.Call(hdc, oldP)
+				procDeleteObject.Call(pen)
+			}
+			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+			return 0
+		}
+	case wmCtlColorStatic, wmCtlColorBtn:
+		if c, ok := h.byHwnd[lParam]; ok {
+			procSetTextColor.Call(wParam, c.textRGB)
+			procSetBkMode.Call(wParam, transparentMode)
+			if c.bgBrush != 0 {
+				return c.bgBrush
+			}
+			return h.getBrush(Color{1, 1, 1, 1, true})
+		}
+	case wmDropFiles:
+		if h.host.hasDropHandler() {
+			count, _, _ := procDragQueryFileW.Call(wParam, 0xFFFFFFFF, 0, 0)
+			paths := make([]string, 0, count)
+			for i := uintptr(0); i < count; i++ {
+				n, _, _ := procDragQueryFileW.Call(wParam, i, 0, 0)
+				buf := make([]uint16, n+1)
+				procDragQueryFileW.Call(wParam, i, uintptr(unsafe.Pointer(&buf[0])), n+1)
+				if p := syscall.UTF16ToString(buf); p != "" {
+					paths = append(paths, p)
+				}
+			}
+			procDragFinish.Call(wParam)
+			if h.host.emitDrop(paths) {
+				_ = h.rerender()
+			}
+			return 0
+		}
+	case wmClose:
+		if sw := h.findSubByHwnd(hwnd); sw != nil {
+			h.detachSubWindow(sw)
+			procDestroyWindow.Call(hwnd)
+			return 0
+		}
+		procDestroyWindow.Call(hwnd)
+		return 0
+	case wmDestroy:
+		if hwnd == h.mainHwnd {
+			h.closed = true
+			procPostQuitMessage.Call(0)
+			return 0
+		}
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+	return r
+}

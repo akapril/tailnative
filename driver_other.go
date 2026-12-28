@@ -1,4 +1,4 @@
-//go:build !(darwin && arm64) && !tailnative_web
+//go:build !tailnative_web && !(darwin && arm64) && !windows && !linux
 
 package tailnative
 
@@ -9,5 +9,5 @@ type unsupportedDriver struct{}
 func newPlatformDriver() platformDriver { return unsupportedDriver{} }
 
 func (unsupportedDriver) run(hostController) error {
-	return errors.New("tailnative currently supports darwin/arm64 only")
+	return errors.New("tailnative supports darwin/arm64, windows, and linux (or -tags tailnative_web)")
 }

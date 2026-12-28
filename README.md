@@ -1,7 +1,7 @@
 # TailNative
 
 [![CI](https://github.com/akapril/tailnative/actions/workflows/ci.yml/badge.svg)](https://github.com/akapril/tailnative/actions/workflows/ci.yml)
-![Platform](https://img.shields.io/badge/platform-macOS%20arm64-black)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-black)
 ![CGO](https://img.shields.io/badge/CGO-disabled-10b981)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
@@ -102,7 +102,7 @@ app.Run(ui, s)
 ## What This Is NOT
 
 - **Not a browser.** Arbitrary HTML, CSS Grid spanning, keyframes, pseudo-elements, and JavaScript are intentionally out of scope.
-- **Not cross-platform yet.** Targets `darwin/arm64` only.
+- **Not cross-platform yet?** Desktop backends now exist for **macOS `darwin/arm64` (AppKit)**, **Windows (Win32, pure `syscall`)**, and **Linux (GTK3 via `purego.Dlopen`)**, plus an optional offline `-tags tailnative_web` backend. **macOS `darwin/arm64`** is benchmarked and screenshot-verified on real Apple Silicon hardware; Windows and Linux are cross-compiled and smoke-tested via GitHub Actions CI (`windows-latest`, `ubuntu-latest` + `xvfb`).
 - **Not a replacement for Wails/Tauri/MyGo** if you need full web ecosystems or mature 3-OS production apps today.
 
 ## Roadmap
