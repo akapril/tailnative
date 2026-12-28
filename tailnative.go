@@ -31,7 +31,7 @@ type Menu struct {
 
 // MenuItem declares one item inside a native menu.
 // Leaving Title empty inserts a separator line.
-// Shortcut is a key equivalent for Command+<key> (e.g. "o", "s", "n", ",").
+// Shortcut is a key equivalent for Command+<key> on macOS or Ctrl+<key> on Windows/Linux (e.g. "o", "s", "n", ",").
 type MenuItem struct {
 	Title    string
 	Shortcut string
@@ -162,8 +162,8 @@ func (a *App) OnKeyWhen(key string, active func() bool, fn Handler) *App {
 }
 
 // OnGlobalKey registers a system-wide global hotkey (e.g. "cmd+shift+space",
-// "ctrl+opt+k", "cmd+shift+f1"). On macOS it uses Carbon RegisterEventHotKey,
-// which requires no Accessibility permission.
+// "ctrl+opt+k", "cmd+shift+f1"). Currently implemented on macOS via Carbon
+// RegisterEventHotKey, which requires no Accessibility permission.
 func (a *App) OnGlobalKey(spec string, fn func()) *App {
 	s := strings.TrimSpace(spec)
 	if s != "" && fn != nil {
@@ -179,7 +179,8 @@ func (a *App) OnDrop(fn func(paths []string)) *App {
 	return a
 }
 
-// Menu appends a custom native menu to the macOS menu bar between the app menu and Edit.
+// Menu appends a custom native menu to the application menu bar
+// (macOS menu bar, Windows HMENU, or Linux GtkMenuBar).
 func (a *App) Menu(title string, items ...MenuItem) *App {
 	copied := make([]MenuItem, len(items))
 	copy(copied, items)

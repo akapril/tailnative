@@ -17,7 +17,7 @@ const ui = `
       <img src="sf:cpu.fill" class="w-6 h-6 text-violet-600 dark:text-violet-400" />
       <div class="flex flex-col">
         <h1 class="text-lg font-bold text-slate-900 dark:text-white">System Pulse</h1>
-        <p class="text-xs text-slate-500 dark:text-slate-400">{{.Arch}} · live native AppKit metrics</p>
+        <p class="text-xs text-slate-500 dark:text-slate-400">{{.Arch}} · live native UI metrics</p>
       </div>
     </div>
     <span class="px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-xs font-semibold">{{if .Paused}}Paused{{else}}Live 1s{{end}}</span>

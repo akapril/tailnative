@@ -22,7 +22,7 @@ const ui = `
     <img src="sf:photo.stack.fill" class="w-7 h-7 text-blue-600 dark:text-blue-400" />
     <div class="flex flex-col flex-1">
       <h1 class="text-lg font-bold text-slate-900 dark:text-white">ImageKit</h1>
-      <p class="text-xs text-slate-500 dark:text-slate-400">Batch PNG resizer · Native AppKit · Zero WebView</p>
+      <p class="text-xs text-slate-500 dark:text-slate-400">Batch PNG resizer · Native UI · Zero WebView</p>
     </div>
     <span class="px-3 py-1 rounded-full {{if .Running}}bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-400{{else}}bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400{{end}} text-xs font-semibold">{{.Badge}}</span>
   </div>

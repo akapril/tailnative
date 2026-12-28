@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to TailNative are recorded here.
+
+## v0.3.0 — 2026-12-28
+
+### Added
+- **Android native View SDK & protocol:** `mobile/protocol.go` (compact JSON tree with ARGB colors, `src`, and `pb`) and reusable `mobile/android/TailNativeView.java` (`Spinner`, multiline `EditText`, `ImageView` with `LruCache`, tinted `ProgressBar`/`Switch`, `RippleDrawable`, `ScrollView` virtualization >24 rows, non-button `ev.click`, focus/cursor preservation, `setInsets` change guard).
+- **Android example & CI:** `examples/android-hello` (`build.sh` auto-detects macOS/Linux NDK toolchains) and `android` job in `.github/workflows/ci.yml`. Verified on Pixel 6a (Android 16): `2.2 MB` APK, `150–166 ms` cold launch, `67.7 MB` PSS, `0` WebViews.
+- **Release assets:** Added `tailnative-hello-windows-arm64.exe` and `tailnative-hello-android-arm64.apk` to `.github/workflows/release.yml`.
+
+### Improved
+- **Windows (`driver_windows.go`):** Local `<img>` via zero-CGO `gdiplus.dll` with `HBITMAP` cache, owner-drawn rounded colored `progress` bars, `EDIT` focus & caret preservation (`EM_GETSEL`/`EM_SETSEL`), `textarea` `EM_SETMARGINS`, `Disabled` on inputs/selects, `WM_CTLCOLORLISTBOX` dark dropdowns, `WM_SYSKEYDOWN`, `STATIC`/`winBox` `on:click`, and `AdjustWindowRectEx` in `resizeWindow`.
+- **Linux (`driver_linux.go`):** Window shortcuts (`key-press-event`), file drag-and-drop (`text/uri-list`), `size-allocate` resize re-layout, `input`/`textarea` focus & cursor preservation, root window background & `progress` CSS, `Disabled` on inputs/selects, `GtkEventBox` clicks, `g_object_unref` provider cleanup, and `go vet`-clean typed `purego` pointer signatures.
+
+### Fixed
+- **Windows:** Convert multiline `textarea` newlines between LF and CRLF (`winCRLF` / `readHwndText`).
+- **Android:** Skip redundant full re-renders in `setOnApplyWindowInsetsListener` when system bar insets are unchanged.
+- **Mobile protocol:** Serialize `img` `Src` and container `PadBottom` (`pb`).
+
+## v0.2.1 — 2026-12-28
+
+### Fixed
+- **Windows:** Owner-draw rounded Tailwind buttons and centered badges, inherit `parentBg` on `STATIC`/rounded corners, `WS_BORDER` dark inputs, `RedrawWindow` child invalidation, and skip `sf:` icon boxes.
+
+## v0.2.0 — 2026-12-28
+
+### Added
+- **Windows (`driver_windows.go`)** and **Linux (`driver_linux.go`)** native desktop backends with 3-OS GitHub Actions CI.
+- **iOS UIKit driver (`driver_ios.go`)** compiling via `iPhoneOS18.5.sdk`, Windows DWM dark title bar, Linux `GTK_THEME` dark detection, and tag-triggered Release workflow.
+
+### Fixed
+- Skip POSIX exec-bit assertion in `cmd/tailnative-bundle/main_test.go` on Windows NTFS.
+
+## v0.1 — Core macOS Framework
+
+- Pure Go (`CGO_ENABLED=0`) AppKit driver via `purego`, zero WebView, zero helper processes.
+- `platformDriver` / `hostController` boundary, optional `-tags tailnative_web` offline preview backend, and `cmd/tailnative-bundle` `.app` bundler.
+- Live `--watch` / `RunFile` hot reload, `eq`/`ne`/`else if` templates, menubar popovers, `NSVisualEffectView` vibrancy, `OpenWindow`, `OnGlobalKey` (Carbon), `OnDrop`, `Menu`, clipboard, dialogs, `SaveFile`, viewport-virtualized lists (>24 rows), and `ParseStyle`/AppKit object caches.
