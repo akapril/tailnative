@@ -28,6 +28,8 @@ type windowConfig struct {
 	title     string
 	width     float64
 	height    float64
+	minWidth  float64
+	minHeight float64
 	darkMode  string
 	menubar   bool
 	mbIcon    string
@@ -40,9 +42,15 @@ type windowConfig struct {
 }
 
 type hostCallbacks struct {
-	wake    func()
-	pick    func(title string, dir bool) string
-	save    func(title, defaultName string) string
-	mbTitle func(title string)
-	quit    func()
+	wake     func()
+	pick     func(title string, dir bool) string
+	save     func(title, defaultName string) string
+	mbTitle  func(title string)
+	winTitle func(title string)
+	resize   func(w, h float64)
+	copyText func(text string)
+	paste    func() string
+	alert    func(title, msg string)
+	confirm  func(title, msg string) bool
+	quit     func()
 }

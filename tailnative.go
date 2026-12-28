@@ -43,6 +43,8 @@ type App struct {
 	title       string
 	width       float64
 	height      float64
+	minWidth    float64
+	minHeight   float64
 	handlers    map[string]Handler
 	keyHandlers map[string]keyBinding
 	dropHandler func(paths []string)
@@ -64,11 +66,17 @@ type App struct {
 	hasPendingTpl bool
 	pendingTpl    string
 	queue         []func()
-	wakeFn         func()
-	pickerFn       func(title string, dir bool) string
-	saveFn         func(title, defaultName string) string
-	mbTitleFn      func(title string)
-	quitFn         func()
+	wakeFn      func()
+	pickerFn    func(title string, dir bool) string
+	saveFn      func(title, defaultName string) string
+	mbTitleFn   func(title string)
+	winTitleFn  func(title string)
+	resizeFn    func(w, h float64)
+	copyTextFn  func(text string)
+	pasteFn     func() string
+	alertFn     func(title, msg string)
+	confirmFn   func(title, msg string) bool
+	quitFn      func()
 }
 
 // New creates an application window with the given title and initial size (points).
@@ -167,6 +175,81 @@ func (a *App) Vibrancy(enabled bool) *App {
 func (a *App) Watch(path string) *App {
 	a.watchPath = path
 	return a
+}
+
+// MinSize constrains the minimum content size (points) for a resizable window.
+func (a *App) MinSize(width, height float64) *App {
+	a.minWidth = width
+	a.minHeight = height
+	return a
+}
+
+// SetTitle updates the native window title bar text.
+func (a *App) SetTitle(title string) {
+	a.mu.Lock()
+	a.title = title
+	fn := a.winTitleFn
+	a.mu.Unlock()
+	if fn != nil {
+		fn(title)
+	}
+}
+
+// Resize updates the native window content size (points).
+func (a *App) Resize(width, height float64) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	a.mu.Lock()
+	a.width = width
+	a.height = height
+	fn := a.resizeFn
+	a.mu.Unlock()
+	if fn != nil {
+		fn(width, height)
+	}
+}
+
+// CopyText writes plain UTF-8 text to the system clipboard.
+func (a *App) CopyText(text string) {
+	a.mu.Lock()
+	fn := a.copyTextFn
+	a.mu.Unlock()
+	if fn != nil {
+		fn(text)
+	}
+}
+
+// PasteText reads plain UTF-8 text from the system clipboard.
+func (a *App) PasteText() string {
+	a.mu.Lock()
+	fn := a.pasteFn
+	a.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	return fn()
+}
+
+// Alert shows a native modal informational dialog.
+func (a *App) Alert(title, message string) {
+	a.mu.Lock()
+	fn := a.alertFn
+	a.mu.Unlock()
+	if fn != nil {
+		fn(title, message)
+	}
+}
+
+// Confirm shows a native modal OK/Cancel dialog and returns true when confirmed.
+func (a *App) Confirm(title, message string) bool {
+	a.mu.Lock()
+	fn := a.confirmFn
+	a.mu.Unlock()
+	if fn == nil {
+		return false
+	}
+	return fn(title, message)
 }
 
 // SetMenubarTitle updates the text next to the menu bar status icon.
@@ -368,6 +451,8 @@ func (a *App) windowConfig() windowConfig {
 		title:     a.title,
 		width:     a.width,
 		height:    a.height,
+		minWidth:  a.minWidth,
+		minHeight: a.minHeight,
 		darkMode:  a.darkMode,
 		menubar:   a.menubar,
 		mbIcon:    a.mbIcon,
@@ -411,6 +496,12 @@ func (a *App) attachCallbacks(cb hostCallbacks) {
 	a.pickerFn = cb.pick
 	a.saveFn = cb.save
 	a.mbTitleFn = cb.mbTitle
+	a.winTitleFn = cb.winTitle
+	a.resizeFn = cb.resize
+	a.copyTextFn = cb.copyText
+	a.pasteFn = cb.paste
+	a.alertFn = cb.alert
+	a.confirmFn = cb.confirm
 	a.quitFn = cb.quit
 	a.mu.Unlock()
 }

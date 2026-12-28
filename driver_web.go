@@ -65,6 +65,19 @@ func (webDriver) run(host hostController) error {
 			wh.cfg.mbTitle = title
 			wh.mu.Unlock()
 		},
+		winTitle: func(title string) {
+			wh.mu.Lock()
+			wh.cfg.title = title
+			wh.mu.Unlock()
+			wh.broadcast()
+		},
+		resize: func(w, h float64) {
+			wh.mu.Lock()
+			wh.cfg.width = w
+			wh.cfg.height = h
+			wh.mu.Unlock()
+			wh.broadcast()
+		},
 		quit: wh.quit,
 	})
 

@@ -444,6 +444,35 @@ func TestVisibleRange(t *testing.T) {
 	}
 }
 
+func TestWindowClipboardDialogCallbacks(t *testing.T) {
+	a := New("Init", 400, 300).MinSize(320, 200)
+	cfg := a.windowConfig()
+	if cfg.minWidth != 320 || cfg.minHeight != 200 {
+		t.Fatalf("unexpected min size: %+v", cfg)
+	}
+	var gotTitle, gotCopied, gotAlert string
+	var gotW, gotH float64
+	clip := "hello"
+	a.attachCallbacks(hostCallbacks{
+		winTitle: func(s string) { gotTitle = s },
+		resize:   func(w, h float64) { gotW, gotH = w, h },
+		copyText: func(s string) { gotCopied = s; clip = s },
+		paste:    func() string { return clip },
+		alert:    func(title, msg string) { gotAlert = title + ":" + msg },
+		confirm:  func(title, msg string) bool { return title == "Delete?" },
+	})
+	a.SetTitle("Updated")
+	a.Resize(640, 480)
+	a.CopyText("copied")
+	if gotTitle != "Updated" || gotW != 640 || gotH != 480 || gotCopied != "copied" || a.PasteText() != "copied" {
+		t.Fatalf("callback mismatch: title=%q size=%vx%v copied=%q paste=%q", gotTitle, gotW, gotH, gotCopied, a.PasteText())
+	}
+	a.Alert("Info", "Saved")
+	if gotAlert != "Info:Saved" || !a.Confirm("Delete?", "sure") || a.Confirm("Other?", "no") {
+		t.Fatalf("dialog mismatch: alert=%q", gotAlert)
+	}
+}
+
 func BenchmarkParseAndLayout100Rows(b *testing.B) {
 	var sb strings.Builder
 	sb.WriteString(`<div class="flex flex-col p-3 gap-2 overflow-y-auto">`)

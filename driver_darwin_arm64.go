@@ -103,11 +103,17 @@ func (darwinDriver) run(host hostController) error {
 	}
 
 	host.attachCallbacks(hostCallbacks{
-		wake:    h.wake,
-		pick:    h.pickPath,
-		save:    h.savePath,
-		mbTitle: h.setMenubarTitle,
-		quit:    func() { h.closed = true },
+		wake:     h.wake,
+		pick:     h.pickPath,
+		save:     h.savePath,
+		mbTitle:  h.setMenubarTitle,
+		winTitle: h.setWindowTitle,
+		resize:   h.resizeWindow,
+		copyText: h.copyText,
+		paste:    h.pasteText,
+		alert:    h.showAlert,
+		confirm:  h.showConfirm,
+		quit:     func() { h.closed = true },
 	})
 
 	if wp := host.watchFilePath(); wp != "" && !cfg.bench && cfg.shotPath == "" {
@@ -413,6 +419,9 @@ func (h *darwinHost) createWindow() {
 	send(h.win, "setTitle:", ns(h.cfg.title))
 	send(h.win, "setDelegate:", h.target)
 	send(h.win, "setReleasedWhenClosed:", false)
+	if h.cfg.minWidth > 0 || h.cfg.minHeight > 0 {
+		send(h.win, "setContentMinSize:", struct{ w, h float64 }{h.cfg.minWidth, h.cfg.minHeight})
+	}
 
 	switch h.cfg.darkMode {
 	case "dark":
@@ -510,6 +519,73 @@ func (h *darwinHost) togglePopover() {
 	bounds := objc.Send[rect](btn, selector("bounds"))
 	send(h.popover, "showRelativeToRect:ofView:preferredEdge:", bounds, btn, uintptr(1)) // NSRectEdgeMinY
 	send(h.app, "activateIgnoringOtherApps:", true)
+}
+
+func (h *darwinHost) setWindowTitle(title string) {
+	if h.win != 0 {
+		send(h.win, "setTitle:", ns(title))
+	}
+}
+
+func (h *darwinHost) resizeWindow(w, ht float64) {
+	if h.win == 0 {
+		return
+	}
+	send(h.win, "setContentSize:", struct{ w, h float64 }{w, ht})
+	h.width, h.height = w, ht
+	if h.root != nil {
+		Layout(h.root, h.width, h.height)
+		if h.tree != nil {
+			h.patch(h.tree, h.root)
+		}
+	}
+}
+
+func (h *darwinHost) copyText(text string) {
+	pb := send(class("NSPasteboard"), "generalPasteboard")
+	if pb == 0 {
+		return
+	}
+	send(pb, "clearContents")
+	send(pb, "setString:forType:", ns(text), ns("public.utf8-plain-text"))
+}
+
+func (h *darwinHost) pasteText() string {
+	pb := send(class("NSPasteboard"), "generalPasteboard")
+	if pb == 0 {
+		return ""
+	}
+	return str(send(pb, "stringForType:", ns("public.utf8-plain-text")))
+}
+
+func (h *darwinHost) showAlert(title, msg string) {
+	alert := send(class("NSAlert"), "new")
+	if alert == 0 {
+		return
+	}
+	defer release(alert)
+	send(alert, "setMessageText:", ns(title))
+	if msg != "" {
+		send(alert, "setInformativeText:", ns(msg))
+	}
+	send(alert, "addButtonWithTitle:", ns("OK"))
+	send(alert, "runModal")
+}
+
+func (h *darwinHost) showConfirm(title, msg string) bool {
+	alert := send(class("NSAlert"), "new")
+	if alert == 0 {
+		return false
+	}
+	defer release(alert)
+	send(alert, "setMessageText:", ns(title))
+	if msg != "" {
+		send(alert, "setInformativeText:", ns(msg))
+	}
+	send(alert, "addButtonWithTitle:", ns("OK"))
+	send(alert, "addButtonWithTitle:", ns("Cancel"))
+	// NSAlertFirstButtonReturn == 1000
+	return objc.Send[int](alert, selector("runModal")) == 1000
 }
 
 func (h *darwinHost) setMenubarTitle(title string) {
