@@ -5,6 +5,8 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [Component libraries](docs/components.md) with attributes, slots and event forwarding. `App.TemplateCompiler` expands templates at load time and on reload.
+- Five optional widgets used by Triage. `tailnative-check` expands them and accepts additional definitions via `-components`.
 - [Reversible actions](docs/actions.md) with batch validation, preview, bounded undo and redo, and an optional persistence callback.
 - `App.Headless` for synchronous Go tests of template bindings, layout and UI events.
 - [Triage](examples/05-triage/), a native desktop and CLI task board with side-by-side review, saved CLI previews and local write conflict checks.

@@ -2,6 +2,8 @@
 
 Triage is an offline task board for one person on macOS, Windows or Linux. Its desktop window and CLI share the same actions and validation rules. See [Reversible actions and headless tests](../../docs/actions.md) for the Go APIs.
 
+The [UI template](ui.html) uses all five [shared widgets](../../docs/components.md). The app registers their compiler once in [ui.go](ui.go). To try live reload, run `TRIAGE_DEMO=1 CGO_ENABLED=0 go run ./examples/05-triage --watch examples/05-triage/ui.html`.
+
 ## Open the desktop app
 
 Run the shell examples from the repository root in Bash or Zsh. Linux requires GTK3, a graphical session and system fonts. Install a font with Chinese glyphs such as Noto Sans CJK for this example. A minimal Xvfb image without fonts can report extreme window dimensions.

@@ -38,6 +38,9 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [ ] Optional minimal `<canvas>` command stream for charts and custom drawings.
 
 ### P4 — Application workflows
+- [x] Share [Go component libraries](components.md) with attributes, default and named slots, event forwarding, and load-time expansion.
+- [x] Use five optional widgets in Triage and check expanded application templates through `tailnative-check`.
+- [ ] Verify component-driven updates on physical Android and iOS devices, including focus and IME preservation.
 - [x] Share reversible actions between native controls and a CLI through [`action.Session`](actions.md).
 - [x] Exercise real templates, layout and event bindings in Go tests through `App.Headless`.
 - [x] Deliver a [desktop task board](../examples/05-triage/) with filtering, editing, batch review, undo, redo, local storage and conflict detection.

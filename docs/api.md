@@ -7,6 +7,7 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 | Method | Purpose |
 | --- | --- |
 | `New(title string, width, height float64) *App` | Create main window (`darkMode: "auto"`). |
+| `TemplateCompiler(fn func(string) (string, error)) *App` | Expand source at load time in main and secondary windows, live reload and headless tests. [Component guide](components.md) |
 | `Headless(tpl string, data any, dark bool) (*Headless, error)` | Render a detached app for synchronous template, layout and event tests. |
 | `Run(tpl string, data any) error` | Render template and start native event loop. |
 | `RunFile(path string, data any) error` | Load and live-watch template file on disk. |
@@ -89,6 +90,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | Feature | macOS (`AppKit`) | Windows (`Win32`) | Linux (`GTK3`) | Android (`mobile/android`) | iOS (`UIKit`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
+| [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
 | `action.Session` | Go | Go | Go | Go | Go |
 | `App.Headless` | Go tests | Go tests | Go tests | Shared model tests on host | Shared model tests on host |
 | Triage example | AppKit and CLI | Win32 and CLI builds | GTK3 under Xvfb and CLI (arm64) | — | — |

@@ -24,6 +24,16 @@ CGO_ENABLED=0 go run ./examples/05-triage demo
 
 The CLI can preview a JSON plan and reject a saved review if the board or proposed result has changed. The window, CLI and [headless tests](examples/05-triage/ui_test.go) all use the [same Go actions](examples/05-triage/model.go). See the [review screen](docs/screenshots/triage-review.png), [CLI walkthrough](examples/05-triage/README.md) and [API examples](docs/actions.md).
 
+## Reuse native components
+
+[Triage](examples/05-triage/ui.html) uses five optional widgets for search, paging, field labels, badges and empty states. Supply a [Go component library](docs/components.md) to the app to add your own tags, attributes and slots. Definitions expand into ordinary templates when loaded. A state update only needs the usual render pass.
+
+```go
+app := tailnative.New("Inbox", 480, 360).TemplateCompiler(widgets.All().Compile)
+```
+
+Run `go test ./component -run ExampleLibrary -v` for a working custom component and `go run ./cmd/tailnative-check` to check the application examples.
+
 ## Other examples
 
 ![TailNative vs WKWebView Benchmark](docs/screenshots/benchmark.svg)
@@ -155,6 +165,7 @@ Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + S
 
 ## Documentation
 
+- [Using and sharing components](docs/components.md)
 - [Reversible actions and headless tests](docs/actions.md)
 - [Triage desktop and CLI guide](examples/05-triage/)
 - [API & Feature Matrix](docs/api.md) — Go API, HTML tags, template syntax, Tailwind subset, and per-OS support.

@@ -1,0 +1,131 @@
+# Building and sharing components
+
+A component is a Go value containing an HTML fragment and optional default attributes. Publish definitions in a normal Go module. The consuming app selects definitions at build time and expands them when loading a template. TailNative then evaluates the usual data bindings and renders native controls. The compiler runs again on a template reload. It stays out of ordinary state updates.
+
+Try the [runnable ticket example](../component/example_test.go) from the repository root. It combines a custom ticket, a built-in badge and a button supplied by the caller.
+
+```sh
+GOWORK=off CGO_ENABLED=0 go test -count=1 -v ./component -run '^ExampleLibrary$'
+```
+
+## Use a library
+
+Save this program in a new directory inside the module. Run `go run .` from that directory. Type in the field to update the badge.
+
+```go
+package main
+
+import (
+    "log"
+
+    tn "github.com/akapril/tailnative"
+    "github.com/akapril/tailnative/component"
+    "github.com/akapril/tailnative/widgets"
+)
+
+func main() {
+    lib := component.Library{widgets.Field, widgets.Badge}
+    app := tn.New("Tags", 360, 180).TemplateCompiler(lib.Compile)
+    data := struct{ Tag string }{"Inbox"}
+    app.On("edit", func(e tn.Event) {
+        data.Tag = e.Value
+        app.Update()
+    })
+    const ui = `<div class="p-5 gap-3">
+        <ui-field label="Tag">
+            <input id="edit" value="{{.Tag}}" on:change="edit"/>
+        </ui-field>
+        <ui-badge class="w-48 h-7 rounded-full">{{.Tag}}</ui-badge>
+    </div>`
+    if err := app.Run(ui, &data); err != nil {
+        log.Fatal(err)
+    }
+}
+```
+
+Use `widgets.All().Compile` for the full set. Treat the exported definitions as read-only. `widgets.All()` returns a fresh copy including the defaults maps. Register the compiler before opening any windows.
+
+| Component | Required attributes | Children and behavior |
+| --- | --- | --- |
+| `widgets.Badge` · `ui-badge` | None | Plain text content. Set `tone` for colors or `class` for dimensions and typography. |
+| `widgets.Field` · `ui-field` | `label` | Place an input, select or other control in the default slot. The caller owns its ID and events. |
+| `widgets.Search` · `ui-search` | `on:change`, `on:submit`, `on:clear` | Bind `value` to the query. Return and the search button use the same submit handler. Read the current query from the model. |
+| `widgets.Pager` · `ui-pager` | `label`, `on:prev`, `on:next` | Set `prev-disabled` and `next-disabled` at page boundaries. The default slot precedes the page label. |
+| `widgets.EmptyState` · `ui-empty-state` | `title`, `description` | Supply an optional `actions` slot with a button. |
+
+See [all customizable attributes](../widgets/widgets.go) and [the Triage template](../examples/05-triage/ui.html). A component expands to native nodes with their existing semantics. Give each interactive instance a distinct ID. Pass a stable key to the root element of a repeated component. The caller owns state, event handlers and updates.
+
+## Author a component in a Go package
+
+```go
+package controls
+
+import "github.com/akapril/tailnative/component"
+
+func All() component.Library {
+    return component.Library{{
+        Name: "ui-note",
+        Template: `<div key="{{@key}}" class="{{@class}}">
+            <h2>{{@title}}</h2>
+            {{@slot}}
+            <div class="flex-row">{{@slot.actions}}</div>
+        </div>`,
+        Defaults: map[string]string{"class": "p-4 gap-2"},
+    }}
+}
+```
+
+Import the package in the app, then use `lib := append(widgets.All(), controls.All()...)` and `app.TemplateCompiler(lib.Compile)`. The same library works with `app.Headless`. A caller can bind data in a loop and supply its own actions.
+
+```html
+<div>
+  {{range .Notes}}
+  <ui-note key="note-{{.ID}}" title="{{.Title}}">
+    <span>{{.Body}}</span>
+    <slot name="actions">
+      <button id="open-{{.ID}}" value="{{.ID}}" on:click="open">Open</button>
+    </slot>
+  </ui-note>
+  {{end}}
+</div>
+```
+
+- Use lowercase names with a `ui-` prefix. Start the rest of the name with a letter. Digits and hyphens may follow.
+- Reference quoted attributes with `{{@title}}` or forward a handler with `on:click="{{@on:click}}"`. Every referenced attribute is required unless it has a literal default. Escape values as ordinary HTML in the calling template.
+- `{{@slot}}` inserts the default body. `{{@slot.actions}}` inserts the contents of one direct child `<slot name="actions">`. Missing slots expand to empty content. Slot markup and dynamic attributes use the surrounding template scope.
+- Compose definitions in any order. Register all dependencies in the same library. Duplicate names, unknown attributes, missing required props, undeclared slots and dependency cycles return errors. Keep templates and their expansions within 4 MiB and component nesting within 64 levels.
+- Compile trusted templates only. Bind user input through `{{.Field}}` at render time. The compiler does not load remote code, install packages or generate unique IDs.
+- A failed reload leaves the last good template in place. If compilation fails before a secondary window opens, `OpenWindow` logs the error and returns nil.
+
+### Static checks for custom libraries
+
+`tailnative-check` recognizes the five built-in widgets. For a third-party library, export its definitions from a separate development command so the checker can inspect them without executing the app. Replace the import path below with your module path.
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "log"
+    "os"
+
+    "example.org/controls"
+)
+
+func main() {
+    if err := json.NewEncoder(os.Stdout).Encode(controls.All()); err != nil {
+        log.Fatal(err)
+    }
+}
+```
+
+```sh
+go run ./cmd/export-controls > components.json
+go run github.com/akapril/tailnative/cmd/tailnative-check -components components.json ./app
+```
+
+Use `.component.html` for standalone component definitions. The checker treats them and inline Go literals containing `{{@` as declarations. It checks expanded application templates, including forwarded event names. The manifest is a development input. The native application imports the actual Go definitions.
+
+### Mobile hosts and the optional web preview
+
+UIKit and other drivers using `App.Run` use the registered compiler. The optional browser preview also receives the expanded template. For Android's direct `mobile.Session` API, call `lib.Compile` on the source and supply fully rendered native markup to `RenderFull` or `RenderPatch`. Those methods take HTML, so any remaining data expressions need to be resolved by the caller. [Protocol tests](../mobile/component_test.go) cover the resulting wire tree, event bindings and keyed updates.
