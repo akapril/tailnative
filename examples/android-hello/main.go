@@ -32,12 +32,16 @@ import (
 type appState struct {
 	mu       sync.Mutex
 	name     string
+	mode     string
+	note     string
 	greeting string
 	count    int
 	autoSync bool
 }
 
 var st = &appState{
+	mode:     "Balanced",
+	note:     "Multiline native EditText\nShared Go layout engine",
 	greeting: "Tap Greet to test native Android View!",
 	autoSync: true,
 }
@@ -45,6 +49,8 @@ var st = &appState{
 func renderHTML(width, height float64, dark bool) string {
 	st.mu.Lock()
 	name := html.EscapeString(st.name)
+	mode := html.EscapeString(st.mode)
+	note := html.EscapeString(st.note)
 	greeting := html.EscapeString(st.greeting)
 	count := st.count
 	autoSync := st.autoSync
@@ -85,30 +91,36 @@ func renderHTML(width, height float64, dark bool) string {
     <progress class="h-2 rounded-full bg-slate-200 dark:bg-slate-700 text-blue-600" progress="%d" />
   </div>
 
+  <div class="flex flex-row items-center justify-between gap-2 p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl">
+    <span class="text-sm font-semibold text-slate-900 dark:text-white">Profile</span>
+    <select class="w-40 h-10 text-sm text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg" options="Fast|Balanced|Accurate" value="%s" on:change="setMode" />
+  </div>
+
   <div class="flex flex-row items-center justify-between p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl">
     <div class="flex flex-col gap-1">
       <span class="text-sm font-semibold text-slate-900 dark:text-white">Native Switch</span>
-      <span class="text-xs text-slate-500 dark:text-slate-400">Status: %s</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400">Mode: %s · Status: %s</span>
     </div>
     <toggle %s on:toggle="toggleSync">Auto</toggle>
+  </div>
+
+  <div class="flex flex-col gap-1 p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl">
+    <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">NOTES (MULTILINE)</span>
+    <textarea class="h-20 text-xs font-mono text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded-lg" value="%s" on:change="setNote"></textarea>
   </div>
 
   <div class="flex flex-col flex-1 gap-2 p-3 overflow-y-auto bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl">
     <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">NATIVE RENDERED CARDS</span>
     <div class="flex flex-row items-center justify-between px-3 py-2 bg-slate-50 dark:bg-slate-900 rounded-lg">
-      <span class="text-sm text-slate-900 dark:text-white">Zero WebView / Zero Chromium</span>
-      <span class="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-400 text-xs font-semibold">OK</span>
-    </div>
-    <div class="flex flex-row items-center justify-between px-3 py-2 bg-slate-50 dark:bg-slate-900 rounded-lg">
-      <span class="text-sm text-slate-900 dark:text-white">Shared Go Layout Engine</span>
-      <span class="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-400 text-xs font-semibold">ARM64</span>
+      <span class="text-sm text-slate-900 dark:text-white">Reusable TailNativeView SDK</span>
+      <span class="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-400 text-xs font-semibold">SDK</span>
     </div>
     <div class="flex flex-row items-center justify-between px-3 py-2 bg-slate-50 dark:bg-slate-900 rounded-lg">
       <span class="text-sm text-slate-900 dark:text-white">macOS · Windows · Linux · Android</span>
       <span class="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-xs font-semibold">4 OS</span>
     </div>
   </div>
-</div>`, name, greeting, count, (count*20)%101, syncLabel, checkedAttr)
+</div>`, name, greeting, count, (count*20)%101, mode, mode, syncLabel, checkedAttr, note)
 
 	out, err := mobile.MarshalTree(tpl, width, height, dark)
 	if err != nil {
@@ -140,6 +152,11 @@ func Java_dev_tailnative_hello_TailNativeActivity_nativeEvent(env *C.JNIEnv, _ C
 	case "setName":
 		st.name = val
 		shouldRender = false
+	case "setNote":
+		st.note = val
+		shouldRender = false
+	case "setMode":
+		st.mode = val
 	case "greet":
 		st.count++
 		who := strings.TrimSpace(st.name)
@@ -150,6 +167,7 @@ func Java_dev_tailnative_hello_TailNativeActivity_nativeEvent(env *C.JNIEnv, _ C
 	case "reset":
 		st.name = ""
 		st.count = 0
+		st.mode = "Balanced"
 		st.greeting = "Reset done."
 	case "toggleSync":
 		st.autoSync = jChecked != 0

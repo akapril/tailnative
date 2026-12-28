@@ -19,12 +19,14 @@ echo "[1/5] Building libtailnative.so (Go arm64-v8a, c-shared)..."
   go build -trimpath -ldflags="-s -w" -buildmode=c-shared -o "$WORK/lib/arm64-v8a/libtailnative.so" ./examples/android-hello)
 rm -f "$WORK/lib/arm64-v8a/libtailnative.h"
 
-echo "[2/5] Compiling TailNativeActivity.java..."
+echo "[2/5] Compiling TailNativeView + TailNativeActivity..."
 javac --release 11 -cp "$PLATFORM" -d "$WORK/classes" \
+  "$REPO_ROOT/mobile/android/TailNativeView.java" \
   "$SCRIPT_DIR/src/dev/tailnative/hello/TailNativeActivity.java"
 
 echo "[3/5] Converting bytecode with d8..."
 "$BT/d8" --min-api 26 --lib "$PLATFORM" --output "$WORK/dex" \
+  "$WORK/classes/dev/tailnative/"*.class \
   "$WORK/classes/dev/tailnative/hello/"*.class
 
 echo "[4/5] Packaging APK with aapt2 + zipalign..."
