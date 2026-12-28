@@ -15,18 +15,29 @@ func Layout(root *Node, width, height float64) {
 }
 
 func textAdvance(s string, size float64, mono bool) float64 {
+	return textAdvanceWeighted(s, size, mono, 400)
+}
+
+func textAdvanceWeighted(s string, size float64, mono bool, weight int) float64 {
 	factor := 0.56
 	if mono {
 		factor = 0.62
 	}
+	weightScale := 1.0
+	if weight >= 600 {
+		weightScale = 1.06
+	}
 	w := 0.0
 	for _, r := range s {
-		if r > 0x2e7f {
-			w += size * 1.02
-		} else if r == ' ' {
+		switch {
+		case r > 0x2e7f:
+			w += size * 1.04
+		case r == ' ':
 			w += size * 0.30
-		} else {
-			w += size * factor
+		case r >= 'A' && r <= 'Z':
+			w += size * max(factor, 0.66) * weightScale
+		default:
+			w += size * factor * weightScale
 		}
 	}
 	return w
@@ -46,8 +57,9 @@ func wrappedLineCount(text string, availW, fontSize float64, mono bool) int {
 			total++
 			continue
 		}
-		w := textAdvance(line, fontSize, mono)
-		n := int(math.Ceil(w / availW))
+		w := textAdvanceWeighted(line, fontSize, mono, 400)
+		// Add modest slack for word-boundary wrapping in AppKit NSLineBreakByWordWrapping.
+		n := int(math.Ceil((w * 1.05) / availW))
 		if n < 1 {
 			n = 1
 		}
@@ -168,15 +180,16 @@ func intrinsicWidth(n *Node) float64 {
 	}
 	switch n.Tag {
 	case "button":
-		w := textAdvance(n.Text, s.FontSize, s.Mono) + 30
+		adv := textAdvanceWeighted(n.Text, s.FontSize, s.Mono, s.FontWeight)
+		w := adv + 30
 		if s.PadLeft > 0 || s.PadRight > 0 {
-			w = textAdvance(n.Text, s.FontSize, s.Mono) + s.PadLeft + s.PadRight + 16
+			w = adv + s.PadLeft + s.PadRight + 16
 		}
 		return max(s.MinWidth, max(68, w))
 	case "toggle":
 		return 42
 	case "checkbox":
-		return textAdvance(n.Text, s.FontSize, s.Mono) + 26
+		return textAdvanceWeighted(n.Text, s.FontSize, s.Mono, s.FontWeight) + 26
 	case "select":
 		return max(96, s.MinWidth)
 	case "img":
@@ -189,10 +202,13 @@ func intrinsicWidth(n *Node) float64 {
 			return 0
 		}
 		extra := 12.0
+		if s.Bg.Set || s.Radius > 0 || s.BorderWidth > 0 {
+			extra = 18.0
+		}
 		if utf8.RuneCountInString(n.Text) == 0 {
 			extra = 0
 		}
-		return max(s.MinWidth, textAdvance(n.Text, s.FontSize, s.Mono)+s.PadLeft+s.PadRight+extra)
+		return max(s.MinWidth, textAdvanceWeighted(n.Text, s.FontSize, s.Mono, s.FontWeight)+s.PadLeft+s.PadRight+extra)
 	}
 	if len(n.Children) > 0 && s.FlexDir == "row" {
 		total := s.PadLeft + s.PadRight

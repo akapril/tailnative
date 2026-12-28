@@ -256,3 +256,67 @@ func TestOnKeyDispatchAndButtonValue(t *testing.T) {
 		t.Fatalf("expected >= 2 lines for 203.84px text in 200px, got %d", got)
 	}
 }
+
+func TestTextAdvanceWeightedAndBadgeWidth(t *testing.T) {
+	lower := textAdvanceWeighted("fsrs-5", 12, false, 400)
+	upperBold := textAdvanceWeighted("FSRS-5", 12, false, 700)
+	if upperBold <= lower {
+		t.Fatalf("expected uppercase bold advance (%v) > lowercase regular (%v)", upperBold, lower)
+	}
+	if mono := textAdvanceWeighted("FSRS-5", 12, true, 400); mono <= textAdvance("fsrs-5", 12, false) {
+		t.Fatalf("expected mono uppercase (%v) > regular lowercase", mono)
+	}
+
+	badge := `<div class="flex flex-row"><span class="px-2 py-0.5 text-xs font-semibold rounded-full bg-indigo-100 text-indigo-700">FSRS-5</span></div>`
+	root, err := ParseHTML(badge, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Layout(root, 400, 60)
+	pill := root.Children[0]
+	// Styled pill gets +18 cushion plus px-2 (16px) and bold uppercase advance.
+	if pill.W < 76 {
+		t.Fatalf("expected FSRS-5 badge width >= 76 to avoid clipping, got %v", pill.W)
+	}
+}
+
+func TestHostControllerContract(t *testing.T) {
+	a := New("Demo", 640, 480)
+	a.darkMode = "dark"
+	a.Vibrancy(true)
+	a.Watch("/tmp/ui.html")
+
+	var host hostController = a
+	cfg := host.windowConfig()
+	if cfg.title != "Demo" || cfg.width != 640 || cfg.height != 480 || cfg.darkMode != "dark" || !cfg.vibrancy {
+		t.Fatalf("unexpected windowConfig: %+v", cfg)
+	}
+	if host.watchFilePath() != "/tmp/ui.html" {
+		t.Fatalf("unexpected watchFilePath: %q", host.watchFilePath())
+	}
+	if host.hasKeyHandlers() {
+		t.Fatal("expected no key handlers initially")
+	}
+
+	var gotVal string
+	a.On("save", func(ev Event) { gotVal = ev.Value })
+	if !host.emitEvent("save", Event{Name: "save", Value: "ok"}) || gotVal != "ok" {
+		t.Fatalf("emitEvent failed: gotVal=%q", gotVal)
+	}
+	if host.emitEvent("missing", Event{}) {
+		t.Fatal("expected missing handler to return false")
+	}
+
+	var gotKey string
+	a.OnKey("cmd+s", func(ev Event) { gotKey = ev.Name })
+	if !host.hasKeyHandlers() || !host.emitKey("cmd+s") || gotKey != "cmd+s" {
+		t.Fatalf("emitKey failed: has=%v gotKey=%q", host.hasKeyHandlers(), gotKey)
+	}
+
+	woke := false
+	host.attachCallbacks(hostCallbacks{wake: func() { woke = true }})
+	a.Dispatch(func() {})
+	if !woke {
+		t.Fatal("expected attachCallbacks wake callback to fire on Dispatch")
+	}
+}

@@ -321,5 +321,47 @@ func (a *App) Run(tpl string, data any) error {
 
 	a.tpl = tpl
 	a.data = data
-	return a.runPlatform()
+	return newPlatformDriver().run(a)
+}
+
+// hostController implementation (narrow boundary between App and platformDriver).
+func (a *App) windowConfig() windowConfig {
+	return windowConfig{
+		title:     a.title,
+		width:     a.width,
+		height:    a.height,
+		darkMode:  a.darkMode,
+		menubar:   a.menubar,
+		mbIcon:    a.mbIcon,
+		mbTitle:   a.mbTitle,
+		vibrancy:  a.vibrancy,
+		bench:     a.bench,
+		shotPath:  a.shotPath,
+		shotDelay: a.shotDelay,
+	}
+}
+
+func (a *App) emitEvent(name string, ev Event) bool {
+	fn, ok := a.handlers[name]
+	if !ok || fn == nil {
+		return false
+	}
+	fn(ev)
+	return true
+}
+
+func (a *App) emitKey(key string) bool { return a.dispatchKey(key) }
+
+func (a *App) hasKeyHandlers() bool { return len(a.keyHandlers) > 0 }
+
+func (a *App) watchFilePath() string { return a.watchPath }
+
+func (a *App) attachCallbacks(cb hostCallbacks) {
+	a.mu.Lock()
+	a.wakeFn = cb.wake
+	a.pickerFn = cb.pick
+	a.saveFn = cb.save
+	a.mbTitleFn = cb.mbTitle
+	a.quitFn = cb.quit
+	a.mu.Unlock()
 }

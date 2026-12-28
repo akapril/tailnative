@@ -55,26 +55,34 @@ type darwinHost struct {
 	flippedClass  id
 	wakeEvent     id
 	dark          bool
+	lastDark      bool
 	width, height float64
 	root          *Node
 	tree          *widgetBinding
 	byView        map[id]*widgetBinding
 	inAction      bool
 	closed        bool
-	a             *App
+	host          hostController
+	cfg           windowConfig
 	mainThread    func() int32
 }
 
+type darwinDriver struct{}
+
+func newPlatformDriver() platformDriver { return darwinDriver{} }
+
 var activeHost *darwinHost
 
-func (a *App) runPlatform() error {
+func (darwinDriver) run(host hostController) error {
 	runtime.LockOSThread()
 
+	cfg := host.windowConfig()
 	pool := send(class("NSAutoreleasePool"), "new")
 	h := &darwinHost{
-		a:      a,
-		width:  a.width,
-		height: a.height,
+		host:   host,
+		cfg:    cfg,
+		width:  cfg.width,
+		height: cfg.height,
 		byView: map[id]*widgetBinding{},
 	}
 	activeHost = h
@@ -83,21 +91,21 @@ func (a *App) runPlatform() error {
 		return err
 	}
 
-	a.mu.Lock()
-	a.wakeFn = h.wake
-	a.pickerFn = h.pickPath
-	a.saveFn = h.savePath
-	a.mbTitleFn = h.setMenubarTitle
-	a.quitFn = func() { h.closed = true }
-	a.mu.Unlock()
+	host.attachCallbacks(hostCallbacks{
+		wake:    h.wake,
+		pick:    h.pickPath,
+		save:    h.savePath,
+		mbTitle: h.setMenubarTitle,
+		quit:    func() { h.closed = true },
+	})
 
-	if a.watchPath != "" && !a.bench && a.shotPath == "" {
+	if wp := host.watchFilePath(); wp != "" && !cfg.bench && cfg.shotPath == "" {
 		stop := make(chan struct{})
 		defer close(stop)
-		go watchFile(a.watchPath, defaultWatchInterval, stop, a.queueReload)
+		go watchFile(wp, defaultWatchInterval, stop, host.queueReload)
 	}
 
-	if a.menubar && a.shotPath == "" {
+	if cfg.menubar && cfg.shotPath == "" {
 		h.createMenubar()
 		h.dark = h.detectDark()
 		if err := h.rerender(true); err != nil {
@@ -106,7 +114,7 @@ func (a *App) runPlatform() error {
 		}
 		send(pool, "drain")
 		h.drainEvents(24)
-		if a.bench {
+		if cfg.bench {
 			fmt.Printf("READY pid=%d\n", os.Getpid())
 			os.Stdout.Sync()
 			done := make(chan struct{})
@@ -140,12 +148,12 @@ func (a *App) runPlatform() error {
 
 	h.drainEvents(24)
 
-	if a.shotPath != "" {
-		h.waitAndScreenshot(a.shotPath, time.Duration(a.shotDelay)*time.Millisecond)
+	if cfg.shotPath != "" {
+		h.waitAndScreenshot(cfg.shotPath, time.Duration(cfg.shotDelay)*time.Millisecond)
 		return nil
 	}
 
-	if a.bench {
+	if cfg.bench {
 		fmt.Printf("READY pid=%d\n", os.Getpid())
 		os.Stdout.Sync()
 		done := make(chan struct{})
@@ -182,7 +190,7 @@ func (h *darwinHost) initAppKit() error {
 		return fmt.Errorf("NSApplication unavailable")
 	}
 	policy := uintptr(0) // NSApplicationActivationPolicyRegular
-	if h.a.bench || (h.a.menubar && h.a.shotPath == "") {
+	if h.cfg.bench || (h.cfg.menubar && h.cfg.shotPath == "") {
 		policy = 1 // Accessory (menubar / bench: no dock icon)
 	}
 	send(h.app, "setActivationPolicy:", policy)
@@ -217,6 +225,12 @@ func (h *darwinHost) initAppKit() error {
 			if activeHost != nil && notif != 0 {
 				obj := send(notif, "object")
 				activeHost.handleTextChange(obj)
+			}
+		}},
+		{Cmd: selector("textDidChange:"), Fn: func(self id, cmd sel, notif id) {
+			if activeHost != nil && notif != 0 {
+				obj := send(notif, "object")
+				activeHost.handleTextViewChange(obj)
 			}
 		}},
 		{Cmd: selector("control:textView:doCommandBySelector:"), Fn: func(self id, cmd sel, control, tv id, command sel) bool {
@@ -260,7 +274,7 @@ func (h *darwinHost) installMenu() {
 	appMenuItem := send(class("NSMenuItem"), "new")
 	send(menubar, "addItem:", appMenuItem)
 	appMenu := send(class("NSMenu"), "new")
-	quitTitle := ns("Quit " + h.a.title)
+	quitTitle := ns("Quit " + h.cfg.title)
 	quitItem := send(send(class("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:", quitTitle, selector("terminate:"), ns("q"))
 	send(appMenu, "addItem:", quitItem)
 	send(appMenuItem, "setSubmenu:", appMenu)
@@ -285,11 +299,11 @@ func (h *darwinHost) createWindow() {
 	// Titled | Closable | Miniaturizable | Resizable = 15
 	h.win = send(send(class("NSWindow"), "alloc"), "initWithContentRect:styleMask:backing:defer:",
 		rect{0, 0, h.width, h.height}, uintptr(15), uintptr(2), false)
-	send(h.win, "setTitle:", ns(h.a.title))
+	send(h.win, "setTitle:", ns(h.cfg.title))
 	send(h.win, "setDelegate:", h.target)
 	send(h.win, "setReleasedWhenClosed:", false)
 
-	switch h.a.darkMode {
+	switch h.cfg.darkMode {
 	case "dark":
 		app := send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameDarkAqua"))
 		send(h.win, "setAppearance:", app)
@@ -299,7 +313,7 @@ func (h *darwinHost) createWindow() {
 	}
 
 	h.content = send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, h.width, h.height})
-	if h.a.vibrancy {
+	if h.cfg.vibrancy {
 		fx := h.makeVibrancyView(h.width, h.height)
 		send(h.content, "setAutoresizingMask:", uintptr(18)) // Width|Height sizable
 		send(fx, "addSubview:", h.content)
@@ -326,15 +340,15 @@ func (h *darwinHost) createMenubar() {
 	h.statusItem = send(item, "retain")
 	btn := send(h.statusItem, "button")
 	if btn != 0 {
-		if strings.HasPrefix(h.a.mbIcon, "sf:") {
-			img := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns(h.a.mbIcon[3:]), ns(h.a.title))
+		if strings.HasPrefix(h.cfg.mbIcon, "sf:") {
+			img := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns(h.cfg.mbIcon[3:]), ns(h.cfg.title))
 			if img != 0 {
 				send(img, "setTemplate:", true)
 				send(btn, "setImage:", img)
 			}
 		}
-		if h.a.mbTitle != "" {
-			send(btn, "setTitle:", ns(" "+h.a.mbTitle))
+		if h.cfg.mbTitle != "" {
+			send(btn, "setTitle:", ns(" "+h.cfg.mbTitle))
 		}
 		send(btn, "setTarget:", h.target)
 		send(btn, "setAction:", selector("togglePopover:"))
@@ -342,7 +356,7 @@ func (h *darwinHost) createMenubar() {
 
 	h.content = send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, h.width, h.height})
 	rootView := h.content
-	if h.a.vibrancy {
+	if h.cfg.vibrancy {
 		fx := h.makeVibrancyView(h.width, h.height)
 		send(fx, "addSubview:", h.content)
 		h.fxView = fx
@@ -350,7 +364,7 @@ func (h *darwinHost) createMenubar() {
 	}
 	vc := send(class("NSViewController"), "new")
 	send(vc, "setView:", rootView)
-	switch h.a.darkMode {
+	switch h.cfg.darkMode {
 	case "dark":
 		send(rootView, "setAppearance:", send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameDarkAqua")))
 	case "light":
@@ -402,7 +416,7 @@ func (h *darwinHost) setMenubarTitle(title string) {
 }
 
 func (h *darwinHost) detectDark() bool {
-	switch h.a.darkMode {
+	switch h.cfg.darkMode {
 	case "dark":
 		return true
 	case "light":
@@ -468,7 +482,7 @@ func (h *darwinHost) savePath(title, defaultName string) string {
 }
 
 func (h *darwinHost) handleKeyEvent(ev id) bool {
-	if ev == 0 || len(h.a.keyHandlers) == 0 {
+	if ev == 0 || !h.host.hasKeyHandlers() {
 		return false
 	}
 	if objc.Send[uintptr](ev, selector("type")) != 10 { // NSEventTypeKeyDown
@@ -495,11 +509,31 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 	if chars == " " {
 		key = "space"
 	}
-	if !h.a.dispatchKey(key) {
+	if !h.host.emitKey(key) {
 		return false
 	}
 	_ = h.rerender(false)
 	return true
+}
+
+func (h *darwinHost) processPending() {
+	dirty := h.host.drainQueue()
+	if nextTpl, ok := h.host.takePendingTpl(); ok {
+		h.dark = h.detectDark()
+		wp := h.host.watchFilePath()
+		if root, err := h.host.tryReloadTemplate(nextTpl, h.dark); err != nil {
+			fmt.Fprintf(os.Stderr, "[tailnative] reload error (%s): %v\n", wp, err)
+			if dirty {
+				_ = h.rerender(false)
+			}
+		} else {
+			h.commitTree(root, true)
+			fmt.Fprintf(os.Stderr, "[tailnative] reloaded %s\n", wp)
+		}
+	} else if dirty {
+		h.dark = h.detectDark()
+		_ = h.rerender(false)
+	}
 }
 
 func (h *darwinHost) drainEvents(max int) {
@@ -534,22 +568,7 @@ func (h *darwinHost) runLoopUntil(done <-chan struct{}) {
 				send(h.app, "sendEvent:", ev)
 			}
 		}
-		dirty := h.a.drainQueue()
-		if nextTpl, ok := h.a.takePendingTpl(); ok {
-			h.dark = h.detectDark()
-			if root, err := h.a.tryReloadTemplate(nextTpl, h.dark); err != nil {
-				fmt.Fprintf(os.Stderr, "[tailnative] reload error (%s): %v\n", h.a.watchPath, err)
-				if dirty {
-					_ = h.rerender(false)
-				}
-			} else {
-				h.commitTree(root, true)
-				fmt.Fprintf(os.Stderr, "[tailnative] reloaded %s\n", h.a.watchPath)
-			}
-		} else if dirty {
-			h.dark = h.detectDark()
-			_ = h.rerender(false)
-		}
+		h.processPending()
 		send(p, "drain")
 	}
 }
@@ -566,22 +585,7 @@ func (h *darwinHost) waitAndScreenshot(path string, delay time.Duration) {
 				send(h.app, "sendEvent:", ev)
 			}
 		}
-		dirty := h.a.drainQueue()
-		if nextTpl, ok := h.a.takePendingTpl(); ok {
-			h.dark = h.detectDark()
-			if root, err := h.a.tryReloadTemplate(nextTpl, h.dark); err != nil {
-				fmt.Fprintf(os.Stderr, "[tailnative] reload error (%s): %v\n", h.a.watchPath, err)
-				if dirty {
-					_ = h.rerender(false)
-				}
-			} else {
-				h.commitTree(root, true)
-				fmt.Fprintf(os.Stderr, "[tailnative] reloaded %s\n", h.a.watchPath)
-			}
-		} else if dirty {
-			h.dark = h.detectDark()
-			_ = h.rerender(false)
-		}
+		h.processPending()
 		send(p, "drain")
 	}
 	send(h.win, "displayIfNeeded")
@@ -617,8 +621,7 @@ func (h *darwinHost) handleAction(sender id) {
 	case "button":
 		if name, ok := b.events["click"]; ok {
 			ev = Event{Name: name, Value: b.node.Value}
-			if fn, exists := h.a.handlers[name]; exists {
-				fn(ev)
+			if h.host.emitEvent(name, ev) {
 				triggered = true
 			}
 		}
@@ -628,8 +631,7 @@ func (h *darwinHost) handleAction(sender id) {
 		for _, k := range []string{"toggle", "change"} {
 			if name, ok := b.events[k]; ok {
 				ev = Event{Name: name, Checked: checked}
-				if fn, exists := h.a.handlers[name]; exists {
-					fn(ev)
+				if h.host.emitEvent(name, ev) {
 					triggered = true
 				}
 			}
@@ -638,8 +640,7 @@ func (h *darwinHost) handleAction(sender id) {
 		title := str(send(sender, "titleOfSelectedItem"))
 		if name, ok := b.events["change"]; ok {
 			ev = Event{Name: name, Value: title}
-			if fn, exists := h.a.handlers[name]; exists {
-				fn(ev)
+			if h.host.emitEvent(name, ev) {
 				triggered = true
 			}
 		}
@@ -656,9 +657,18 @@ func (h *darwinHost) handleTextChange(sender id) {
 	}
 	val := str(send(sender, "stringValue"))
 	if name, ok := b.events["change"]; ok {
-		if fn, exists := h.a.handlers[name]; exists {
-			fn(Event{Name: name, Value: val})
-		}
+		h.host.emitEvent(name, Event{Name: name, Value: val})
+	}
+}
+
+func (h *darwinHost) handleTextViewChange(sender id) {
+	b, ok := h.byView[sender]
+	if !ok {
+		return
+	}
+	val := str(send(sender, "string"))
+	if name, ok := b.events["change"]; ok {
+		h.host.emitEvent(name, Event{Name: name, Value: val})
 	}
 }
 
@@ -671,18 +681,16 @@ func (h *darwinHost) handleSubmit(sender id) bool {
 	if !exists {
 		return false
 	}
-	fn, ok := h.a.handlers[name]
-	if !ok {
+	val := str(send(sender, "stringValue"))
+	if !h.host.emitEvent(name, Event{Name: name, Value: val}) {
 		return false
 	}
-	val := str(send(sender, "stringValue"))
-	fn(Event{Name: name, Value: val})
 	_ = h.rerender(false)
 	return true
 }
 
 func (h *darwinHost) rerender(force bool) error {
-	root, err := h.a.renderTree(h.dark)
+	root, err := h.host.renderTree(h.dark)
 	if err != nil {
 		return err
 	}
@@ -694,8 +702,16 @@ func (h *darwinHost) commitTree(root *Node, force bool) {
 	Layout(root, h.width, h.height)
 	h.root = root
 
+	if h.tree == nil || h.lastDark != h.dark {
+		force = true
+	}
+	h.lastDark = h.dark
+
 	if !force && h.tree != nil && canPatch(h.tree, root) {
 		h.patch(h.tree, root)
+		if h.win != 0 && root.Style.Bg.Set && !h.cfg.vibrancy && !root.Style.BackdropBlur {
+			send(h.win, "setBackgroundColor:", nsColor(root.Style.Bg))
+		}
 		return
 	}
 
@@ -703,7 +719,7 @@ func (h *darwinHost) commitTree(root *Node, force bool) {
 	h.clearSubviews(h.content)
 	h.byView = map[id]*widgetBinding{}
 	h.tree = h.mount(h.content, root)
-	if h.win != 0 && root.Style.Bg.Set && !h.a.vibrancy && !root.Style.BackdropBlur {
+	if h.win != 0 && root.Style.Bg.Set && !h.cfg.vibrancy && !root.Style.BackdropBlur {
 		send(h.win, "setBackgroundColor:", nsColor(root.Style.Bg))
 	}
 }
@@ -721,6 +737,13 @@ func canPatch(b *widgetBinding, n *Node) bool {
 	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Style.ScrollY != n.Style.ScrollY {
 		return false
 	}
+	if n.Style.ScrollY {
+		prevStyled := hasLayerStyle(b.node.Style)
+		nextStyled := hasLayerStyle(n.Style)
+		if prevStyled != nextStyled {
+			return false
+		}
+	}
 	if len(b.kids) != len(n.Children) {
 		return false
 	}
@@ -730,6 +753,10 @@ func canPatch(b *widgetBinding, n *Node) bool {
 		}
 	}
 	return true
+}
+
+func hasLayerStyle(s Style) bool {
+	return s.Bg.Set || s.BorderWidth > 0 || s.Radius > 0 || s.Shadow > 0
 }
 
 func (h *darwinHost) patch(b *widgetBinding, n *Node) {
@@ -752,17 +779,33 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			textH := min(n.H, n.Style.FontSize*1.45)
 			ty := max(0, (n.H-textH)/2)
 			send(tf, "setFrame:", rect{n.Style.PadLeft, ty, max(0, n.W-n.Style.PadLeft-n.Style.PadRight), textH})
-			if prev.Style.Bg != n.Style.Bg || prev.Style.Radius != n.Style.Radius || prev.Style.BorderColor != n.Style.BorderColor {
+			if prev.Style.Bg != n.Style.Bg || prev.Style.Radius != n.Style.Radius || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow {
 				applyLayer(b.view, n.Style, n.H)
+			}
+		} else {
+			if prev.Style.Align != n.Style.Align {
+				send(tf, "setAlignment:", uintptr(n.Style.Align))
+			}
+			if prev.Style.Truncate != n.Style.Truncate || prev.Style.WrapText != n.Style.WrapText {
+				if n.Style.Truncate {
+					send(tf, "setUsesSingleLineMode:", true)
+					send(tf, "setLineBreakMode:", uintptr(4))
+				} else if n.Style.WrapText {
+					send(tf, "setUsesSingleLineMode:", false)
+					send(tf, "setLineBreakMode:", uintptr(0))
+				}
 			}
 		}
 		if prev.Text != n.Text {
 			send(tf, "setStringValue:", ns(n.Text))
 		}
+		if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
+			send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		}
 		if prev.Style.TextColor != n.Style.TextColor && n.Style.TextColor.Set {
 			send(tf, "setTextColor:", nsColor(n.Style.TextColor))
 		}
-	case "input", "textarea":
+	case "input":
 		// Avoid overwriting focused text field during live typing.
 		first := send(h.win, "firstResponder")
 		if first != b.view && send(b.view, "currentEditor") == 0 {
@@ -770,12 +813,64 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				send(b.view, "setStringValue:", ns(n.Value))
 			}
 		}
+		if prev.Placeholder != n.Placeholder {
+			send(b.view, "setPlaceholderString:", ns(n.Placeholder))
+		}
+		if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
+			send(b.view, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		}
+		if prev.Style.TextColor != n.Style.TextColor && n.Style.TextColor.Set {
+			send(b.view, "setTextColor:", nsColor(n.Style.TextColor))
+		}
+	case "textarea":
+		outer := b.view
+		tv := b.extra
+		ls := h.textareaLayerStyle(n.Style)
+		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow {
+			applyLayer(outer, ls, n.H)
+		}
+		bw := ls.BorderWidth
+		innerW := max(0, n.W-2*bw)
+		innerH := max(0, n.H-2*bw)
+		if tv != 0 {
+			if sv := send(tv, "enclosingScrollView"); sv != 0 {
+				if prev.W != n.W || prev.H != n.H || prev.Style.BorderWidth != n.Style.BorderWidth {
+					send(sv, "setFrame:", rect{bw, bw, innerW, innerH})
+				}
+				if prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || prev.H != n.H {
+					clipScrollLayer(sv, ls, n.H)
+				}
+			}
+			if prev.W != n.W || prev.H != n.H || prev.Style.BorderWidth != n.Style.BorderWidth {
+				send(tv, "setMinSize:", struct{ w, h float64 }{innerW, innerH})
+				if prev.W != n.W || prev.Style.BorderWidth != n.Style.BorderWidth {
+					cur := objc.Send[rect](tv, selector("frame"))
+					send(tv, "setFrameSize:", struct{ w, h float64 }{innerW, max(cur.h, innerH)})
+				}
+			}
+			first := send(h.win, "firstResponder")
+			if first != tv && prev.Value != n.Value {
+				send(tv, "setString:", ns(n.Value))
+			}
+			if prev.Disabled != n.Disabled {
+				send(tv, "setEditable:", !n.Disabled)
+			}
+			if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
+				send(tv, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+			}
+			if prev.Style.TextColor != n.Style.TextColor || prev.Style.Bg != n.Style.Bg {
+				fg, bg := h.textareaColors(n.Style)
+				send(tv, "setTextColor:", nsColor(fg))
+				send(tv, "setBackgroundColor:", nsColor(bg))
+				send(tv, "setInsertionPointColor:", nsColor(fg))
+			}
+		}
 	case "button":
 		if n.Style.Bg.Set {
-			if prev.Text != n.Text || prev.Style.TextColor != n.Style.TextColor || prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight {
+			if prev.Text != n.Text || prev.Style.TextColor != n.Style.TextColor || prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
 				applyButtonTitle(b.view, n.Text, n.Style)
 			}
-			if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.Radius != n.Style.Radius {
+			if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Radius != n.Style.Radius || prev.Style.Shadow != n.Style.Shadow {
 				s := n.Style
 				if s.Radius == 0 {
 					s.Radius = 6
@@ -790,6 +885,9 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		} else {
 			if prev.Text != n.Text {
 				send(b.view, "setTitle:", ns(n.Text))
+			}
+			if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
+				send(b.view, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 			}
 		}
 		send(b.view, "setEnabled:", !n.Disabled)
@@ -807,6 +905,9 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				send(b.view, "addItemWithTitle:", ns(opt))
 			}
 		}
+		if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
+			send(b.view, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		}
 		if n.Value != "" && (prev.Value != n.Value || prev.Options != n.Options) {
 			send(b.view, "selectItemWithTitle:", ns(n.Value))
 		}
@@ -819,11 +920,17 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			}
 		}
 	default:
-		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.Radius != n.Style.Radius {
+		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Radius != n.Style.Radius || prev.Style.Shadow != n.Style.Shadow {
 			applyLayer(b.view, n.Style, n.H)
 		}
 		if n.Style.ScrollY {
-			doc := send(b.view, "documentView")
+			sv := b.view
+			if b.extra != 0 {
+				sv = b.extra
+				send(sv, "setFrame:", rect{0, 0, n.W, n.H})
+				clipScrollLayer(sv, n.Style, n.H)
+			}
+			doc := send(sv, "documentView")
 			if doc != 0 {
 				docH := 0.0
 				for _, c := range n.Children {
@@ -915,21 +1022,49 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		b.view = tf
 
 	case "textarea":
-		tf := send(send(class("NSTextField"), "alloc"), "initWithFrame:", frame)
-		send(tf, "setEditable:", true)
-		send(tf, "setBezeled:", true)
-		send(tf, "setUsesSingleLineMode:", false)
-		send(tf, "setLineBreakMode:", uintptr(0)) // NSLineBreakByWordWrapping
-		send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
-		send(tf, "setDelegate:", h.target)
-		if n.Placeholder != "" {
-			send(tf, "setPlaceholderString:", ns(n.Placeholder))
+		ls := h.textareaLayerStyle(n.Style)
+		bw := ls.BorderWidth
+		innerW := max(0, n.W-2*bw)
+		innerH := max(0, n.H-2*bw)
+
+		outer := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
+		applyLayer(outer, ls, n.H)
+
+		sv := send(send(class("NSScrollView"), "alloc"), "initWithFrame:", rect{bw, bw, innerW, innerH})
+		send(sv, "setHasVerticalScroller:", true)
+		send(sv, "setAutohidesScrollers:", true)
+		send(sv, "setDrawsBackground:", false)
+		clipScrollLayer(sv, ls, n.H)
+
+		tv := send(send(class("NSTextView"), "alloc"), "initWithFrame:", rect{0, 0, innerW, innerH})
+		send(tv, "setEditable:", !n.Disabled)
+		send(tv, "setSelectable:", true)
+		send(tv, "setRichText:", false)
+		send(tv, "setAllowsUndo:", true)
+		send(tv, "setDrawsBackground:", true)
+		send(tv, "setMinSize:", struct{ w, h float64 }{innerW, innerH})
+		send(tv, "setVerticallyResizable:", true)
+		send(tv, "setHorizontallyResizable:", false)
+		send(tv, "setAutoresizingMask:", uintptr(2)) // NSViewWidthSizable
+		send(tv, "setTextContainerInset:", struct{ w, h float64 }{6, 6})
+		send(tv, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		fg, bg := h.textareaColors(n.Style)
+		send(tv, "setTextColor:", nsColor(fg))
+		send(tv, "setBackgroundColor:", nsColor(bg))
+		send(tv, "setInsertionPointColor:", nsColor(fg))
+		if tc := send(tv, "textContainer"); tc != 0 {
+			send(tc, "setWidthTracksTextView:", true)
 		}
 		if n.Value != "" {
-			send(tf, "setStringValue:", ns(n.Value))
+			send(tv, "setString:", ns(n.Value))
 		}
-		send(parent, "addSubview:", tf)
-		b.view = tf
+		send(tv, "setDelegate:", h.target)
+		send(sv, "setDocumentView:", tv)
+		send(outer, "addSubview:", sv)
+		send(parent, "addSubview:", outer)
+		b.view = outer
+		b.extra = tv
+		h.byView[tv] = b
 
 	case "button":
 		btn := send(send(class("NSButton"), "alloc"), "initWithFrame:", frame)
@@ -1057,11 +1192,21 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 
 	default:
 		if n.Style.ScrollY {
-			sv := send(send(class("NSScrollView"), "alloc"), "initWithFrame:", frame)
+			svFrame := frame
+			var outer id
+			styled := hasLayerStyle(n.Style)
+			if styled {
+				outer = send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
+				applyLayer(outer, n.Style, n.H)
+				svFrame = rect{0, 0, n.W, n.H}
+			}
+			sv := send(send(class("NSScrollView"), "alloc"), "initWithFrame:", svFrame)
 			send(sv, "setHasVerticalScroller:", true)
 			send(sv, "setDrawsBackground:", false)
 			send(sv, "setAutohidesScrollers:", true)
-			applyLayer(sv, n.Style, n.H)
+			if styled {
+				clipScrollLayer(sv, n.Style, n.H)
+			}
 			docH := 0.0
 			for _, c := range n.Children {
 				if end := c.Y + c.H; end > docH {
@@ -1074,8 +1219,15 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 				b.kids = append(b.kids, h.mount(doc, c))
 			}
 			send(sv, "setDocumentView:", doc)
-			send(parent, "addSubview:", sv)
-			b.view = sv
+			if styled {
+				send(outer, "addSubview:", sv)
+				send(parent, "addSubview:", outer)
+				b.view = outer
+				b.extra = sv
+			} else {
+				send(parent, "addSubview:", sv)
+				b.view = sv
+			}
 			break
 		}
 		v := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
@@ -1099,6 +1251,65 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 
 func nsColor(c Color) id {
 	return send(class("NSColor"), "colorWithSRGBRed:green:blue:alpha:", c.R, c.G, c.B, c.A)
+}
+
+func (h *darwinHost) textareaColors(s Style) (fg, bg Color) {
+	fg = s.TextColor
+	if !fg.Set {
+		if h.dark {
+			fg = Color{0.945, 0.961, 0.976, 1, true}
+		} else {
+			fg = Color{0.059, 0.090, 0.165, 1, true}
+		}
+	}
+	bg = s.Bg
+	if !bg.Set {
+		if h.dark {
+			bg = Color{0.118, 0.161, 0.231, 1, true}
+		} else {
+			bg = Color{1, 1, 1, 1, true}
+		}
+	}
+	return fg, bg
+}
+
+func (h *darwinHost) textareaLayerStyle(s Style) Style {
+	out := s
+	if out.BorderWidth == 0 {
+		out.BorderWidth = 1
+	}
+	if !out.BorderColor.Set {
+		if h.dark {
+			out.BorderColor = Color{0.278, 0.333, 0.412, 1, true}
+		} else {
+			out.BorderColor = Color{0.796, 0.835, 0.882, 1, true}
+		}
+	}
+	if out.Radius == 0 {
+		out.Radius = 6
+	}
+	if !out.Bg.Set {
+		_, out.Bg = h.textareaColors(s)
+	}
+	return out
+}
+
+func clipScrollLayer(sv id, s Style, viewH float64) {
+	if s.Radius <= 0 {
+		return
+	}
+	r := s.Radius
+	if r > 100 && viewH > 0 {
+		r = viewH / 2
+	} else if r > 100 {
+		r = 10
+	}
+	r = max(0, r-s.BorderWidth)
+	send(sv, "setWantsLayer:", true)
+	if layer := send(sv, "layer"); layer != 0 {
+		send(layer, "setCornerRadius:", r)
+		send(layer, "setMasksToBounds:", true)
+	}
 }
 
 func cgColor(c Color) id {
