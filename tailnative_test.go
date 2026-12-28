@@ -366,3 +366,35 @@ func TestTemplateEqNeElseIfAndRangeDot(t *testing.T) {
 		t.Fatalf("expected dark indigo/sky colors to resolve: %+v", sd)
 	}
 }
+
+func TestDropAndMenuHostContract(t *testing.T) {
+	a := New("Demo", 400, 300)
+	if a.hasDropHandler() || a.emitDrop([]string{"/tmp/a.png"}) {
+		t.Fatal("expected no drop handler initially")
+	}
+	var gotPaths []string
+	a.OnDrop(func(paths []string) { gotPaths = paths })
+	if !a.hasDropHandler() {
+		t.Fatal("expected hasDropHandler=true after OnDrop")
+	}
+	if a.emitDrop(nil) {
+		t.Fatal("expected empty drop slice not to trigger callback")
+	}
+	if !a.emitDrop([]string{"/tmp/a.png", "/tmp/b.png"}) || len(gotPaths) != 2 || gotPaths[1] != "/tmp/b.png" {
+		t.Fatalf("emitDrop failed: %v", gotPaths)
+	}
+
+	called := false
+	a.Menu("File",
+		MenuItem{Title: "Open...", Shortcut: "o", OnClick: func() { called = true }},
+		MenuItem{}, // separator
+	)
+	cfg := a.windowConfig()
+	if len(cfg.menus) != 1 || cfg.menus[0].Title != "File" || len(cfg.menus[0].Items) != 2 {
+		t.Fatalf("unexpected menus in windowConfig: %+v", cfg.menus)
+	}
+	cfg.menus[0].Items[0].OnClick()
+	if !called {
+		t.Fatal("expected menu item callback to run")
+	}
+}

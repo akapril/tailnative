@@ -23,6 +23,21 @@ type keyBinding struct {
 	fn     Handler
 }
 
+// Menu declares a native top-level menu in the application menu bar.
+type Menu struct {
+	Title string
+	Items []MenuItem
+}
+
+// MenuItem declares one item inside a native menu.
+// Leaving Title empty inserts a separator line.
+// Shortcut is a key equivalent for Command+<key> (e.g. "o", "s", "n", ",").
+type MenuItem struct {
+	Title    string
+	Shortcut string
+	OnClick  func()
+}
+
 // App owns one native window bound to an HTML/Tailwind-subset template.
 type App struct {
 	title       string
@@ -30,6 +45,8 @@ type App struct {
 	height      float64
 	handlers    map[string]Handler
 	keyHandlers map[string]keyBinding
+	dropHandler func(paths []string)
+	menus       []Menu
 	tpl         string
 	data       any
 	darkMode   string // "auto", "dark", "light"
@@ -85,6 +102,21 @@ func (a *App) OnKeyWhen(key string, active func() bool, fn Handler) *App {
 	if k != "" && fn != nil {
 		a.keyHandlers[k] = keyBinding{active: active, fn: fn}
 	}
+	return a
+}
+
+// OnDrop registers a callback invoked when the user drops one or more files or
+// folders onto the application window.
+func (a *App) OnDrop(fn func(paths []string)) *App {
+	a.dropHandler = fn
+	return a
+}
+
+// Menu appends a custom native menu to the macOS menu bar between the app menu and Edit.
+func (a *App) Menu(title string, items ...MenuItem) *App {
+	copied := make([]MenuItem, len(items))
+	copy(copied, items)
+	a.menus = append(a.menus, Menu{Title: title, Items: copied})
 	return a
 }
 
@@ -326,6 +358,12 @@ func (a *App) Run(tpl string, data any) error {
 
 // hostController implementation (narrow boundary between App and platformDriver).
 func (a *App) windowConfig() windowConfig {
+	menus := make([]Menu, len(a.menus))
+	for i, m := range a.menus {
+		items := make([]MenuItem, len(m.Items))
+		copy(items, m.Items)
+		menus[i] = Menu{Title: m.Title, Items: items}
+	}
 	return windowConfig{
 		title:     a.title,
 		width:     a.width,
@@ -338,6 +376,7 @@ func (a *App) windowConfig() windowConfig {
 		bench:     a.bench,
 		shotPath:  a.shotPath,
 		shotDelay: a.shotDelay,
+		menus:     menus,
 	}
 }
 
@@ -352,7 +391,17 @@ func (a *App) emitEvent(name string, ev Event) bool {
 
 func (a *App) emitKey(key string) bool { return a.dispatchKey(key) }
 
+func (a *App) emitDrop(paths []string) bool {
+	if a.dropHandler == nil || len(paths) == 0 {
+		return false
+	}
+	a.dropHandler(paths)
+	return true
+}
+
 func (a *App) hasKeyHandlers() bool { return len(a.keyHandlers) > 0 }
+
+func (a *App) hasDropHandler() bool { return a.dropHandler != nil }
 
 func (a *App) watchFilePath() string { return a.watchPath }
 

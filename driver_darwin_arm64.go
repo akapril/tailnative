@@ -62,6 +62,7 @@ type darwinHost struct {
 	byView        map[id]*widgetBinding
 	inAction      bool
 	closed        bool
+	menuActions   []func()
 	host          hostController
 	cfg           windowConfig
 	mainThread    func() int32
@@ -194,7 +195,6 @@ func (h *darwinHost) initAppKit() error {
 		policy = 1 // Accessory (menubar / bench: no dock icon)
 	}
 	send(h.app, "setActivationPolicy:", policy)
-	h.installMenu()
 	send(h.app, "finishLaunching")
 
 	const applicationDefined = 15
@@ -204,6 +204,18 @@ func (h *darwinHost) initAppKit() error {
 
 	fc, err := objc.RegisterClass("TailNativeFlippedView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
 		{Cmd: selector("isFlipped"), Fn: func(self id, cmd sel) bool { return true }},
+		{Cmd: selector("draggingEntered:"), Fn: func(self id, cmd sel, sender id) uintptr {
+			if activeHost != nil && activeHost.host.hasDropHandler() {
+				return 1 // NSDragOperationCopy
+			}
+			return 0
+		}},
+		{Cmd: selector("performDragOperation:"), Fn: func(self id, cmd sel, sender id) bool {
+			if activeHost == nil || !activeHost.host.hasDropHandler() {
+				return false
+			}
+			return activeHost.handleDrop(sender)
+		}},
 	})
 	if err != nil {
 		return err
@@ -214,6 +226,11 @@ func (h *darwinHost) initAppKit() error {
 		{Cmd: selector("onAction:"), Fn: func(self id, cmd sel, sender id) {
 			if activeHost != nil {
 				activeHost.handleAction(sender)
+			}
+		}},
+		{Cmd: selector("onMenuItem:"), Fn: func(self id, cmd sel, sender id) {
+			if activeHost != nil {
+				activeHost.handleMenuItem(sender)
 			}
 		}},
 		{Cmd: selector("togglePopover:"), Fn: func(self id, cmd sel, sender id) {
@@ -266,6 +283,7 @@ func (h *darwinHost) initAppKit() error {
 		return err
 	}
 	h.target = send(id(tc), "new")
+	h.installMenu()
 	return nil
 }
 
@@ -278,6 +296,26 @@ func (h *darwinHost) installMenu() {
 	quitItem := send(send(class("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:", quitTitle, selector("terminate:"), ns("q"))
 	send(appMenu, "addItem:", quitItem)
 	send(appMenuItem, "setSubmenu:", appMenu)
+
+	h.menuActions = nil
+	for _, m := range h.cfg.menus {
+		topItem := send(class("NSMenuItem"), "new")
+		send(menubar, "addItem:", topItem)
+		sub := send(send(class("NSMenu"), "alloc"), "initWithTitle:", ns(m.Title))
+		for _, entry := range m.Items {
+			if entry.Title == "" {
+				send(sub, "addItem:", send(class("NSMenuItem"), "separatorItem"))
+				continue
+			}
+			item := send(send(class("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:",
+				ns(entry.Title), selector("onMenuItem:"), ns(strings.ToLower(entry.Shortcut)))
+			send(item, "setTarget:", h.target)
+			send(item, "setTag:", len(h.menuActions))
+			h.menuActions = append(h.menuActions, entry.OnClick)
+			send(sub, "addItem:", item)
+		}
+		send(topItem, "setSubmenu:", sub)
+	}
 
 	editMenuItem := send(class("NSMenuItem"), "new")
 	send(menubar, "addItem:", editMenuItem)
@@ -293,6 +331,64 @@ func (h *darwinHost) installMenu() {
 	}
 	send(editMenuItem, "setSubmenu:", editMenu)
 	send(h.app, "setMainMenu:", menubar)
+}
+
+func (h *darwinHost) handleMenuItem(sender id) {
+	if sender == 0 || h.inAction {
+		return
+	}
+	idx := int(objc.Send[int](sender, selector("tag")))
+	if idx < 0 || idx >= len(h.menuActions) || h.menuActions[idx] == nil {
+		return
+	}
+	h.inAction = true
+	h.menuActions[idx]()
+	_ = h.rerender(false)
+	h.inAction = false
+}
+
+func (h *darwinHost) registerDropTypes(view id) {
+	if view == 0 || !h.host.hasDropHandler() {
+		return
+	}
+	types := send(class("NSArray"), "arrayWithObject:", ns("public.file-url"))
+	send(view, "registerForDraggedTypes:", types)
+}
+
+func (h *darwinHost) handleDrop(sender id) bool {
+	if sender == 0 || h.inAction {
+		return false
+	}
+	pb := send(sender, "draggingPasteboard")
+	if pb == 0 {
+		return false
+	}
+	classes := send(class("NSArray"), "arrayWithObject:", class("NSURL"))
+	objs := send(pb, "readObjectsForClasses:options:", classes, id(0))
+	if objs == 0 {
+		return false
+	}
+	count := int(objc.Send[uintptr](objs, selector("count")))
+	paths := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		u := send(objs, "objectAtIndex:", uintptr(i))
+		if u == 0 || !objc.Send[bool](u, selector("isFileURL")) {
+			continue
+		}
+		if p := str(send(u, "path")); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) == 0 {
+		return false
+	}
+	h.inAction = true
+	ok := h.host.emitDrop(paths)
+	if ok {
+		_ = h.rerender(false)
+	}
+	h.inAction = false
+	return ok
 }
 
 func (h *darwinHost) createWindow() {
@@ -313,6 +409,7 @@ func (h *darwinHost) createWindow() {
 	}
 
 	h.content = send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, h.width, h.height})
+	h.registerDropTypes(h.content)
 	if h.cfg.vibrancy {
 		fx := h.makeVibrancyView(h.width, h.height)
 		send(h.content, "setAutoresizingMask:", uintptr(18)) // Width|Height sizable

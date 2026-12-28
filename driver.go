@@ -16,7 +16,9 @@ type hostController interface {
 	takePendingTpl() (string, bool)
 	emitEvent(name string, ev Event) bool
 	emitKey(key string) bool
+	emitDrop(paths []string) bool
 	hasKeyHandlers() bool
+	hasDropHandler() bool
 	watchFilePath() string
 	queueReload(next string)
 	attachCallbacks(cb hostCallbacks)
@@ -34,6 +36,7 @@ type windowConfig struct {
 	bench     bool
 	shotPath  string
 	shotDelay int
+	menus     []Menu
 }
 
 type hostCallbacks struct {
