@@ -48,6 +48,9 @@ Requires JDK 17 and Android SDK/NDK (`platforms;android-35`, `build-tools;35.0.0
 
 ```sh
 export ANDROID_HOME=/path/to/android/sdk
+# Using the pure-Go CLI (recommended):
+go run ./cmd/tailnative-android -pkg ./examples/android-hello -out dist/android/tailnative-hello.apk
+# Or via shell script:
 bash examples/android-hello/build.sh
 adb install -r dist/android/tailnative-hello.apk
 ```
@@ -58,13 +61,13 @@ Optional overrides for `build.sh`: `ANDROID_NDK_HOME`, `BUILD_TOOLS`, `ANDROID_P
 
 `driver_ios.go` targets `ios && arm64 && !tailnative_web` using UIKit via `purego/objc` and requires `CGO_ENABLED=1` (upstream `purego` requirement on iOS).
 
-Cross-compile check as a static C archive on macOS with Xcode installed:
+Cross-compile and package `examples/ios-hello` on macOS with Xcode installed:
 
 ```sh
-SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
-  CGO_CFLAGS="-isysroot $SDK" CGO_LDFLAGS="-isysroot $SDK" \
-  go build -buildmode=c-archive -o dist/ios/libtailnative.a ./examples/01-hello
+bash examples/ios-hello/build.sh
+# For physical iPhone wireless/USB install, provide signing credentials:
+# IOS_SIGN_IDENTITY="Apple Development: ..." IOS_PROVISION_PROFILE=/path/to/profile.mobileprovision bash examples/ios-hello/build.sh
+# xcrun devicectl device install app --device <UDID> dist/ios/TailNativeHello.app
 ```
 
-*Note:* `driver_ios.go` compiles cleanly with `iPhoneOS18.5.sdk`; physical iPhone runtime verification is pending.
+*Note:* `dist/ios/TailNativeHello.app` links only UIKit, Foundation, CoreGraphics, QuartzCore, and system libs (`2.5 MB` binary, zero WebKit); physical iPhone runtime verification is pending.
