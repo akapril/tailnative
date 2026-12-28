@@ -35,10 +35,11 @@ type windowConfig struct {
 	mbIcon    string
 	mbTitle   string
 	vibrancy  bool
-	bench     bool
-	shotPath  string
-	shotDelay int
-	menus     []Menu
+	bench      bool
+	shotPath   string
+	shotDelay  int
+	menus      []Menu
+	globalKeys []globalKeyBinding
 }
 
 type hostCallbacks struct {

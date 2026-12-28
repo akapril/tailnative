@@ -47,6 +47,7 @@ type App struct {
 	minHeight   float64
 	handlers    map[string]Handler
 	keyHandlers map[string]keyBinding
+	globalKeys  []globalKeyBinding
 	dropHandler func(paths []string)
 	menus       []Menu
 	tpl         string
@@ -109,6 +110,17 @@ func (a *App) OnKeyWhen(key string, active func() bool, fn Handler) *App {
 	k := strings.ToLower(strings.TrimSpace(key))
 	if k != "" && fn != nil {
 		a.keyHandlers[k] = keyBinding{active: active, fn: fn}
+	}
+	return a
+}
+
+// OnGlobalKey registers a system-wide global hotkey (e.g. "cmd+shift+space",
+// "ctrl+opt+k", "cmd+shift+f1"). On macOS it uses Carbon RegisterEventHotKey,
+// which requires no Accessibility permission.
+func (a *App) OnGlobalKey(spec string, fn func()) *App {
+	s := strings.TrimSpace(spec)
+	if s != "" && fn != nil {
+		a.globalKeys = append(a.globalKeys, globalKeyBinding{spec: s, fn: fn})
 	}
 	return a
 }
@@ -447,21 +459,24 @@ func (a *App) windowConfig() windowConfig {
 		copy(items, m.Items)
 		menus[i] = Menu{Title: m.Title, Items: items}
 	}
+	gks := make([]globalKeyBinding, len(a.globalKeys))
+	copy(gks, a.globalKeys)
 	return windowConfig{
-		title:     a.title,
-		width:     a.width,
-		height:    a.height,
-		minWidth:  a.minWidth,
-		minHeight: a.minHeight,
-		darkMode:  a.darkMode,
-		menubar:   a.menubar,
-		mbIcon:    a.mbIcon,
-		mbTitle:   a.mbTitle,
-		vibrancy:  a.vibrancy,
-		bench:     a.bench,
-		shotPath:  a.shotPath,
-		shotDelay: a.shotDelay,
-		menus:     menus,
+		title:      a.title,
+		width:      a.width,
+		height:     a.height,
+		minWidth:   a.minWidth,
+		minHeight:  a.minHeight,
+		darkMode:   a.darkMode,
+		menubar:    a.menubar,
+		mbIcon:     a.mbIcon,
+		mbTitle:    a.mbTitle,
+		vibrancy:   a.vibrancy,
+		bench:      a.bench,
+		shotPath:   a.shotPath,
+		shotDelay:  a.shotDelay,
+		menus:      menus,
+		globalKeys: gks,
 	}
 }
 

@@ -116,6 +116,9 @@ func (darwinDriver) run(host hostController) error {
 		quit:     func() { h.closed = true },
 	})
 
+	h.installGlobalHotkeys()
+	defer h.removeGlobalHotkeys()
+
 	if wp := host.watchFilePath(); wp != "" && !cfg.bench && cfg.shotPath == "" {
 		stop := make(chan struct{})
 		defer close(stop)
