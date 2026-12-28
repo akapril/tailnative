@@ -14,6 +14,35 @@ func Layout(root *Node, width, height float64) {
 	layoutNode(root, 0, 0, width, height)
 }
 
+// visibleRange returns the half-open index range [first, last) of children whose
+// vertical span intersects [visTop-overscan, visBot+overscan].
+func visibleRange(children []*Node, visTop, visBot, overscan float64) (first, last int) {
+	if len(children) == 0 {
+		return 0, 0
+	}
+	lo := visTop - overscan
+	hi := visBot + overscan
+	first = -1
+	for i, c := range children {
+		if c.Y+c.H < lo {
+			continue
+		}
+		if c.Y > hi {
+			if first < 0 {
+				return 0, 0
+			}
+			return first, i
+		}
+		if first < 0 {
+			first = i
+		}
+	}
+	if first < 0 {
+		return 0, 0
+	}
+	return first, len(children)
+}
+
 func textAdvance(s string, size float64, mono bool) float64 {
 	return textAdvanceWeighted(s, size, mono, 400)
 }
@@ -32,8 +61,14 @@ func textAdvanceWeighted(s string, size float64, mono bool, weight int) float64 
 		switch {
 		case r > 0x2e7f:
 			w += size * 1.04
+		case r == '—' || r == '–' || r == '…':
+			w += size * 1.02 * weightScale
 		case r == ' ':
 			w += size * 0.30
+		case r == 'M' || r == 'W':
+			w += size * 0.90 * weightScale
+		case r == 'm' || r == 'w':
+			w += size * 0.82 * weightScale
 		case r >= 'A' && r <= 'Z':
 			w += size * max(factor, 0.66) * weightScale
 		default:

@@ -28,3 +28,18 @@ func TestCanPatchScrollLayerTransition(t *testing.T) {
 		t.Fatalf("hasLayerStyle mismatch: styled=%v unstyled=%v", hasLayerStyle(styled.Style), hasLayerStyle(unstyled.Style))
 	}
 }
+
+func TestCanPatchVirtualScroll(t *testing.T) {
+	big := &Node{Tag: "div", Style: Style{ScrollY: true}, Children: make([]*Node, virtualScrollThreshold+10)}
+	for i := range big.Children {
+		big.Children[i] = &Node{Tag: "span", Text: "row"}
+	}
+	b := &widgetBinding{node: big, virtual: true, kids: make([]*widgetBinding, len(big.Children))}
+	if !canPatch(b, big) {
+		t.Fatal("expected virtual scroll node with nil unmounted kids to stay patchable")
+	}
+	small := &Node{Tag: "div", Style: Style{ScrollY: true}, Children: big.Children[:5]}
+	if canPatch(b, small) {
+		t.Fatal("expected virtual -> non-virtual transition to require remount")
+	}
+}

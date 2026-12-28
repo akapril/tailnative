@@ -418,3 +418,28 @@ func BenchmarkParseStyle(b *testing.B) {
 		_ = ParseStyle(cls, i&1 == 0)
 	}
 }
+
+func TestVisibleRange(t *testing.T) {
+	if f, l := visibleRange(nil, 0, 200, 100); f != 0 || l != 0 {
+		t.Fatalf("empty got [%d,%d)", f, l)
+	}
+	kids := make([]*Node, 100)
+	for i := range kids {
+		kids[i] = &Node{Y: float64(i * 40), H: 36}
+	}
+	f, l := visibleRange(kids, 0, 200, 100) // [ -100, 300 ] -> rows 0..7
+	if f != 0 || l != 8 {
+		t.Fatalf("top got [%d,%d), want [0,8)", f, l)
+	}
+	f, l = visibleRange(kids, 2000, 2200, 100) // [ 1900, 2300 ] -> rows 47..57
+	if f != 47 || l != 58 {
+		t.Fatalf("mid got [%d,%d), want [47,58)", f, l)
+	}
+	f, l = visibleRange(kids, 3800, 4200, 100) // [ 3700, 4300 ] -> rows 92..100
+	if f != 92 || l != 100 {
+		t.Fatalf("bottom got [%d,%d), want [92,100)", f, l)
+	}
+	if f, l := visibleRange(kids, 9000, 9200, 50); f != 0 || l != 0 {
+		t.Fatalf("past end got [%d,%d), want [0,0)", f, l)
+	}
+}
