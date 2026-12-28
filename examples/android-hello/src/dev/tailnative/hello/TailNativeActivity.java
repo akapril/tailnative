@@ -47,13 +47,16 @@ public class TailNativeActivity extends Activity {
             }
         });
         view.setOnApplyWindowInsetsListener((v, insets) -> {
+            boolean changed;
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
-                view.setInsets(sys.top, sys.bottom);
+                changed = view.setInsets(sys.top, sys.bottom);
             } else {
-                view.setInsets(insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetBottom());
+                changed = view.setInsets(insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetBottom());
             }
-            view.render();
+            if (changed) {
+                view.render();
+            }
             return insets;
         });
         setContentView(view);

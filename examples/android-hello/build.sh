@@ -3,11 +3,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-SDK="${ANDROID_HOME:-/Volumes/akapril/software/android/sdk}"
-NDK="$SDK/ndk/27.0.12077973"
-BT="$SDK/build-tools/35.0.0"
-PLATFORM="$SDK/platforms/android-35/android.jar"
-CC="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android35-clang"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/Volumes/akapril/software/android/sdk}}"
+NDK="${ANDROID_NDK_HOME:-$SDK/ndk/27.0.12077973}"
+BT="${BUILD_TOOLS:-$SDK/build-tools/35.0.0}"
+PLATFORM="${ANDROID_PLATFORM:-$SDK/platforms/android-35/android.jar}"
+case "$(uname -s)" in
+  Darwin*) HOST_TAG="darwin-x86_64" ;;
+  Linux*)  HOST_TAG="linux-x86_64" ;;
+  *) echo "Unsupported host OS: $(uname -s)" >&2; exit 1 ;;
+esac
+CC="${ANDROID_CC:-$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/aarch64-linux-android35-clang}"
 OUT="$REPO_ROOT/dist/android"
 WORK="$OUT/work"
 

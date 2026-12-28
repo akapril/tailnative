@@ -72,9 +72,13 @@ public class TailNativeView extends FrameLayout {
         this.themeListener = listener;
     }
 
-    public void setInsets(int topPx, int bottomPx) {
+    public boolean setInsets(int topPx, int bottomPx) {
+        if (this.topInsetPx == topPx && this.botInsetPx == bottomPx) {
+            return false;
+        }
         this.topInsetPx = topPx;
         this.botInsetPx = bottomPx;
+        return true;
     }
 
     public void setDark(boolean dark) {
