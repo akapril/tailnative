@@ -52,6 +52,19 @@ const (
 	virtualScrollOverscan  = 160.0
 )
 
+type subWindow struct {
+	handle   *Window
+	win      id
+	content  id
+	width    float64
+	height   float64
+	tpl      string
+	data     any
+	root     *Node
+	tree     *widgetBinding
+	lastDark bool
+}
+
 type darwinHost struct {
 	app           id
 	win           id
@@ -69,6 +82,7 @@ type darwinHost struct {
 	tree          *widgetBinding
 	byView        map[id]*widgetBinding
 	byClip        map[id]*widgetBinding
+	subWins       []*subWindow
 	inAction      bool
 	closed        bool
 	menuActions   []func()
@@ -113,6 +127,9 @@ func (darwinDriver) run(host hostController) error {
 		paste:    h.pasteText,
 		alert:    h.showAlert,
 		confirm:  h.showConfirm,
+		openWin:  h.openSubWindow,
+		closeWin: h.closeSubWindow,
+		subTitle: h.setSubWindowTitle,
 		quit:     func() { h.closed = true },
 	})
 
@@ -164,6 +181,9 @@ func (darwinDriver) run(host hostController) error {
 	send(h.win, "center")
 	send(h.win, "orderFrontRegardless")
 	send(h.win, "displayIfNeeded")
+	for _, spec := range host.takePendingWins() {
+		h.openSubWindow(spec)
+	}
 	send(pool, "drain")
 
 	h.drainEvents(24)
@@ -285,9 +305,18 @@ func (h *darwinHost) initAppKit() error {
 			return false
 		}},
 		{Cmd: selector("windowDidResize:"), Fn: func(self id, cmd sel, notif id) {
-			if activeHost != nil {
-				activeHost.handleResize()
+			if activeHost == nil {
+				return
 			}
+			var obj id
+			if notif != 0 {
+				obj = send(notif, "object")
+			}
+			if sw := activeHost.findSubWindow(obj); sw != nil {
+				activeHost.handleSubResize(sw)
+				return
+			}
+			activeHost.handleResize()
 		}},
 		{Cmd: selector("windowDidBecomeKey:"), Fn: func(self id, cmd sel, notif id) {
 			if activeHost != nil {
@@ -298,9 +327,18 @@ func (h *darwinHost) initAppKit() error {
 			}
 		}},
 		{Cmd: selector("windowWillClose:"), Fn: func(self id, cmd sel, notif id) {
-			if activeHost != nil {
-				activeHost.closed = true
+			if activeHost == nil {
+				return
 			}
+			var obj id
+			if notif != 0 {
+				obj = send(notif, "object")
+			}
+			if sw := activeHost.findSubWindow(obj); sw != nil {
+				activeHost.detachSubWindow(sw)
+				return
+			}
+			activeHost.closed = true
 		}},
 	})
 	if err != nil {
@@ -886,7 +924,141 @@ func (h *darwinHost) rerender(force bool) error {
 		return err
 	}
 	h.commitTree(root, force)
+	for _, sw := range h.subWins {
+		h.renderSubWindow(sw, force)
+	}
 	return nil
+}
+
+func (h *darwinHost) findSubWindow(win id) *subWindow {
+	if win == 0 {
+		return nil
+	}
+	for _, sw := range h.subWins {
+		if sw.win == win {
+			return sw
+		}
+	}
+	return nil
+}
+
+func (h *darwinHost) openSubWindow(spec *subWindowSpec) {
+	if spec == nil || spec.width <= 0 || spec.height <= 0 {
+		return
+	}
+	win := send(send(class("NSWindow"), "alloc"), "initWithContentRect:styleMask:backing:defer:",
+		rect{0, 0, spec.width, spec.height}, uintptr(15), uintptr(2), false)
+	send(win, "setTitle:", ns(spec.title))
+	send(win, "setDelegate:", h.target)
+	send(win, "setReleasedWhenClosed:", false)
+	switch h.cfg.darkMode {
+	case "dark":
+		send(win, "setAppearance:", send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameDarkAqua")))
+	case "light":
+		send(win, "setAppearance:", send(class("NSAppearance"), "appearanceNamed:", ns("NSAppearanceNameAqua")))
+	}
+	content := send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, spec.width, spec.height})
+	send(win, "setContentView:", content)
+	send(win, "center")
+	sw := &subWindow{
+		handle:  spec.handle,
+		win:     win,
+		content: content,
+		width:   spec.width,
+		height:  spec.height,
+		tpl:     spec.tpl,
+		data:    spec.data,
+	}
+	h.subWins = append(h.subWins, sw)
+	h.renderSubWindow(sw, true)
+	send(win, "makeKeyAndOrderFront:", id(0))
+}
+
+func (h *darwinHost) renderSubWindow(sw *subWindow, force bool) {
+	rendered, err := renderTemplate(sw.tpl, sw.data)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[tailnative] subwindow render error: %v\n", err)
+		return
+	}
+	root, err := ParseHTML(rendered, h.dark)
+	if err != nil || root == nil {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[tailnative] subwindow parse error: %v\n", err)
+		}
+		return
+	}
+	Layout(root, sw.width, sw.height)
+	sw.root = root
+	if sw.tree == nil || sw.lastDark != h.dark {
+		force = true
+	}
+	sw.lastDark = h.dark
+	if !force && sw.tree != nil && canPatch(sw.tree, root) {
+		h.patch(sw.tree, root)
+		if sw.win != 0 && root.Style.Bg.Set {
+			send(sw.win, "setBackgroundColor:", nsColor(root.Style.Bg))
+		}
+		return
+	}
+	if sw.tree != nil {
+		h.unmountBinding(sw.tree)
+	}
+	h.clearSubviews(sw.content)
+	sw.tree = h.mount(sw.content, root)
+	if sw.win != 0 && root.Style.Bg.Set {
+		send(sw.win, "setBackgroundColor:", nsColor(root.Style.Bg))
+	}
+}
+
+func (h *darwinHost) handleSubResize(sw *subWindow) {
+	if sw.content == 0 || sw.root == nil {
+		return
+	}
+	b := objc.Send[rect](sw.content, selector("bounds"))
+	if b.w <= 0 || b.h <= 0 {
+		return
+	}
+	sw.width, sw.height = b.w, b.h
+	Layout(sw.root, sw.width, sw.height)
+	if sw.tree != nil {
+		h.patch(sw.tree, sw.root)
+	}
+}
+
+func (h *darwinHost) closeSubWindow(handle *Window) {
+	for _, sw := range h.subWins {
+		if sw.handle == handle {
+			send(sw.win, "close")
+			return
+		}
+	}
+}
+
+func (h *darwinHost) setSubWindowTitle(handle *Window, title string) {
+	for _, sw := range h.subWins {
+		if sw.handle == handle && sw.win != 0 {
+			send(sw.win, "setTitle:", ns(title))
+			return
+		}
+	}
+}
+
+func (h *darwinHost) detachSubWindow(sw *subWindow) {
+	if sw.tree != nil {
+		h.unmountBinding(sw.tree)
+		sw.tree = nil
+	}
+	for i, cur := range h.subWins {
+		if cur == sw {
+			h.subWins = append(h.subWins[:i], h.subWins[i+1:]...)
+			break
+		}
+	}
+	if sw.win != 0 {
+		send(sw.win, "setDelegate:", id(0))
+		release(sw.win)
+		sw.win = 0
+	}
 }
 
 func (h *darwinHost) commitTree(root *Node, force bool) {
@@ -1191,6 +1363,19 @@ func (h *darwinHost) unmountBinding(b *widgetBinding) {
 	}
 	for _, k := range b.kids {
 		h.unmountBinding(k)
+	}
+	if b.virtual && b.extra != 0 {
+		if clip := send(b.extra, "contentView"); clip != 0 {
+			nc := send(class("NSNotificationCenter"), "defaultCenter")
+			send(nc, "removeObserver:name:object:", h.target, ns("NSViewBoundsDidChangeNotification"), clip)
+			delete(h.byClip, clip)
+		}
+	} else if b.virtual && b.view != 0 {
+		if clip := send(b.view, "contentView"); clip != 0 {
+			nc := send(class("NSNotificationCenter"), "defaultCenter")
+			send(nc, "removeObserver:name:object:", h.target, ns("NSViewBoundsDidChangeNotification"), clip)
+			delete(h.byClip, clip)
+		}
 	}
 	if b.extra != 0 {
 		delete(h.byView, b.extra)

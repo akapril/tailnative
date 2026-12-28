@@ -473,6 +473,34 @@ func TestWindowClipboardDialogCallbacks(t *testing.T) {
 	}
 }
 
+func TestOpenWindowQueueAndLifecycle(t *testing.T) {
+	a := New("Main", 400, 300)
+	w := a.OpenWindow("Inspector", 320, 200, `<div><span>{{.Title}}</span></div>`, struct{ Title string }{"Hi"})
+	pending := a.takePendingWins()
+	if len(pending) != 1 || pending[0].title != "Inspector" || pending[0].handle != w {
+		t.Fatalf("unexpected pending windows: %+v", pending)
+	}
+	if len(a.takePendingWins()) != 0 {
+		t.Fatal("expected pending windows queue to be drained")
+	}
+
+	var closed *Window
+	var renamed string
+	var opened bool
+	a.attachCallbacks(hostCallbacks{
+		openWin:  func(spec *subWindowSpec) { opened = spec.title == "Prefs" },
+		closeWin: func(win *Window) { closed = win },
+		subTitle: func(win *Window, title string) { renamed = title },
+	})
+	w2 := a.OpenWindow("Prefs", 300, 200, `<div/>`, nil)
+	w2.SetTitle("Preferences")
+	w2.Close()
+	a.drainQueue()
+	if !opened || renamed != "Preferences" || closed != w2 {
+		t.Fatalf("subwindow lifecycle mismatch: opened=%v renamed=%q closed=%v", opened, renamed, closed)
+	}
+}
+
 func BenchmarkParseAndLayout100Rows(b *testing.B) {
 	var sb strings.Builder
 	sb.WriteString(`<div class="flex flex-col p-3 gap-2 overflow-y-auto">`)

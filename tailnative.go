@@ -38,7 +38,50 @@ type MenuItem struct {
 	OnClick  func()
 }
 
-// App owns one native window bound to an HTML/Tailwind-subset template.
+// Window represents a secondary native window opened via App.OpenWindow.
+// All methods are safe to call from any goroutine.
+type Window struct {
+	app *App
+}
+
+// Update schedules a thread-safe re-render of the app and its open windows.
+func (w *Window) Update() {
+	if w != nil && w.app != nil {
+		w.app.Update()
+	}
+}
+
+// Close closes this secondary window without quitting the main application.
+func (w *Window) Close() {
+	if w == nil || w.app == nil {
+		return
+	}
+	w.app.Dispatch(func() {
+		w.app.mu.Lock()
+		fn := w.app.closeWinFn
+		w.app.mu.Unlock()
+		if fn != nil {
+			fn(w)
+		}
+	})
+}
+
+// SetTitle updates the title bar text of this secondary window.
+func (w *Window) SetTitle(title string) {
+	if w == nil || w.app == nil {
+		return
+	}
+	w.app.Dispatch(func() {
+		w.app.mu.Lock()
+		fn := w.app.subTitleFn
+		w.app.mu.Unlock()
+		if fn != nil {
+			fn(w, title)
+		}
+	})
+}
+
+// App owns one main native window and optional secondary windows bound to HTML/Tailwind-subset templates.
 type App struct {
 	title       string
 	width       float64
@@ -77,6 +120,10 @@ type App struct {
 	pasteFn     func() string
 	alertFn     func(title, msg string)
 	confirmFn   func(title, msg string) bool
+	openWinFn   func(spec *subWindowSpec)
+	closeWinFn  func(w *Window)
+	subTitleFn  func(w *Window, title string)
+	pendingWins []*subWindowSpec
 	quitFn      func()
 }
 
@@ -251,6 +298,31 @@ func (a *App) Alert(title, message string) {
 	if fn != nil {
 		fn(title, message)
 	}
+}
+
+// OpenWindow opens a secondary native window with its own template and state.
+// Event handlers are shared with the parent App. Calling OpenWindow before Run
+// queues it to open at launch; calling it after Run opens immediately on the UI thread.
+func (a *App) OpenWindow(title string, width, height float64, tpl string, data any) *Window {
+	w := &Window{app: a}
+	spec := &subWindowSpec{
+		title:  title,
+		width:  width,
+		height: height,
+		tpl:    tpl,
+		data:   data,
+		handle: w,
+	}
+	a.mu.Lock()
+	openFn := a.openWinFn
+	if openFn == nil {
+		a.pendingWins = append(a.pendingWins, spec)
+		a.mu.Unlock()
+		return w
+	}
+	a.mu.Unlock()
+	a.Dispatch(func() { openFn(spec) })
+	return w
 }
 
 // Confirm shows a native modal OK/Cancel dialog and returns true when confirmed.
@@ -505,6 +577,14 @@ func (a *App) hasDropHandler() bool { return a.dropHandler != nil }
 
 func (a *App) watchFilePath() string { return a.watchPath }
 
+func (a *App) takePendingWins() []*subWindowSpec {
+	a.mu.Lock()
+	out := a.pendingWins
+	a.pendingWins = nil
+	a.mu.Unlock()
+	return out
+}
+
 func (a *App) attachCallbacks(cb hostCallbacks) {
 	a.mu.Lock()
 	a.wakeFn = cb.wake
@@ -517,6 +597,9 @@ func (a *App) attachCallbacks(cb hostCallbacks) {
 	a.pasteFn = cb.paste
 	a.alertFn = cb.alert
 	a.confirmFn = cb.confirm
+	a.openWinFn = cb.openWin
+	a.closeWinFn = cb.closeWin
+	a.subTitleFn = cb.subTitle
 	a.quitFn = cb.quit
 	a.mu.Unlock()
 }

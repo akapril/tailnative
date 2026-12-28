@@ -21,7 +21,17 @@ type hostController interface {
 	hasDropHandler() bool
 	watchFilePath() string
 	queueReload(next string)
+	takePendingWins() []*subWindowSpec
 	attachCallbacks(cb hostCallbacks)
+}
+
+type subWindowSpec struct {
+	title  string
+	width  float64
+	height float64
+	tpl    string
+	data   any
+	handle *Window
 }
 
 type windowConfig struct {
@@ -53,5 +63,8 @@ type hostCallbacks struct {
 	paste    func() string
 	alert    func(title, msg string)
 	confirm  func(title, msg string) bool
+	openWin  func(spec *subWindowSpec)
+	closeWin func(w *Window)
+	subTitle func(w *Window, title string)
 	quit     func()
 }
