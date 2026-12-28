@@ -23,8 +23,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 
 ### P2 — Reusable Lists, Routing & Static Checker
 - Upgrade long `overflow-y-auto` lists to keyed view recycling pools with scroll anchoring.
-- Add thin Go `Router` stack (`Push`, `Pop`, `Sheet`, `Modal`, ~150 lines) driven by native transition animations.
-- Add `cmd/tailnative-check` static checker for HTML/Tailwind templates (flag unknown `on:*` handlers, missing `{{.Field}}` references, invalid tags).
+- [x] Add thin Go `Router` stack (`router.go`: `Push`, `Pop`, `Replace`, `Reset`, `OnChange`).
+- [x] Add `cmd/tailnative-check` static checker for HTML/Tailwind templates (unbalanced blocks, unsupported tags, unregistered `on:*` handlers).
 
 ### P3 — Lifecycle, Native Transitions, A11y & Canvas
 - Unify lifecycle & state contract (`onPause`, `onResume`, `onSaveState`, `onThemeChange`, safe area, Dynamic Type/DPI scale).
