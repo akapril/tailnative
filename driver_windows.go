@@ -432,6 +432,11 @@ func u16(s string) *uint16 {
 	return p
 }
 
+func winCRLF(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\n", "\r\n")
+}
+
 func readHwndText(hwnd uintptr) string {
 	n, _, _ := procGetWindowTextLengthW.Call(hwnd)
 	if n == 0 {
@@ -439,7 +444,7 @@ func readHwndText(hwnd uintptr) string {
 	}
 	buf := make([]uint16, n+1)
 	procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	return syscall.UTF16ToString(buf)
+	return strings.ReplaceAll(syscall.UTF16ToString(buf), "\r\n", "\n")
 }
 
 func (winDriver) run(host hostController) error {
@@ -925,7 +930,7 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 		h.byID[cid] = ctrl
 		return
 	case "textarea":
-		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(winCRLF(n.Value)))),
 			wsChild|wsVisible|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
 			uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
