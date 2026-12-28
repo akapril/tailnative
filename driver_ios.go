@@ -25,9 +25,9 @@ type iosInsets struct{ top, left, bottom, right float64 }
 
 var iosSel = objc.RegisterName
 
-func iosClass(name string) iosID                { return iosID(objc.GetClass(name)) }
+func iosClass(name string) iosID                     { return iosID(objc.GetClass(name)) }
 func iosSend(obj iosID, m string, args ...any) iosID { return obj.Send(iosSel(m), args...) }
-func iosNS(value string) iosID                  { return iosSend(iosClass("NSString"), "stringWithUTF8String:", value) }
+func iosNS(value string) iosID                       { return iosSend(iosClass("NSString"), "stringWithUTF8String:", value) }
 func iosStr(obj iosID) string {
 	if obj == 0 {
 		return ""
@@ -36,16 +36,18 @@ func iosStr(obj iosID) string {
 }
 
 const (
-	uiControlEventTouchUpInside      uintptr = 1 << 6
-	uiControlEventValueChanged       uintptr = 1 << 12
-	uiControlEventEditingChanged     uintptr = 1 << 17
-	uiControlEventEditingDidEndExit  uintptr = 1 << 19
-	uiUserInterfaceStyleDark         int     = 2
-	uiTextBorderStyleRoundedRect     uintptr = 3
-	uiViewContentModeScaleAspectFit  uintptr = 1
-	uiAlertControllerStyleAlert      uintptr = 1
-	uiAlertActionStyleDefault        uintptr = 0
-	uiAlertActionStyleCancel         uintptr = 1
+	uiControlEventTouchUpInside     uintptr = 1 << 6
+	uiControlEventValueChanged      uintptr = 1 << 12
+	uiControlEventEditingChanged    uintptr = 1 << 17
+	uiControlEventEditingDidEndExit uintptr = 1 << 19
+	uiApplicationStateActive        int     = 0
+	uiUserInterfaceStyleLight       int     = 1
+	uiUserInterfaceStyleDark        int     = 2
+	uiTextBorderStyleRoundedRect    uintptr = 3
+	uiViewContentModeScaleAspectFit uintptr = 1
+	uiAlertControllerStyleAlert     uintptr = 1
+	uiAlertActionStyleDefault       uintptr = 0
+	uiAlertActionStyleCancel        uintptr = 1
 )
 
 type iosBinding struct {
@@ -64,6 +66,7 @@ type iosHost struct {
 	rootView iosID
 	target   iosID
 	dark     bool
+	life     hostLifecycle
 	width    float64
 	height   float64
 	topInset float64
@@ -127,6 +130,22 @@ func (h *iosHost) registerClasses() error {
 	var regErr error
 	h.initOnce.Do(func() {
 		tc, err := objc.RegisterClass("TailNativeIOSTarget", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+			{Cmd: iosSel("onDidBecomeActive:"), Fn: func(self iosID, cmd iosSEL, note iosID) {
+				if h := activeIOSHost; h != nil && h.target == self {
+					h.refreshAppearance()
+					h.life.setActive(h.host, true)
+				}
+			}},
+			{Cmd: iosSel("onWillResignActive:"), Fn: func(self iosID, cmd iosSEL, note iosID) {
+				if h := activeIOSHost; h != nil && h.target == self {
+					h.life.setActive(h.host, false)
+				}
+			}},
+			{Cmd: iosSel("onStyleChanged:"), Fn: func(self iosID, cmd iosSEL, view iosID) {
+				if h := activeIOSHost; h != nil && h.rootView == view {
+					h.refreshAppearance()
+				}
+			}},
 			{Cmd: iosSel("onTap:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
 				if activeIOSHost != nil {
 					activeIOSHost.handleTap(sender)
@@ -158,6 +177,23 @@ func (h *iosHost) registerClasses() error {
 			return
 		}
 		h.target = iosSend(iosID(tc), "new")
+
+		// iOS 15–16 have no trait registration API. Keep the legacy override
+		// confined to our own controller, never the embedding app's controller.
+		if iosClass("UITraitUserInterfaceStyle") == 0 {
+			_, err = objc.RegisterClass("TailNativeIOSController", objc.GetClass("UIViewController"), nil, nil, []objc.MethodDef{
+				{Cmd: iosSel("traitCollectionDidChange:"), Fn: func(self iosID, cmd iosSEL, previous iosID) {
+					self.SendSuper(cmd, previous)
+					if h := activeIOSHost; h != nil && h.vc == self {
+						h.refreshAppearance()
+					}
+				}},
+			})
+			if err != nil {
+				regErr = err
+				return
+			}
+		}
 
 		dc, err := objc.RegisterClass("TailNativeAppDelegate", objc.GetClass("UIResponder"), nil, nil, []objc.MethodDef{
 			{Cmd: iosSel("application:didFinishLaunchingWithOptions:"), Fn: func(self iosID, cmd iosSEL, app iosID, opts iosID) bool {
@@ -191,14 +227,58 @@ func (h *iosHost) attachToWindow(win iosID) {
 	h.topInset = insets.top
 	h.botInset = insets.bottom
 
-	vc := iosSend(iosClass("UIViewController"), "new")
+	trait := iosClass("UITraitUserInterfaceStyle")
+	controller := iosClass("UIViewController")
+	if trait == 0 {
+		controller = iosClass("TailNativeIOSController")
+	}
+	vc := iosSend(controller, "new")
+	switch h.cfg.darkMode {
+	case "light":
+		iosSend(vc, "setOverrideUserInterfaceStyle:", uiUserInterfaceStyleLight)
+	case "dark":
+		iosSend(vc, "setOverrideUserInterfaceStyle:", uiUserInterfaceStyleDark)
+	}
 	rootView := iosSend(vc, "view")
 	iosSend(rootView, "setFrame:", bounds)
 	iosSend(win, "setRootViewController:", vc)
 	h.vc = vc
 	h.rootView = rootView
 	h.dark = h.detectDark()
+	h.life.setTheme(h.host, h.dark)
 	_ = h.rerender()
+
+	if trait != 0 {
+		traits := iosSend(iosClass("NSArray"), "arrayWithObject:", trait)
+		iosSend(rootView, "registerForTraitChanges:withTarget:action:", traits, h.target, iosSel("onStyleChanged:"))
+	}
+
+	// Observe UIApplication itself so an embedded host can keep its own
+	// delegate. It may already be active when the Go tree is first attached.
+	app := iosSend(iosClass("UIApplication"), "sharedApplication")
+	center := iosSend(iosClass("NSNotificationCenter"), "defaultCenter")
+	iosSend(center, "addObserver:selector:name:object:", h.target, iosSel("onDidBecomeActive:"), iosNS("UIApplicationDidBecomeActiveNotification"), app)
+	iosSend(center, "addObserver:selector:name:object:", h.target, iosSel("onWillResignActive:"), iosNS("UIApplicationWillResignActiveNotification"), app)
+	h.life.setActive(h.host, objc.Send[int](app, iosSel("applicationState")) == uiApplicationStateActive)
+}
+
+func (h *iosHost) refreshAppearance() {
+	dark := h.detectDark()
+	if dark == h.dark {
+		return
+	}
+	h.dark = dark
+	h.life.setTheme(h.host, dark)
+	if err := h.rerender(); err != nil {
+		return
+	}
+	// Unstyled text fields get a dark appearance even when their template
+	// produced no patch. Keep the native field, selection and marked text.
+	for _, b := range h.byNodeID {
+		if b.node.Tag == "input" {
+			applyIOSInputStyle(b.view, b.node, dark)
+		}
+	}
 }
 
 func (h *iosHost) detectDark() bool {
@@ -346,15 +426,11 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 	old := b.node
 	b.node = n
 	b.events = n.Events
-	ny := n.Y
-	if b.nodeID == h.rootID {
-		ny += h.topInset
-	}
 
-	if old.X != n.X || old.Y != n.Y || old.W != n.W || old.H != n.H || (b.nodeID == h.rootID && ny != n.Y) {
-		frame := iosRect{n.X, ny, max(0, n.W), max(0, n.H)}
+	if old.X != n.X || old.Y != n.Y || old.W != n.W || old.H != n.H {
+		frame := iosRect{n.X, n.Y, max(0, n.W), max(0, n.H)}
 		if n.Tag == "toggle" || n.Tag == "checkbox" {
-			frame = iosRect{n.X + n.W - 51, ny + (n.H-31)/2, 51, 31}
+			frame = iosRect{n.X + n.W - 51, n.Y + (n.H-31)/2, 51, 31}
 		}
 		iosSend(b.view, "setFrame:", frame)
 	}
@@ -364,12 +440,10 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 		if old.Text != n.Text {
 			iosSend(b.view, "setText:", iosNS(n.Text))
 		}
-		if n.Style.TextColor.Set && old.Style.TextColor != n.Style.TextColor {
-			iosSend(b.view, "setTextColor:", uiColor(n.Style.TextColor))
+		if old.Style.TextColor != n.Style.TextColor {
+			iosSend(b.view, "setTextColor:", iosLabelColor(n.Style.TextColor))
 		}
-		if old.Style.Bg != n.Style.Bg || old.Style.BorderColor != n.Style.BorderColor || old.Style.Radius != n.Style.Radius {
-			applyIOSLayer(b.view, n.Style, n.H)
-		}
+		patchIOSLayer(b.view, old.Style, n.Style, n.H)
 	case "button":
 		if old.Text != n.Text {
 			iosSend(b.view, "setTitle:forState:", iosNS(n.Text), uintptr(0))
@@ -377,16 +451,20 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 		if old.Disabled != n.Disabled {
 			iosSend(b.view, "setEnabled:", !n.Disabled)
 		}
-		if old.Style.Bg != n.Style.Bg || old.Style.BorderColor != n.Style.BorderColor || old.Style.Radius != n.Style.Radius {
-			applyIOSLayer(b.view, n.Style, n.H)
-		}
-		if n.Style.TextColor.Set && old.Style.TextColor != n.Style.TextColor {
+		patchIOSLayer(b.view, old.Style, n.Style, n.H)
+		if old.Style.TextColor != n.Style.TextColor {
 			iosSend(b.view, "setTitleColor:forState:", uiColor(n.Style.TextColor), uintptr(0))
 		}
 	case "input", "textarea":
-		// Keep cursor, selection, and Pinyin composition intact when value matches.
-		if iosStr(iosSend(b.view, "text")) != n.Value {
+		// An appearance-only patch must not overwrite uncommitted edits.
+		if old.Value != n.Value && iosStr(iosSend(b.view, "text")) != n.Value {
 			iosSend(b.view, "setText:", iosNS(n.Value))
+		}
+		if n.Tag == "textarea" {
+			patchIOSLayer(b.view, old.Style, n.Style, n.H)
+			if old.Style.TextColor != n.Style.TextColor {
+				iosSend(b.view, "setTextColor:", iosLabelColor(n.Style.TextColor))
+			}
 		}
 		if n.Tag == "input" && old.Disabled != n.Disabled {
 			iosSend(b.view, "setEnabled:", !n.Disabled)
@@ -403,13 +481,16 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 		if old.Progress != n.Progress {
 			iosSend(b.view, "setProgress:animated:", float32(max(0, min(1, n.Progress/100))), true)
 		}
-		if n.Style.TextColor.Set && old.Style.TextColor != n.Style.TextColor {
+		if old.Style.TextColor != n.Style.TextColor {
 			iosSend(b.view, "setProgressTintColor:", uiColor(n.Style.TextColor))
 		}
-		if n.Style.Bg.Set && old.Style.Bg != n.Style.Bg {
+		if old.Style.Bg != n.Style.Bg {
 			iosSend(b.view, "setTrackTintColor:", uiColor(n.Style.Bg))
 		}
 	case "img":
+		if old.Style.TextColor != n.Style.TextColor {
+			iosSend(b.view, "setTintColor:", uiColor(n.Style.TextColor))
+		}
 		if old.Src != n.Src {
 			if strings.HasPrefix(n.Src, "sf:") {
 				if img := iosSend(iosClass("UIImage"), "systemImageNamed:", iosNS(n.Src[3:])); img != 0 {
@@ -422,15 +503,13 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 			}
 		}
 	default:
-		if old.Style.Bg != n.Style.Bg || old.Style.BorderColor != n.Style.BorderColor || old.Style.Radius != n.Style.Radius {
-			applyIOSLayer(b.view, n.Style, n.H)
-		}
+		patchIOSLayer(b.view, old.Style, n.Style, n.H)
 	}
 
-	if n.Style.HasOpacity {
+	if n.Style.HasOpacity || old.Style.HasOpacity {
 		iosSend(b.view, "setAlpha:", n.Style.Opacity)
 	}
-	if b.nodeID == h.rootID && n.Style.Bg.Set {
+	if b.nodeID == h.rootID && old.Style.Bg != n.Style.Bg {
 		iosSend(h.rootView, "setBackgroundColor:", uiColor(n.Style.Bg))
 	}
 }
@@ -466,6 +545,14 @@ func (h *iosHost) applyIOSOps(ops []PatchOp, rn *ReconciledNode) {
 	}
 }
 
+// Apply the safe area exactly once, before snapshotting. Child coordinates
+// stay local to the root view on both the initial mount and later patches.
+func (h *iosHost) reconcileRoot(root *Node) ([]PatchOp, *ReconciledNode) {
+	availH := max(0, h.height-h.topInset-h.botInset)
+	layoutNode(root, 0, h.topInset, h.width, availH)
+	return h.rec.Reconcile(root)
+}
+
 func (h *iosHost) rerender() error {
 	if h.rootView == 0 {
 		return nil
@@ -474,9 +561,7 @@ func (h *iosHost) rerender() error {
 	if err != nil || root == nil {
 		return err
 	}
-	availH := max(0, h.height-h.topInset-h.botInset)
-	Layout(root, h.width, availH)
-	ops, rn := h.rec.Reconcile(root)
+	ops, rn := h.reconcileRoot(root)
 	if len(ops) == 0 {
 		return nil
 	}
@@ -488,7 +573,6 @@ func (h *iosHost) rerender() error {
 		h.byView = map[iosID]*iosBinding{}
 		h.byNodeID = map[uint32]*iosBinding{}
 		h.rootID = rn.ID
-		root.Y += h.topInset
 		h.mountReconciled(h.rootView, rn)
 		if root.Style.Bg.Set {
 			iosSend(h.rootView, "setBackgroundColor:", uiColor(root.Style.Bg))
@@ -555,33 +639,7 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 	case "input":
 		tf := iosSend(iosSend(iosClass("UITextField"), "alloc"), "initWithFrame:", frame)
 		iosSend(tf, "setFont:", uiFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
-		if n.Style.Bg.Set || h.dark {
-			iosSend(tf, "setBorderStyle:", uintptr(0))
-			st := n.Style
-			if !st.Bg.Set {
-				st.Bg = Color{0.059, 0.090, 0.165, 1, true}
-			}
-			if st.BorderWidth <= 0 {
-				st.BorderWidth = 1
-				st.BorderColor = Color{0.278, 0.333, 0.412, 1, true}
-			}
-			if st.Radius <= 0 {
-				st.Radius = 8
-			}
-			iosSend(tf, "setBackgroundColor:", uiColor(st.Bg))
-			applyIOSLayer(tf, st, n.H)
-			pad := iosSend(iosSend(iosClass("UIView"), "alloc"), "initWithFrame:", iosRect{0, 0, 12, n.H})
-			iosSend(tf, "setLeftView:", pad)
-			iosSend(tf, "setLeftViewMode:", uintptr(3)) // UITextFieldViewModeAlways
-			if h.dark && !n.Style.TextColor.Set {
-				iosSend(tf, "setTextColor:", uiColor(Color{0.945, 0.961, 0.976, 1, true}))
-			}
-		} else {
-			iosSend(tf, "setBorderStyle:", uiTextBorderStyleRoundedRect)
-		}
-		if n.Style.TextColor.Set {
-			iosSend(tf, "setTextColor:", uiColor(n.Style.TextColor))
-		}
+		applyIOSInputStyle(tf, n, h.dark)
 		if n.Value != "" {
 			iosSend(tf, "setText:", iosNS(n.Value))
 		}
@@ -601,6 +659,9 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 			iosSend(tv, "setText:", iosNS(n.Value))
 		}
 		iosSend(tv, "setDelegate:", h.target)
+		if n.Style.TextColor.Set {
+			iosSend(tv, "setTextColor:", uiColor(n.Style.TextColor))
+		}
 		applyIOSLayer(tv, n.Style, n.H)
 		v = tv
 	case "toggle", "checkbox":
@@ -694,7 +755,53 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 	}
 }
 
+func applyIOSInputStyle(tf iosID, n *Node, dark bool) {
+	st := n.Style
+	if st.Bg.Set || dark {
+		iosSend(tf, "setBorderStyle:", uintptr(0))
+		if !st.Bg.Set {
+			st.Bg = tailwindColors["slate-900"]
+		}
+		if st.BorderWidth <= 0 {
+			st.BorderWidth = 1
+			st.BorderColor = tailwindColors["slate-600"]
+		}
+		if st.Radius <= 0 {
+			st.Radius = 8
+		}
+		applyIOSLayer(tf, st, n.H)
+		if iosSend(tf, "leftView") == 0 {
+			pad := iosSend(iosSend(iosClass("UIView"), "alloc"), "initWithFrame:", iosRect{0, 0, 12, n.H})
+			iosSend(tf, "setLeftView:", pad)
+			iosSend(pad, "release")
+		}
+		iosSend(tf, "setLeftViewMode:", uintptr(3)) // UITextFieldViewModeAlways
+		if dark && !st.TextColor.Set {
+			st.TextColor = tailwindColors["slate-100"]
+		}
+	} else {
+		iosSend(tf, "setLeftViewMode:", uintptr(0))
+		iosSend(tf, "setBackgroundColor:", iosID(0))
+		layer := iosSend(tf, "layer")
+		iosSend(layer, "setBorderWidth:", 0.0)
+		iosSend(layer, "setCornerRadius:", 0.0)
+		iosSend(layer, "setMasksToBounds:", false)
+		iosSend(tf, "setBorderStyle:", uiTextBorderStyleRoundedRect)
+	}
+	iosSend(tf, "setTextColor:", iosLabelColor(st.TextColor))
+}
+
+func iosLabelColor(c Color) iosID {
+	if !c.Set {
+		return iosSend(iosClass("UIColor"), "labelColor")
+	}
+	return uiColor(c)
+}
+
 func uiColor(c Color) iosID {
+	if !c.Set {
+		return 0
+	}
 	return iosSend(iosClass("UIColor"), "colorWithRed:green:blue:alpha:", c.R, c.G, c.B, c.A)
 }
 
@@ -713,6 +820,25 @@ func uiFont(size float64, weight int, mono bool) iosID {
 		return iosSend(iosClass("UIFont"), "monospacedSystemFontOfSize:weight:", size, w)
 	}
 	return iosSend(iosClass("UIFont"), "systemFontOfSize:weight:", size, w)
+}
+
+// A dark-only class can disappear entirely when switching back to light.
+func patchIOSLayer(v iosID, old, next Style, viewH float64) {
+	if old.Bg == next.Bg && old.BorderColor == next.BorderColor && old.BorderWidth == next.BorderWidth && old.Radius == next.Radius {
+		return
+	}
+	if old.Bg.Set && !next.Bg.Set {
+		iosSend(v, "setBackgroundColor:", iosID(0))
+	}
+	if old.BorderWidth > 0 && next.BorderWidth == 0 {
+		iosSend(iosSend(v, "layer"), "setBorderWidth:", 0.0)
+	}
+	if old.Radius > 0 && next.Radius == 0 {
+		layer := iosSend(v, "layer")
+		iosSend(layer, "setCornerRadius:", 0.0)
+		iosSend(layer, "setMasksToBounds:", false)
+	}
+	applyIOSLayer(v, next, viewH)
 }
 
 func applyIOSLayer(v iosID, s Style, viewH float64) {

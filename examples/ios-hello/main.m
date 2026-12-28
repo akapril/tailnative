@@ -11,8 +11,15 @@ extern void TailNativeStart(void);
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.rootViewController = [[UIViewController alloc] init];
     [self.window makeKeyAndVisible];
-    TailNativeStart();
     return YES;
+}
+
+// Mount after UIKit finishes presenting the launch controller.
+- (void)applicationDidBecomeActive:(UIApplication *)application {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        TailNativeStart();
+    });
 }
 @end
 
