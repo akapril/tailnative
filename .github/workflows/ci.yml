@@ -19,7 +19,7 @@ jobs:
         run: |
           go test -v ./...
           go vet ./...
-          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/android-notes examples/ios-hello
+          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/05-triage examples/android-hello examples/android-notes examples/ios-hello
           go test -tags tailnative_web -count=1 ./...
       - name: Race Detector
         env:
@@ -33,10 +33,23 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/imagekit ./examples/02-imagekit
           go build -trimpath -ldflags="-s -w" -o /tmp/sysmon ./examples/03-sysmon
           go build -trimpath -ldflags="-s -w" -o /tmp/menubar ./examples/04-menubar
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar
+          go build -trimpath -ldflags="-s -w" -o /tmp/triage ./examples/05-triage
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage
           SIZE=$(stat -f%z /tmp/hello)
           echo "macos hello size: ${SIZE}B"
           test "$SIZE" -le 3145728
+          # Force file I/O before AppKit starts. A tiny in-memory board can
+          # hide migration off the macOS startup thread.
+          work=$(mktemp -d)
+          export TRIAGE_FILE="$work/board.json"
+          python3 -c 'import json; print(json.dumps([{"name":"add","args":{"title":"Startup test"}}] * 500))' > "$work/plan.json"
+          for batch in 1 2; do
+            /tmp/triage preview < "$work/plan.json" > "$work/review.json"
+            /tmp/triage apply --review "$work/review.json" < "$work/plan.json" > /dev/null
+          done
+          for attempt in 1 2 3; do
+            printf "quit\n" | /tmp/triage --bench | grep "READY pid="
+          done
       - name: Compile iOS host and tests (arm64)
         run: |
           bash examples/ios-hello/build.sh
@@ -56,14 +69,14 @@ jobs:
       - name: Install GTK3 & Xvfb
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-0 xvfb
+          sudo apt-get install -y --no-install-recommends libgtk-3-0 xvfb xauth fonts-dejavu-core fonts-noto-cjk
       - name: Test & Vet (CGO_ENABLED=0)
         env:
           CGO_ENABLED: "0"
         run: |
           go test -v ./...
           go vet ./...
-          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/android-notes examples/ios-hello
+          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/05-triage examples/android-hello examples/android-notes examples/ios-hello
           go test -tags tailnative_web -count=1 ./...
       - name: Race Detector
         env:
@@ -77,10 +90,12 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/imagekit ./examples/02-imagekit
           go build -trimpath -ldflags="-s -w" -o /tmp/sysmon ./examples/03-sysmon
           go build -trimpath -ldflags="-s -w" -o /tmp/menubar ./examples/04-menubar
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar
+          go build -trimpath -ldflags="-s -w" -o /tmp/triage ./examples/05-triage
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage
           SIZE=$(stat -c%s /tmp/hello)
           echo "linux hello size: ${SIZE}B"
           test "$SIZE" -le 2800000
+          printf "quit\n" | TRIAGE_DEMO=1 timeout 15 xvfb-run -a /tmp/triage --bench | grep "READY pid="
           OUT=$(printf "quit\n" | timeout 15 xvfb-run -a /tmp/hello --bench)
           echo "$OUT"
           echo "$OUT" | grep -q "READY pid="
@@ -99,7 +114,7 @@ jobs:
         run: |
           go test -v ./...
           go vet ./...
-          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/android-notes examples/ios-hello
+          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/05-triage examples/android-hello examples/android-notes examples/ios-hello
           go test -tags tailnative_web -count=1 ./...
       - name: Build Examples & Smoke Launch
         env:
@@ -110,23 +125,30 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\imagekit.exe" ./examples/02-imagekit
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\sysmon.exe" ./examples/03-sysmon
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\menubar.exe" ./examples/04-menubar
-          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe" | Select-Object Name,Length
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\triage.exe" ./examples/05-triage
+          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe" | Select-Object Name,Length
           $sz = (Get-Item "$env:TEMP\hello.exe").Length
           Write-Host "windows hello size: ${sz}B"
           if ($sz -gt 2800000) { throw "hello.exe exceeds budget: $sz" }
-          $psi = New-Object System.Diagnostics.ProcessStartInfo
-          $psi.FileName = "$env:TEMP\hello.exe"
-          $psi.Arguments = "--bench"
-          $psi.RedirectStandardInput = $true
-          $psi.RedirectStandardOutput = $true
-          $psi.UseShellExecute = $false
-          $p = [System.Diagnostics.Process]::Start($psi)
-          $line = $p.StandardOutput.ReadLine()
-          Write-Host "GOT: $line"
-          $p.StandardInput.WriteLine("quit")
-          $p.StandardInput.Close()
-          if (-not $p.WaitForExit(10000)) { $p.Kill(); throw "hello.exe did not exit after quit" }
-          if ($line -notmatch "^READY pid=") { throw "unexpected ready line: $line" }
+          foreach ($exe in @("hello.exe","triage.exe")) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = "$env:TEMP\$exe"
+            $psi.Environment["TRIAGE_DEMO"] = "1"
+            $psi.Arguments = "--bench"
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.UseShellExecute = $false
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $reading = $p.StandardOutput.ReadLineAsync()
+            if (-not $reading.Wait(15000)) { $p.Kill(); throw "$exe did not become ready" }
+            $line = $reading.Result
+            Write-Host "GOT: $line"
+            $p.StandardInput.WriteLine("quit")
+            $p.StandardInput.Close()
+            if (-not $p.WaitForExit(10000)) { $p.Kill(); throw "$exe did not exit after quit" }
+            if ($line -notmatch "^READY pid=") { throw "unexpected ready line: $line" }
+            if ($p.ExitCode -ne 0) { throw "$exe exited with $($p.ExitCode)" }
+          }
 
   android:
     runs-on: ubuntu-latest

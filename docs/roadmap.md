@@ -37,6 +37,15 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [ ] Default accessibility labels/roles/focus order and resilient error boundaries (preserve last valid UI frame).
 - [ ] Optional minimal `<canvas>` command stream for charts and custom drawings.
 
+### P4 — Application workflows
+- [x] Share reversible actions between native controls and a CLI through [`action.Session`](actions.md).
+- [x] Exercise real templates, layout and event bindings in Go tests through `App.Headless`.
+- [x] Deliver a [desktop task board](../examples/05-triage/) with filtering, editing, batch review, undo, redo, local storage and conflict detection.
+- [x] Verify batch review, deletion, undo, redo and reloading on macOS and Linux arm64 under Xvfb.
+- [ ] Run the same native workflow on Windows. Test long notes, IME composition and scaled desktop displays across systems.
+- [ ] Extract reusable form validation, draft protection and keyboard navigation from a second application.
+- [ ] Add a data table with stable row selection, sortable columns and accessible keyboard controls. Verify screen reader output and large datasets.
+
 ## Non-Goals
 
 - Full browser HTML/CSS parity or JavaScript runtime.

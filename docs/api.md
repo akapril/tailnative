@@ -7,6 +7,7 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 | Method | Purpose |
 | --- | --- |
 | `New(title string, width, height float64) *App` | Create main window (`darkMode: "auto"`). |
+| `Headless(tpl string, data any, dark bool) (*Headless, error)` | Render a detached app for synchronous template, layout and event tests. |
 | `Run(tpl string, data any) error` | Render template and start native event loop. |
 | `RunFile(path string, data any) error` | Load and live-watch template file on disk. |
 | `Watch(path string) *App` | Enable live hot reload from `path` (CLI equivalent: `--watch <path>`). |
@@ -19,6 +20,16 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 | `Dispatch(fn func())` | Run `fn` on the UI thread and re-render (safe from goroutines). |
 | `OnPause` / `OnResume` / `OnThemeChange` / `OnSaveState` / `OnRestoreState` | Unified lifecycle & state persistence hooks (`Trigger*` / `SaveState` / `RestoreState` for host shells). |
 | `Quit()` | Close the event loop cleanly. |
+
+### AppKit startup
+
+Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
+
+### Application state and testing
+
+The optional [`action` package](actions.md) accepts named changes, a state clone function, a persistence callback and a history limit. `Preview` runs on a draft. `Execute` validates the batch again, saves once and creates a single undo entry. An error preserves the committed state and both history stacks. The application owns the atomicity of external writes and must serialize access to the session.
+
+Use a separate `App` for `Headless` tests. `Find` looks up a unique visible and enabled ID. `Send` resolves an event binding and renders again. `Root` exposes the last successful layout. The harness skips native controls, dialogs, focus, input methods and hit testing. [Triage](../examples/05-triage/) shows the complete desktop flow.
 
 ### Native lifecycle delivery
 
@@ -78,6 +89,9 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | Feature | macOS (`AppKit`) | Windows (`Win32`) | Linux (`GTK3`) | Android (`mobile/android`) | iOS (`UIKit`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
+| `action.Session` | Go | Go | Go | Go | Go |
+| `App.Headless` | Go tests | Go tests | Go tests | Shared model tests on host | Shared model tests on host |
+| Triage example | AppKit and CLI | Win32 and CLI builds | GTK3 under Xvfb and CLI (arm64) | — | — |
 | Core widgets (`text`, `button`, `input`, `textarea`, `select`, `toggle`, `checkbox`, `progress`) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Local `<img>` | ✅ | ✅ (GDI+) | ✅ | ✅ (`LruCache`) | ✅ |
 | SF Symbols (`sf:*`) | ✅ | Skipped | Fallback icon | Skipped | ✅ |
@@ -93,6 +107,8 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | Native `Menu` / dialogs / clipboard / `OpenWindow` | ✅ | ✅ | ✅ | Host Activity / Bridge | Basic dialogs |
 | `Menubar` / `Vibrancy` / `OnGlobalKey` | ✅ | — | — | — | — |
 | Device / Runtime verification | Apple M4 + CI | Windows 11 host + CI | `xvfb-run` + race CI | Pixel 6a (Android 16) + CI | iPhone 13 (real device) |
+
+Windows keeps disabled multiline text fields read-only so long previews can still scroll. Input submission on Enter works independently of window shortcuts.
 
 Theme changes can remount controls if the native structure changes. Windows and GTK secondary windows rebuild their content on refresh. Keep drafts in the app model when they must survive remounts. Device results above describe the examples and do not certify every feature on every OS version.
 

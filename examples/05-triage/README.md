@@ -4,7 +4,7 @@ Triage is an offline task board for one person on macOS, Windows or Linux. Its d
 
 ## Open the desktop app
 
-Run the shell examples from the repository root in Bash or Zsh.
+Run the shell examples from the repository root in Bash or Zsh. Linux requires GTK3, a graphical session and system fonts. Install a font with Chinese glyphs such as Noto Sans CJK for this example. A minimal Xvfb image without fonts can report extreme window dimensions.
 
 ```sh
 CGO_ENABLED=0 go run ./examples/05-triage demo

@@ -5,6 +5,9 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [Reversible actions](docs/actions.md) with batch validation, preview, bounded undo and redo, and an optional persistence callback.
+- `App.Headless` for synchronous Go tests of template bindings, layout and UI events.
+- [Triage](examples/05-triage/), a native desktop and CLI task board with side-by-side review, saved CLI previews and local write conflict checks.
 - **Unified `Reconciler` (P0 across all 5 platforms):** `reconcile.go` stable `(Tag, Key)` ID assignment and minimal `PatchOp` diff (`x`/`c`/`r`/`m`/`u`), `mobile.Session` (`RenderFull`/`RenderPatch`), and in-place patching wired on **Android** (`TailNativeView.java`, verified `patch ops=2..5` on Pixel 6a), **Windows** (`driver_windows.go`), **Linux** (`driver_linux.go`), and **iOS** (`driver_ios.go`, verified on iPhone 13).
 - **Native `MeasureText` (P1):** `measure.go` interface + `512`-entry bounded cache with native measurers on **macOS** & **iOS** (`NSString.boundingRectWithSize:`), **Windows** (GDI `DrawTextW`), **Linux** (`Pango`), and reusable `TailNativeView.measureText` (`StaticLayout`) helper on **Android**.
 - **Cross-platform Golden tests:** `golden_test.go` + `testdata/golden/*.json` (CRLF-normalized for Windows CI).
@@ -12,6 +15,8 @@ All notable changes to TailNative are recorded here.
 - **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- Windows, GTK, iOS and Android discard descendant event bindings when a subtree is removed. Android also unregisters virtual rows when they leave the viewport.
+- Windows accepts input submission without a window shortcut and allows scrolling through read-only multiline previews.
 - Theme updates preserve unbound drafts in compatible AppKit, UIKit, GTK and Win32 main-window controls. iOS applies the safe area before computing patches. GTK coalesces window focus changes.
 - **iOS (`driver_ios.go`):** Centered pill badges, right-aligned `UISwitch`, dark rounded `UITextField` with `12pt` left padding, and tinted `UIProgressView` (verified on physical iPhone 13).
 

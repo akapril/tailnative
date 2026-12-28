@@ -5,9 +5,26 @@
 ![CGO](https://img.shields.io/badge/CGO-disabled%20(desktop)-10b981)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
-**Zero WebView. Zero Chromium. Zero CGO on desktop. Build ~2.1–2.7 MB, ~15–19 MiB-RAM native apps with HTML + Tailwind and Go.**
+**Build native apps in Go. Share the same actions between a desktop window, a CLI and automated tests.**
 
-TailNative maps a focused HTML + Tailwind CSS subset directly onto real native OS controls — **AppKit** (macOS), **Win32 + GDI+** (Windows), **GTK3** (Linux), **Android `View`** (`mobile/android` + JNI), and **UIKit** (iOS) — with no WebKit, no JS engine, and no Node build step.
+TailNative maps a focused HTML and Tailwind subset to AppKit, Win32, GTK3, Android Views and UIKit. Desktop builds use `CGO_ENABLED=0` without a WebView, JavaScript engine or Node build step.
+
+## Try Triage
+
+[Triage](examples/05-triage/) is a local task board. Start with seven in-memory tasks, select two unfinished rows and choose **批量完成**. Compare each change, confirm once, then undo the whole batch. Run without `demo` to keep a local board.
+
+```sh
+CGO_ENABLED=0 go run ./examples/05-triage demo
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/triage-dark.png">
+  <img src="docs/screenshots/triage-light.png" alt="Triage showing seven tasks, filters, progress and the editor on macOS">
+</picture>
+
+The CLI can preview a JSON plan and reject a saved review if the board or proposed result has changed. The window, CLI and [headless tests](examples/05-triage/ui_test.go) all use the [same Go actions](examples/05-triage/model.go). See the [review screen](docs/screenshots/triage-review.png), [CLI walkthrough](examples/05-triage/README.md) and [API examples](docs/actions.md).
+
+## Other examples
 
 ![TailNative vs WKWebView Benchmark](docs/screenshots/benchmark.svg)
 
@@ -104,12 +121,12 @@ app.Run(ui, s)
 
 Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + SSE) is also available and adds 0 bytes to default desktop builds.
 
-## What's Included in v0.3.0
+## Framework features
 
 - **Tags:** `div`, `section`, `h1`–`h3`, `p`, `span`, `label`, `input` (`type="password"`, `placeholder`), `textarea`, `button`, `checkbox`, `toggle` (`NSSwitch`), `select` (`NSPopUpButton`), `progress`, `img` (local files or `sf:<symbol>` SF Symbols)
 - **Tailwind subset:** `flex`, `flex-row`, `flex-col`, `flex-1`, `grid`, `grid-cols-*`, `gap-*`, `p/px/py/pt/pr/pb/pl-*`, `w/h/min-w/min-h/max-w-*`, `w-full`, `h-full`, `items-*`, `justify-*`, `overflow-y-auto`, `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `backdrop-blur`, `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `opacity-*`, `hidden`, `dark:*`
 - **Zero-bloat template engine:** lightweight built-in `{{.Field}}`, `{{if [not] .Cond}}...{{else if ...}}...{{else}}...{{end}}`, `{{if eq/ne .A .B}}`, and `{{range .Slice}}...{{end}}` with automatic XML escaping (no `html/template`, `net/url`, or `encoding/json`)
-- **Native integration:** menubar status-bar popovers (`app.Menubar(icon, title)` + `app.SetMenubarTitle`), frosted-glass vibrancy (`app.Vibrancy(true)` via `NSVisualEffectView`), live window resize re-layout (`MinSize` / `Resize` / `SetTitle`), secondary windows (`app.OpenWindow`), automatic dark mode (`effectiveAppearance` + `windowDidBecomeKey:`), Tailwind-styled primary buttons via `CALayer`, scrollable `NSTextView` `textarea`, styled & auto-virtualized `overflow-y-auto` containers, native menu declarations (`app.Menu`), file drag-and-drop (`app.OnDrop`), system clipboard (`CopyText` / `PasteText`), native dialogs (`Alert` / `Confirm`), native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, window shortcuts (`app.OnKey` / `app.OnKeyWhen`), permissionless global hotkeys (`app.OnGlobalKey` via Carbon), `NSOpenPanel` / `NSSavePanel` (`app.PickFolder` / `app.PickFile` / `app.SaveFile`), race-free `app.Dispatch(fn)` for background goroutines, in-place view patching (10 fixed Objective-C delegate callbacks total)
+- **Native integration:** menubar status-bar popovers (`app.Menubar(icon, title)` + `app.SetMenubarTitle`), frosted-glass vibrancy (`app.Vibrancy(true)` via `NSVisualEffectView`), live window resize re-layout (`MinSize` / `Resize` / `SetTitle`), secondary windows (`app.OpenWindow`), automatic dark mode (`effectiveAppearance`), Tailwind-styled primary buttons via `CALayer`, scrollable `NSTextView` `textarea`, styled & auto-virtualized `overflow-y-auto` containers, native menu declarations (`app.Menu`), file drag-and-drop (`app.OnDrop`), system clipboard (`CopyText` / `PasteText`), native dialogs (`Alert` / `Confirm`), native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, window shortcuts (`app.OnKey` / `app.OnKeyWhen`), permissionless global hotkeys (`app.OnGlobalKey` via Carbon), `NSOpenPanel` / `NSSavePanel` (`app.PickFolder` / `app.PickFile` / `app.SaveFile`), race-free `app.Dispatch(fn)` for background goroutines, in-place view patching
 
 ## What This Is NOT
 
@@ -128,8 +145,9 @@ Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + S
 - 4-platform GitHub Actions CI (`macos`, `linux`, `windows`, `android`) and tag-triggered cross-platform Release workflow
 
 **Next (driven by real issues & use cases)**
-- Physical iPhone wireless verification of `driver_ios.go`
-- 10-second demo GIF comparing TailNative vs WKWebView launch & memory
+- Verify the native Triage workflow on Windows and test keyboard navigation across all desktop hosts.
+- Build reusable form validation and keyboard-accessible data tables around real application workflows.
+- Connect Android text measurement to Go layout and test keyed list recycling across hosts.
 
 **Non-goals**
 - Full browser CSS/DOM parity or JavaScript runtime
@@ -137,9 +155,11 @@ Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + S
 
 ## Documentation
 
+- [Reversible actions and headless tests](docs/actions.md)
+- [Triage desktop and CLI guide](examples/05-triage/)
 - [API & Feature Matrix](docs/api.md) — Go API, HTML tags, template syntax, Tailwind subset, and per-OS support.
 - [Mobile Guide (Android & iOS)](docs/mobile.md) — `mobile` JSON tree protocol, reusable `TailNativeView.java` SDK, and iOS `c-archive` build notes.
-- [Roadmap](docs/roadmap.md) — P0–P3 evolution plan and non-goals.
+- [Roadmap](docs/roadmap.md) — P0–P4 evolution plan and non-goals.
 - [Engineering Rules](AGENTS.md) — Size budgets, multi-platform rules, and DoD.
 - [Changelog](CHANGELOG.md) — Release history (`v0.2.0` – `v0.3.0`).
 
