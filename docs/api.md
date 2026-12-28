@@ -81,7 +81,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | `OnDrop` file drag-and-drop | ✅ | ✅ (`WM_DROPFILES`) | ✅ (`text/uri-list`) | — | — |
 | Native `Menu` / dialogs / clipboard / `OpenWindow` | ✅ | ✅ | ✅ | Host Activity / Bridge | Basic dialogs |
 | `Menubar` / `Vibrancy` / `OnGlobalKey` | ✅ | — | — | — | — |
-| Device / Runtime verification | Apple M4 + CI | Windows 11 host + CI | `xvfb-run` + race CI | Pixel 6a (Android 16) + CI | Compiled (`iPhoneOS18.5.sdk`) |
+| Device / Runtime verification | Apple M4 + CI | Windows 11 host + CI | `xvfb-run` + race CI | Pixel 6a (Android 16) + CI | iPhone 13 (real device) |
 
 ## Build Flags
 

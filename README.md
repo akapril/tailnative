@@ -100,7 +100,7 @@ app.Run(ui, s)
 | **Windows** (`amd64` / `arm64`) | Win32 + GDI+ via `syscall` | `0` | **2.1 MB** / **2.0 MB** | **14.9–15.7 MiB** WS (`14.2–14.9 MiB` private) | Real Windows host + CI |
 | **Linux** (`amd64` / `arm64`) | GTK3 via `purego.Dlopen` | `0` | **2.1 MB** / **2.1 MB** | GTK3 native widgets | `xvfb-run` + race CI |
 | **Android** (`arm64-v8a`) | Native `View` (`mobile/android`) + JNI | `1` (NDK) | **2.2 MB** APK | **150–166 ms** cold launch, **67.7 MB** PSS, **0** WebViews | Pixel 6a (Android 16) + CI |
-| **iOS** (`arm64`) | UIKit via `purego/objc` | `1` | `6.4 MB` `c-archive` | — | Compiled (`iPhoneOS18.5.sdk`), device test pending |
+| **iOS** (`arm64`) | UIKit via `purego/objc` | `1` | **2.6 MB** `.app` | Native UIKit, **0** WebViews | iPhone 13 (wireless install) |
 
 Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + SSE) is also available and adds 0 bytes to default desktop builds.
 

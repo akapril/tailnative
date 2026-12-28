@@ -355,7 +355,13 @@ func (h *iosHost) mount(parent iosID, n *Node) {
 		lbl := iosSend(iosSend(iosClass("UILabel"), "alloc"), "initWithFrame:", frame)
 		iosSend(lbl, "setText:", iosNS(n.Text))
 		iosSend(lbl, "setFont:", uiFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
-		iosSend(lbl, "setTextAlignment:", uintptr(n.Style.Align))
+		isBadge := n.Style.Bg.Set || n.Style.Radius > 0 || n.Style.BorderWidth > 0
+		if isBadge {
+			iosSend(lbl, "setTextAlignment:", uintptr(1)) // NSTextAlignmentCenter
+			iosSend(lbl, "setClipsToBounds:", true)
+		} else {
+			iosSend(lbl, "setTextAlignment:", uintptr(n.Style.Align))
+		}
 		if n.Style.TextColor.Set {
 			iosSend(lbl, "setTextColor:", uiColor(n.Style.TextColor))
 		}
@@ -385,8 +391,34 @@ func (h *iosHost) mount(parent iosID, n *Node) {
 		v = btn
 	case "input":
 		tf := iosSend(iosSend(iosClass("UITextField"), "alloc"), "initWithFrame:", frame)
-		iosSend(tf, "setBorderStyle:", uiTextBorderStyleRoundedRect)
 		iosSend(tf, "setFont:", uiFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		if n.Style.Bg.Set || h.dark {
+			iosSend(tf, "setBorderStyle:", uintptr(0))
+			st := n.Style
+			if !st.Bg.Set {
+				st.Bg = Color{0.059, 0.090, 0.165, 1, true}
+			}
+			if st.BorderWidth <= 0 {
+				st.BorderWidth = 1
+				st.BorderColor = Color{0.278, 0.333, 0.412, 1, true}
+			}
+			if st.Radius <= 0 {
+				st.Radius = 8
+			}
+			iosSend(tf, "setBackgroundColor:", uiColor(st.Bg))
+			applyIOSLayer(tf, st, n.H)
+			pad := iosSend(iosSend(iosClass("UIView"), "alloc"), "initWithFrame:", iosRect{0, 0, 12, n.H})
+			iosSend(tf, "setLeftView:", pad)
+			iosSend(tf, "setLeftViewMode:", uintptr(3)) // UITextFieldViewModeAlways
+			if h.dark && !n.Style.TextColor.Set {
+				iosSend(tf, "setTextColor:", uiColor(Color{0.945, 0.961, 0.976, 1, true}))
+			}
+		} else {
+			iosSend(tf, "setBorderStyle:", uiTextBorderStyleRoundedRect)
+		}
+		if n.Style.TextColor.Set {
+			iosSend(tf, "setTextColor:", uiColor(n.Style.TextColor))
+		}
 		if n.Value != "" {
 			iosSend(tf, "setText:", iosNS(n.Value))
 		}
@@ -409,13 +441,21 @@ func (h *iosHost) mount(parent iosID, n *Node) {
 		applyIOSLayer(tv, n.Style, n.H)
 		v = tv
 	case "toggle", "checkbox":
-		sw := iosSend(iosSend(iosClass("UISwitch"), "alloc"), "initWithFrame:", frame)
+		// UISwitch has a fixed 51x31pt intrinsic size on iOS; align its right edge cleanly.
+		swFrame := iosRect{n.X + n.W - 51, n.Y + (n.H-31)/2, 51, 31}
+		sw := iosSend(iosSend(iosClass("UISwitch"), "alloc"), "initWithFrame:", swFrame)
 		iosSend(sw, "setOn:", n.Checked)
 		iosSend(sw, "setEnabled:", !n.Disabled)
 		iosSend(sw, "addTarget:action:forControlEvents:", h.target, iosSel("onValueChanged:"), uiControlEventValueChanged)
 		v = sw
 	case "progress":
 		pv := iosSend(iosSend(iosClass("UIProgressView"), "alloc"), "initWithFrame:", frame)
+		if n.Style.TextColor.Set {
+			iosSend(pv, "setProgressTintColor:", uiColor(n.Style.TextColor))
+		}
+		if n.Style.Bg.Set {
+			iosSend(pv, "setTrackTintColor:", uiColor(n.Style.Bg))
+		}
 		iosSend(pv, "setProgress:animated:", float32(max(0, min(1, n.Progress/100))), false)
 		v = pv
 	case "img":
