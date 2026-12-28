@@ -10,11 +10,14 @@ import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
+import android.util.LruCache;
+import android.util.SparseArray;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -60,6 +63,7 @@ public class TailNativeView extends FrameLayout {
     private boolean dark = false;
     private boolean suppressEvents = false;
     private int nodeSeq = 0;
+    private final LruCache<String, Bitmap> bitmapCache = new LruCache<>(16);
 
     public TailNativeView(Context context, Bridge bridge) {
         super(context);
@@ -232,6 +236,61 @@ public class TailNativeView extends FrameLayout {
         return ld;
     }
 
+    private Drawable makeButtonBg(JSONObject n, int fallbackBg, boolean disabled) {
+        GradientDrawable base = makeBg(n, fallbackBg);
+        if (disabled) {
+            return base;
+        }
+        int bg = n.optInt("bg", fallbackBg);
+        boolean lightBg = Color.luminance(bg) > 0.5f;
+        int ripple = lightBg ? 0x22000000 : 0x33FFFFFF;
+        GradientDrawable mask = makeBg(n, 0xFFFFFFFF);
+        return new RippleDrawable(ColorStateList.valueOf(ripple), base, mask);
+    }
+
+    private Bitmap getCachedBitmap(String path) {
+        if (path == null || path.isEmpty() || path.startsWith("sf:")) {
+            return null;
+        }
+        Bitmap cached = bitmapCache.get(path);
+        if (cached != null) {
+            return cached;
+        }
+        Bitmap bm = BitmapFactory.decodeFile(path);
+        if (bm != null) {
+            bitmapCache.put(path, bm);
+        }
+        return bm;
+    }
+
+    private void syncVirtualChildren(FrameLayout box, JSONArray ch, int scrollY, int viewH, SparseArray<View> mounted) {
+        int overscan = dp(160);
+        int topBound = scrollY - overscan;
+        int botBound = scrollY + viewH + overscan;
+        for (int i = 0; i < ch.length(); i++) {
+            JSONObject c = ch.optJSONObject(i);
+            if (c == null) continue;
+            int cy = dp(c.optDouble("y", 0));
+            int chPx = Math.max(1, dp(c.optDouble("h", 0)));
+            boolean visible = (cy + chPx) >= topBound && cy <= botBound;
+            View cur = mounted.get(i);
+            if (visible && cur == null) {
+                View child = buildView(c);
+                FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                    Math.max(1, dp(c.optDouble("w", 0))),
+                    chPx
+                );
+                clp.leftMargin = dp(c.optDouble("x", 0));
+                clp.topMargin = cy;
+                box.addView(child, clp);
+                mounted.put(i, child);
+            } else if (!visible && cur != null) {
+                box.removeView(cur);
+                mounted.remove(i);
+            }
+        }
+    }
+
     private View buildView(JSONObject n) {
         Context ctx = getContext();
         String tag = n.optString("t", "div");
@@ -263,6 +322,8 @@ public class TailNativeView extends FrameLayout {
                     if (n.optBoolean("tr", false)) {
                         tv.setSingleLine(true);
                         tv.setEllipsize(TextUtils.TruncateAt.END);
+                    } else if (n.optBoolean("wr", false)) {
+                        tv.setSingleLine(false);
                     }
                 }
                 v = tv;
@@ -275,7 +336,7 @@ public class TailNativeView extends FrameLayout {
                 btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) n.optDouble("fs", 13));
                 btn.setTypeface(makeTypeface(n));
                 btn.setTextColor(n.optInt("c", 0xFFFFFFFF));
-                btn.setBackground(makeBg(n, 0xFF2563EB));
+                btn.setBackground(makeButtonBg(n, 0xFF2563EB, disabled));
                 btn.setEnabled(!disabled);
                 btn.setPadding(0, 0, 0, 0);
                 btn.setStateListAnimator(null);
@@ -377,6 +438,7 @@ public class TailNativeView extends FrameLayout {
                 sp.setAdapter(adapter);
                 sp.setBackground(makeBg(n, dark ? 0xFF1E293B : 0xFFFFFFFF));
                 sp.setPadding(dp(8), 0, dp(8), 0);
+                sp.setEnabled(!disabled);
                 String curVal = n.optString("v", "");
                 int selIdx = opts.indexOf(curVal);
                 if (selIdx >= 0) {
@@ -443,12 +505,9 @@ public class TailNativeView extends FrameLayout {
             case "img": {
                 ImageView iv = new ImageView(ctx);
                 iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                String src = n.optString("src", "");
-                if (!src.isEmpty() && !src.startsWith("sf:")) {
-                    Bitmap bm = BitmapFactory.decodeFile(src);
-                    if (bm != null) {
-                        iv.setImageBitmap(bm);
-                    }
+                Bitmap bm = getCachedBitmap(n.optString("src", ""));
+                if (bm != null) {
+                    iv.setImageBitmap(bm);
                 }
                 v = iv;
                 break;
@@ -457,44 +516,78 @@ public class TailNativeView extends FrameLayout {
                 boolean scrollY = n.optBoolean("sy", false);
                 FrameLayout box = new FrameLayout(ctx);
                 JSONArray ch = n.optJSONArray("ch");
-                double docH = n.optDouble("h", 0);
+                double viewHVal = n.optDouble("h", 0);
+                double maxChildEnd = 0;
+                double padBottom = n.optDouble("pb", 0);
                 if (ch != null) {
                     for (int i = 0; i < ch.length(); i++) {
                         JSONObject c = ch.optJSONObject(i);
                         if (c == null) continue;
                         double end = c.optDouble("y", 0) + c.optDouble("h", 0);
-                        if (end > docH) docH = end;
-                        View child = buildView(c);
-                        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
-                            Math.max(1, dp(c.optDouble("w", 0))),
-                            Math.max(1, dp(c.optDouble("h", 0)))
-                        );
-                        clp.leftMargin = dp(c.optDouble("x", 0));
-                        clp.topMargin = dp(c.optDouble("y", 0));
-                        box.addView(child, clp);
+                        if (end > maxChildEnd) maxChildEnd = end;
                     }
                 }
-                if (scrollY) {
+                double docH = Math.max(viewHVal, maxChildEnd + padBottom);
+                if (scrollY && ch != null && ch.length() > 24) {
                     ScrollView sv = new ScrollView(ctx);
                     sv.setBackground(makeBg(n, Color.TRANSPARENT));
+                    int viewH = Math.max(1, dp(n.optDouble("h", 0)));
                     sv.addView(box, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        Math.max(dp(n.optDouble("h", 0)), dp(docH))
+                        Math.max(viewH, dp(docH))
                     ));
+                    SparseArray<View> mounted = new SparseArray<>();
+                    syncVirtualChildren(box, ch, 0, viewH, mounted);
+                    sv.setOnScrollChangeListener((view, scrollX, curY, oldX, oldY) ->
+                        syncVirtualChildren(box, ch, curY, viewH, mounted));
                     v = sv;
                 } else {
-                    if (n.optInt("bg", 0) != 0 || n.optDouble("r", 0) > 0 || n.optDouble("bw", 0) > 0) {
-                        box.setBackground(makeBg(n, Color.TRANSPARENT));
+                    if (ch != null) {
+                        for (int i = 0; i < ch.length(); i++) {
+                            JSONObject c = ch.optJSONObject(i);
+                            if (c == null) continue;
+                            View child = buildView(c);
+                            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                                Math.max(1, dp(c.optDouble("w", 0))),
+                                Math.max(1, dp(c.optDouble("h", 0)))
+                            );
+                            clp.leftMargin = dp(c.optDouble("x", 0));
+                            clp.topMargin = dp(c.optDouble("y", 0));
+                            box.addView(child, clp);
+                        }
                     }
-                    v = box;
+                    if (scrollY) {
+                        ScrollView sv = new ScrollView(ctx);
+                        sv.setBackground(makeBg(n, Color.TRANSPARENT));
+                        sv.addView(box, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            Math.max(dp(n.optDouble("h", 0)), dp(docH))
+                        ));
+                        v = sv;
+                    } else {
+                        if (n.optInt("bg", 0) != 0 || n.optDouble("r", 0) > 0 || n.optDouble("bw", 0) > 0) {
+                            box.setBackground(makeBg(n, Color.TRANSPARENT));
+                        }
+                        v = box;
+                    }
                 }
                 break;
             }
         }
 
+        if (!"button".equals(tag) && ev != null) {
+            final String clickEv = ev.optString("click", "");
+            if (!clickEv.isEmpty() && !disabled) {
+                final String val = n.optString("v", "");
+                v.setClickable(true);
+                v.setOnClickListener(x -> dispatchEvent(clickEv, val, false));
+            }
+        }
         v.setTag(viewIdTag);
         if (n.optBoolean("hop", false)) {
             v.setAlpha((float) n.optDouble("opac", 1.0));
+        } else if (disabled && !"button".equals(tag)) {
+            v.setAlpha(0.55f);
         }
         return v;
     }

@@ -18,6 +18,7 @@ type RenderNode struct {
 	Placeholder string            `json:"ph,omitempty"`
 	Type        string            `json:"ty,omitempty"`
 	Options     string            `json:"op,omitempty"`
+	Src         string            `json:"src,omitempty"`
 	Checked     bool              `json:"ck,omitempty"`
 	Disabled    bool              `json:"dis,omitempty"`
 	Progress    float64           `json:"pr,omitempty"`
@@ -35,6 +36,7 @@ type RenderNode struct {
 	Align       int               `json:"al,omitempty"`
 	Mono        bool              `json:"mo,omitempty"`
 	ScrollY     bool              `json:"sy,omitempty"`
+	PadBottom   float64           `json:"pb,omitempty"`
 	Wrap        bool              `json:"wr,omitempty"`
 	Truncate    bool              `json:"tr,omitempty"`
 	Opacity     float64           `json:"opac,omitempty"`
@@ -68,6 +70,7 @@ func ConvertTree(n *tailnative.Node) RenderNode {
 		Placeholder: n.Placeholder,
 		Type:        n.Type,
 		Options:     n.Options,
+		Src:         n.Src,
 		Checked:     n.Checked,
 		Disabled:    n.Disabled,
 		Progress:    n.Progress,
@@ -85,6 +88,7 @@ func ConvertTree(n *tailnative.Node) RenderNode {
 		Align:       s.Align,
 		Mono:        s.Mono,
 		ScrollY:     s.ScrollY,
+		PadBottom:   s.PadBottom,
 		Wrap:        s.WrapText,
 		Truncate:    s.Truncate,
 		Opacity:     s.Opacity,

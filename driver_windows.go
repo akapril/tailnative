@@ -21,6 +21,7 @@ var (
 	modComdlg32 = syscall.NewLazyDLL("comdlg32.dll")
 	modShell32  = syscall.NewLazyDLL("shell32.dll")
 	modDwmapi   = syscall.NewLazyDLL("dwmapi.dll")
+	modGdiplus  = syscall.NewLazyDLL("gdiplus.dll")
 
 	procRegisterClassExW      = modUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW       = modUser32.NewProc("CreateWindowExW")
@@ -59,6 +60,7 @@ var (
 	procSetClipboardData      = modUser32.NewProc("SetClipboardData")
 	procGetClipboardData      = modUser32.NewProc("GetClipboardData")
 	procGetFocus              = modUser32.NewProc("GetFocus")
+	procSetFocus              = modUser32.NewProc("SetFocus")
 	procEnableWindow          = modUser32.NewProc("EnableWindow")
 	procGetDC                 = modUser32.NewProc("GetDC")
 	procReleaseDC             = modUser32.NewProc("ReleaseDC")
@@ -76,6 +78,10 @@ var (
 	procSetBkColor            = modGdi32.NewProc("SetBkColor")
 	procSetTextColor          = modGdi32.NewProc("SetTextColor")
 	procGetDeviceCaps         = modGdi32.NewProc("GetDeviceCaps")
+	procCreateCompatibleDC    = modGdi32.NewProc("CreateCompatibleDC")
+	procDeleteDC              = modGdi32.NewProc("DeleteDC")
+	procSetStretchBltMode     = modGdi32.NewProc("SetStretchBltMode")
+	procStretchBlt            = modGdi32.NewProc("StretchBlt")
 	procGetModuleHandleW      = modKernel32.NewProc("GetModuleHandleW")
 	procGlobalAlloc           = modKernel32.NewProc("GlobalAlloc")
 	procGlobalLock            = modKernel32.NewProc("GlobalLock")
@@ -89,6 +95,13 @@ var (
 	procDragQueryFileW        = modShell32.NewProc("DragQueryFileW")
 	procDragFinish            = modShell32.NewProc("DragFinish")
 	procDwmSetWindowAttribute = modDwmapi.NewProc("DwmSetWindowAttribute")
+	procGdiplusStartup        = modGdiplus.NewProc("GdiplusStartup")
+	procGdiplusShutdown       = modGdiplus.NewProc("GdiplusShutdown")
+	procGdipCreateBmpFromFile = modGdiplus.NewProc("GdipCreateBitmapFromFile")
+	procGdipGetImageWidth     = modGdiplus.NewProc("GdipGetImageWidth")
+	procGdipGetImageHeight    = modGdiplus.NewProc("GdipGetImageHeight")
+	procGdipCreateHBITMAP     = modGdiplus.NewProc("GdipCreateHBITMAPFromBitmap")
+	procGdipDisposeImage      = modGdiplus.NewProc("GdipDisposeImage")
 )
 
 const (
@@ -107,9 +120,12 @@ const (
 	wmVScroll        = 0x0115
 	wmMouseWheel     = 0x020A
 	wmKeyDown        = 0x0100
-	wmCtlColorStatic = 0x0138
-	wmCtlColorBtn    = 0x0135
+	wmSysKeyDown     = 0x0104
+	wmLButtonUp      = 0x0202
 	wmCtlColorEdit   = 0x0133
+	wmCtlColorList   = 0x0134
+	wmCtlColorBtn    = 0x0135
+	wmCtlColorStatic = 0x0138
 	wmDropFiles      = 0x0233
 	wmWake           = 0x8001 // WM_APP + 1
 
@@ -143,6 +159,8 @@ const (
 	esAutoHScroll = 0x0080
 	esPassword    = 0x0020
 	esWantReturn  = 0x1000
+	emGetSel      = 0x00B0
+	emSetSel      = 0x00B1
 	emSetCue      = 0x1501
 	emSetMargins  = 0x00D3
 	ecLeftMargin  = 0x0001
@@ -155,8 +173,11 @@ const (
 	ssCenter       = 0x0001
 	ssRight        = 0x0002
 	ssLeftNoWord   = 0x000C
+	ssNotify       = 0x0100
 	ssEndEllipsis  = 0x8000
 	ssCenterImage  = 0x0200
+	halftoneMode   = 4
+	srccopy        = 0x00CC0020
 
 	cbsDropdownList = 0x0003
 	cbAddString     = 0x0143
@@ -323,20 +344,36 @@ type drawItemStruct struct {
 	itemData   uintptr
 }
 
+type gdiplusStartupInput struct {
+	gdiplusVersion           uint32
+	debugEventCallback       uintptr
+	suppressBackgroundThread int32
+	suppressExternalCodecs   int32
+}
+
+type winCachedBitmap struct {
+	hbmp uintptr
+	w, h int32
+}
+
 type winControl struct {
-	hwnd     uintptr
-	id       uint16
-	node     *Node
-	events   map[string]string
-	scrollY  int32
-	docH     int32
-	boxStyle Style
-	parentBg Color
-	isBadge  bool
-	isOwner  bool
-	textRGB  uintptr
-	bgBrush  uintptr
-	subWin   *winSubWindow
+	hwnd       uintptr
+	id         uint16
+	node       *Node
+	events     map[string]string
+	scrollY    int32
+	docH       int32
+	boxStyle   Style
+	parentBg   Color
+	isBadge    bool
+	isOwner    bool
+	isProgress bool
+	isImage    bool
+	imgPath    string
+	editOrd    int
+	textRGB    uintptr
+	bgBrush    uintptr
+	subWin     *winSubWindow
 }
 
 type winSubWindow struct {
@@ -373,6 +410,9 @@ type winHost struct {
 	subWins     []*winSubWindow
 	fontCache   map[winFontKey]uintptr
 	brushCache  map[uint32]uintptr
+	bitmapCache map[string]winCachedBitmap
+	gdipToken   uintptr
+	editSeq     int
 }
 
 var activeWinHost *winHost
@@ -433,11 +473,16 @@ func (winDriver) run(host hostController) error {
 		menuActions: map[uint16]func(){},
 		fontCache:   map[winFontKey]uintptr{},
 		brushCache:  map[uint32]uintptr{},
+		bitmapCache: map[string]winCachedBitmap{},
 	}
 	h.wndProcCB = syscall.NewCallback(winWndProc)
 	activeWinHost = h
 	defer func() {
 		h.cleanupGDI()
+		if h.gdipToken != 0 {
+			procGdiplusShutdown.Call(h.gdipToken)
+			h.gdipToken = 0
+		}
 		activeWinHost = nil
 	}()
 
@@ -654,6 +699,46 @@ func (h *winHost) getFont(size float64, weight int, mono bool) uintptr {
 	return f
 }
 
+func (h *winHost) getBitmap(path string, bg Color) winCachedBitmap {
+	if path == "" || strings.HasPrefix(path, "sf:") {
+		return winCachedBitmap{}
+	}
+	if bm, ok := h.bitmapCache[path]; ok {
+		return bm
+	}
+	if h.gdipToken == 0 {
+		if err := modGdiplus.Load(); err != nil {
+			h.bitmapCache[path] = winCachedBitmap{}
+			return winCachedBitmap{}
+		}
+		in := gdiplusStartupInput{gdiplusVersion: 1}
+		var tok uintptr
+		if st, _, _ := procGdiplusStartup.Call(uintptr(unsafe.Pointer(&tok)), uintptr(unsafe.Pointer(&in)), 0); st != 0 {
+			h.bitmapCache[path] = winCachedBitmap{}
+			return winCachedBitmap{}
+		}
+		h.gdipToken = tok
+	}
+	var img uintptr
+	if st, _, _ := procGdipCreateBmpFromFile.Call(uintptr(unsafe.Pointer(u16(path))), uintptr(unsafe.Pointer(&img))); st != 0 || img == 0 {
+		h.bitmapCache[path] = winCachedBitmap{}
+		return winCachedBitmap{}
+	}
+	defer procGdipDisposeImage.Call(img)
+	var w, ht uint32
+	procGdipGetImageWidth.Call(img, uintptr(unsafe.Pointer(&w)))
+	procGdipGetImageHeight.Call(img, uintptr(unsafe.Pointer(&ht)))
+	argbBg := uintptr(uint32(0xFF000000) | (uint32(bg.R*255+0.5) << 16) | (uint32(bg.G*255+0.5) << 8) | uint32(bg.B*255+0.5))
+	var hbmp uintptr
+	if st, _, _ := procGdipCreateHBITMAP.Call(img, uintptr(unsafe.Pointer(&hbmp)), argbBg); st != 0 || hbmp == 0 {
+		h.bitmapCache[path] = winCachedBitmap{}
+		return winCachedBitmap{}
+	}
+	bm := winCachedBitmap{hbmp: hbmp, w: int32(w), h: int32(ht)}
+	h.bitmapCache[path] = bm
+	return bm
+}
+
 func (h *winHost) cleanupGDI() {
 	for _, f := range h.fontCache {
 		procDeleteObject.Call(f)
@@ -661,8 +746,14 @@ func (h *winHost) cleanupGDI() {
 	for _, b := range h.brushCache {
 		procDeleteObject.Call(b)
 	}
+	for _, bm := range h.bitmapCache {
+		if bm.hbmp != 0 {
+			procDeleteObject.Call(bm.hbmp)
+		}
+	}
 	clear(h.fontCache)
 	clear(h.brushCache)
+	clear(h.bitmapCache)
 }
 
 func (h *winHost) clearControls(list []*winControl) {
@@ -688,15 +779,34 @@ func (h *winHost) rerender() error {
 		return err
 	}
 	if root != nil {
+		// Preserve focused EDIT identity & caret across full re-renders.
+		focusOrd := 0
+		var selStart, selEnd uint32
+		if focus, _, _ := procGetFocus.Call(); focus != 0 {
+			if fc, ok := h.byHwnd[focus]; ok && fc.subWin == nil && fc.editOrd > 0 {
+				focusOrd = fc.editOrd
+				procSendMessageW.Call(focus, emGetSel, uintptr(unsafe.Pointer(&selStart)), uintptr(unsafe.Pointer(&selEnd)))
+			}
+		}
 		Layout(root, h.width, h.height)
 		h.root = root
 		h.clearControls(h.ctrls)
 		h.ctrls = nil
+		h.editSeq = 0
 		baseBg := h.defaultBg()
 		if root.Style.Bg.Set && root.Style.Bg.A > 0.5 {
 			baseBg = root.Style.Bg
 		}
 		h.mountTree(h.mainHwnd, nil, root, baseBg, &h.ctrls)
+		if focusOrd > 0 {
+			for _, c := range h.ctrls {
+				if c.editOrd == focusOrd && c.hwnd != 0 {
+					procSetFocus.Call(c.hwnd)
+					procSendMessageW.Call(c.hwnd, emSetSel, uintptr(selStart), uintptr(selEnd))
+					break
+				}
+			}
+		}
 		// RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
 		procRedrawWindow.Call(h.mainHwnd, 0, 0, 0x0185)
 	}
@@ -758,6 +868,9 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 		if n.Style.Truncate {
 			style |= ssLeftNoWord | ssEndEllipsis
 		}
+		if n.Events["click"] != "" {
+			style |= ssNotify
+		}
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), uintptr(unsafe.Pointer(u16(n.Text))),
 			style, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 	case "button":
@@ -791,16 +904,38 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 			procSendMessageW.Call(hwnd, emSetCue, 1, uintptr(unsafe.Pointer(u16(n.Placeholder))))
 		}
 		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
+		if n.Disabled {
+			procEnableWindow.Call(hwnd, 0)
+		}
+		if sw == nil {
+			h.editSeq++
+			ctrl.editOrd = h.editSeq
+		}
 	case "img":
-		if strings.HasPrefix(n.Src, "sf:") {
-			// Skip empty white box for macOS-only SF Symbols on Windows.
+		if strings.HasPrefix(n.Src, "sf:") || n.Src == "" {
 			return
 		}
+		ctrl.isImage = true
+		ctrl.imgPath = n.Src
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winBoxClassName))), 0,
+			wsChild|wsVisible, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+		ctrl.hwnd = hwnd
+		*dst = append(*dst, ctrl)
+		h.byHwnd[hwnd] = ctrl
+		h.byID[cid] = ctrl
 		return
 	case "textarea":
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
 			wsChild|wsVisible|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
 			uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
+		if n.Disabled {
+			procEnableWindow.Call(hwnd, 0)
+		}
+		if sw == nil {
+			h.editSeq++
+			ctrl.editOrd = h.editSeq
+		}
 	case "select":
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("COMBOBOX"))), 0,
 			wsChild|wsVisible|wsTabStop|wsVScroll|cbsDropdownList,
@@ -815,10 +950,18 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 		if selIdx >= 0 {
 			procSendMessageW.Call(hwnd, cbSetCurSel, uintptr(selIdx), 0)
 		}
+		if n.Disabled {
+			procEnableWindow.Call(hwnd, 0)
+		}
 	case "progress":
-		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("msctls_progress32"))), 0,
+		ctrl.isProgress = true
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winBoxClassName))), 0,
 			wsChild|wsVisible, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
-		procSendMessageW.Call(hwnd, pbmSetPos, uintptr(int(max(0, min(100, n.Progress)))), 0)
+		ctrl.hwnd = hwnd
+		*dst = append(*dst, ctrl)
+		h.byHwnd[hwnd] = ctrl
+		h.byID[cid] = ctrl
+		return
 	default:
 		style := uintptr(wsChild | wsVisible | wsClipChildren)
 		if n.Style.ScrollY {
@@ -856,7 +999,7 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 }
 
 func (h *winHost) handleKeyMsg(msg *winMsg) bool {
-	if msg.message != wmKeyDown || !h.host.hasKeyHandlers() {
+	if (msg.message != wmKeyDown && msg.message != wmSysKeyDown) || !h.host.hasKeyHandlers() {
 		return false
 	}
 	focus, _, _ := procGetFocus.Call()
@@ -921,7 +1064,14 @@ func (h *winHost) setWindowTitle(title string) {
 func (h *winHost) resizeWindow(w, ht float64) {
 	h.width, h.height = w, ht
 	if h.mainHwnd != 0 {
-		procSetWindowPos.Call(h.mainHwnd, 0, 0, 0, uintptr(int32(h.scale(w))), uintptr(int32(h.scale(ht))), swpNoMove|swpNoZOrder|swpNoActivate)
+		wr := winRect{left: 0, top: 0, right: int32(h.scale(w)), bottom: int32(h.scale(ht))}
+		hasMenu := uintptr(0)
+		if len(h.cfg.menus) > 0 {
+			hasMenu = 1
+		}
+		procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&wr)), wsOverlappedWindow|wsClipChildren, hasMenu, 0)
+		procSetWindowPos.Call(h.mainHwnd, 0, 0, 0, uintptr(wr.right-wr.left), uintptr(wr.bottom-wr.top), swpNoMove|swpNoZOrder|swpNoActivate)
+		procRedrawWindow.Call(h.mainHwnd, 0, 0, 0x0185)
 	}
 }
 
@@ -1133,7 +1283,7 @@ func (h *winHost) handleCommand(wParam, lParam uintptr) {
 	h.inAction = true
 	defer func() { h.inAction = false }()
 	switch c.node.Tag {
-	case "button":
+	case "button", "h1", "h2", "h3", "p", "span", "label":
 		if code == bnClicked {
 			if name, exists := c.events["click"]; exists {
 				if h.host.emitEvent(name, Event{Name: name, Value: c.node.Value}) {
@@ -1325,6 +1475,17 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			procSelectObject.Call(dis.hDC, oldF)
 			return 1
 		}
+	case wmLButtonUp:
+		if c, ok := h.byHwnd[hwnd]; ok && !h.inAction {
+			if name, exists := c.events["click"]; exists && name != "" {
+				h.inAction = true
+				if h.host.emitEvent(name, Event{Name: name, Value: c.node.Value}) {
+					_ = h.rerender()
+				}
+				h.inAction = false
+				return 0
+			}
+		}
 	case wmPaint:
 		if c, ok := h.byHwnd[hwnd]; ok {
 			var ps paintStruct
@@ -1334,6 +1495,57 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			// Always fill parent background first so rounded corners blend cleanly.
 			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), h.getBrush(c.parentBg))
 			s := c.boxStyle
+			if c.isProgress {
+				track := s.Bg
+				if !track.Set {
+					if h.dark {
+						track = Color{0.200, 0.255, 0.333, 1, true}
+					} else {
+						track = Color{0.886, 0.910, 0.941, 1, true}
+					}
+				}
+				fill := s.TextColor
+				if !fill.Set {
+					fill = Color{0.145, 0.388, 0.922, 1, true}
+				}
+				rad := uintptr(max(0, rc.bottom-rc.top))
+				nullPen, _, _ := procCreatePen.Call(psNull, 0, 0)
+				oldP, _, _ := procSelectObject.Call(hdc, nullPen)
+				oldB, _, _ := procSelectObject.Call(hdc, h.getBrush(track))
+				procRoundRect.Call(hdc, uintptr(rc.left), uintptr(rc.top), uintptr(rc.right), uintptr(rc.bottom), rad, rad)
+				frac := max(0, min(1, c.node.Progress/100.0))
+				fillW := int32(float64(rc.right-rc.left) * frac)
+				if fillW > 0 {
+					procSelectObject.Call(hdc, h.getBrush(fill))
+					procRoundRect.Call(hdc, uintptr(rc.left), uintptr(rc.top), uintptr(rc.left+fillW), uintptr(rc.bottom), rad, rad)
+				}
+				procSelectObject.Call(hdc, oldB)
+				procSelectObject.Call(hdc, oldP)
+				procDeleteObject.Call(nullPen)
+				procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+				return 0
+			}
+			if c.isImage {
+				bm := h.getBitmap(c.imgPath, c.parentBg)
+				if bm.hbmp != 0 && bm.w > 0 && bm.h > 0 {
+					dstW := float64(rc.right - rc.left)
+					dstH := float64(rc.bottom - rc.top)
+					scale := min(dstW/float64(bm.w), dstH/float64(bm.h))
+					drawW := int32(float64(bm.w) * scale)
+					drawH := int32(float64(bm.h) * scale)
+					drawX := rc.left + (rc.right-rc.left-drawW)/2
+					drawY := rc.top + (rc.bottom-rc.top-drawH)/2
+					memDC, _, _ := procCreateCompatibleDC.Call(hdc)
+					oldBmp, _, _ := procSelectObject.Call(memDC, bm.hbmp)
+					procSetStretchBltMode.Call(hdc, halftoneMode)
+					procStretchBlt.Call(hdc, uintptr(drawX), uintptr(drawY), uintptr(drawW), uintptr(drawH),
+						memDC, 0, 0, uintptr(bm.w), uintptr(bm.h), srccopy)
+					procSelectObject.Call(memDC, oldBmp)
+					procDeleteDC.Call(memDC)
+				}
+				procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+				return 0
+			}
 			if s.Bg.Set || s.BorderWidth > 0 {
 				var brush, pen uintptr
 				if s.Bg.Set && s.Bg.A > 0.01 {
@@ -1390,7 +1602,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			procSetBkColor.Call(wParam, rgbRef(c.parentBg))
 			return h.getBrush(c.parentBg)
 		}
-	case wmCtlColorEdit:
+	case wmCtlColorEdit, wmCtlColorList:
 		if c, ok := h.byHwnd[lParam]; ok {
 			procSetTextColor.Call(wParam, c.textRGB)
 			if c.bgBrush != 0 && c.boxStyle.Bg.Set {
@@ -1402,6 +1614,13 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				procSetBkColor.Call(wParam, rgbRef(bg))
 				return h.getBrush(bg)
 			}
+		}
+		if msg == wmCtlColorList && h.dark {
+			fg := Color{0.945, 0.961, 0.976, 1, true}
+			bg := Color{0.118, 0.161, 0.231, 1, true}
+			procSetTextColor.Call(wParam, rgbRef(fg))
+			procSetBkColor.Call(wParam, rgbRef(bg))
+			return h.getBrush(bg)
 		}
 	case wmDropFiles:
 		if h.host.hasDropHandler() {
