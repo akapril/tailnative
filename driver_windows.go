@@ -22,7 +22,9 @@ var (
 	modShell32  = syscall.NewLazyDLL("shell32.dll")
 	modDwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 	modGdiplus  = syscall.NewLazyDLL("gdiplus.dll")
+	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
 
+	procRegGetValueW          = modAdvapi32.NewProc("RegGetValueW")
 	procRegisterClassExW      = modUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW       = modUser32.NewProc("CreateWindowExW")
 	procDestroyWindow         = modUser32.NewProc("DestroyWindow")
@@ -113,6 +115,9 @@ const (
 	wmPaint          = 0x000F
 	wmClose          = 0x0010
 	wmEraseBkgnd     = 0x0014
+	wmSettingChange  = 0x001A
+	wmActivateApp    = 0x001C
+	wmThemeChanged   = 0x031A
 	wmSetFont        = 0x0030
 	wmGetMinMaxInfo  = 0x0024
 	wmDrawItem       = 0x002B
@@ -392,6 +397,7 @@ type winSubWindow struct {
 
 type winHost struct {
 	host      hostController
+	life      hostLifecycle
 	cfg       windowConfig
 	hInst     uintptr
 	mainHwnd  uintptr
@@ -405,6 +411,7 @@ type winHost struct {
 	mu          sync.Mutex
 	inAction    bool
 	closed      bool
+	themeDirty  bool
 	nextID      uint16
 	ctrls       []*winControl
 	byHwnd      map[uintptr]*winControl
@@ -452,6 +459,26 @@ func readHwndText(hwnd uintptr) string {
 	return strings.ReplaceAll(syscall.UTF16ToString(buf), "\r\n", "\n")
 }
 
+func detectWinDark(mode string) bool {
+	switch mode {
+	case "dark":
+		return true
+	case "light":
+		return false
+	}
+	const (
+		personalize = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+		rrfRegDWORD = 0x10
+	)
+	var light uint32
+	size := uint32(unsafe.Sizeof(light))
+	result, _, _ := procRegGetValueW.Call(syscall.HKEY_CURRENT_USER,
+		uintptr(unsafe.Pointer(u16(personalize))), uintptr(unsafe.Pointer(u16("AppsUseLightTheme"))),
+		rrfRegDWORD, 0, uintptr(unsafe.Pointer(&light)), uintptr(unsafe.Pointer(&size)))
+	// Missing preference (including older Windows versions) means light.
+	return result == 0 && size == 4 && light == 0
+}
+
 func (winDriver) run(host hostController) error {
 	runtime.LockOSThread()
 	procSetProcessDPIAware.Call()
@@ -473,7 +500,7 @@ func (winDriver) run(host hostController) error {
 		host:        host,
 		cfg:         cfg,
 		hInst:       hInst,
-		dark:        cfg.darkMode == "dark",
+		dark:        detectWinDark(cfg.darkMode),
 		width:       cfg.width,
 		height:      cfg.height,
 		dpi:         dpi,
@@ -486,6 +513,7 @@ func (winDriver) run(host hostController) error {
 		brushCache:  map[uint32]uintptr{},
 		bitmapCache: map[string]winCachedBitmap{},
 	}
+	h.life.setTheme(host, h.dark)
 	h.wndProcCB = syscall.NewCallback(winWndProc)
 	activeWinHost = h
 	SetTextMeasurer(winTextMeasurer{h: h})
@@ -661,21 +689,36 @@ func (h *winHost) wake() {
 }
 
 func (h *winHost) processPending() {
-	dirty := h.host.drainQueue()
+	themeChanged := false
+	if h.themeDirty {
+		h.themeDirty = false
+		if dark := detectWinDark(h.cfg.darkMode); dark != h.dark {
+			h.dark = dark
+			h.clearBitmaps() // Transparent pixels were composited over the previous theme.
+			h.applyDarkTitleBar(h.mainHwnd)
+			for _, sw := range h.subWins {
+				h.applyDarkTitleBar(sw.hwnd)
+			}
+			h.life.setTheme(h.host, dark)
+			themeChanged = true
+		}
+	}
+	dirty := h.host.drainQueue() || themeChanged
 	if nextTpl, ok := h.host.takePendingTpl(); ok {
 		wp := h.host.watchFilePath()
 		if _, err := h.host.tryReloadTemplate(nextTpl, h.dark); err != nil {
 			fmt.Fprintf(os.Stderr, "[tailnative] reload error (%s): %v\n", wp, err)
-			if dirty {
-				_ = h.rerender()
-			}
-			return
+		} else {
+			dirty = true
 		}
-		_ = h.rerender()
-		return
 	}
 	if dirty {
 		_ = h.rerender()
+	}
+	if themeChanged {
+		// Inherited colors can change even when a node has no patch.
+		h.refreshWinColors(h.rec.Prev(), h.defaultBg())
+		procRedrawWindow.Call(h.mainHwnd, 0, 0, 0x0085) // INVALIDATE | ERASE | ALLCHILDREN
 	}
 }
 
@@ -794,13 +837,17 @@ func (h *winHost) cleanupGDI() {
 	for _, b := range h.brushCache {
 		procDeleteObject.Call(b)
 	}
+	clear(h.fontCache)
+	clear(h.brushCache)
+	h.clearBitmaps()
+}
+
+func (h *winHost) clearBitmaps() {
 	for _, bm := range h.bitmapCache {
 		if bm.hbmp != 0 {
 			procDeleteObject.Call(bm.hbmp)
 		}
 	}
-	clear(h.fontCache)
-	clear(h.brushCache)
 	clear(h.bitmapCache)
 }
 
@@ -857,13 +904,7 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 	c.events = n.Events
 	c.boxStyle = n.Style
 
-	if n.Style.TextColor.Set {
-		c.textRGB = rgbRef(n.Style.TextColor)
-	} else if h.dark {
-		c.textRGB = rgbRef(Color{0.945, 0.961, 0.976, 1, true})
-	} else {
-		c.textRGB = rgbRef(Color{0.059, 0.090, 0.165, 1, true})
-	}
+	c.textRGB = h.textColor(n.Style)
 	if n.Style.Bg.Set && n.Style.Bg.A > 0.01 {
 		c.bgBrush = h.getBrush(n.Style.Bg)
 	} else {
@@ -918,7 +959,8 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 			}
 		}
 	case "input":
-		if readHwndText(c.hwnd) != n.Value {
+		// A style-only patch must not erase an unbound native draft.
+		if (old.Value != n.Value || n.Events["change"] != "") && readHwndText(c.hwnd) != n.Value {
 			procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16(n.Value))))
 		}
 		if old.Disabled != n.Disabled {
@@ -929,7 +971,7 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 			}
 		}
 	case "textarea":
-		if readHwndText(c.hwnd) != n.Value {
+		if (old.Value != n.Value || n.Events["change"] != "") && readHwndText(c.hwnd) != n.Value {
 			procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16(winCRLF(n.Value)))))
 		}
 		if old.Disabled != n.Disabled {
@@ -1013,6 +1055,33 @@ func (h *winHost) defaultBg() Color {
 	return Color{0.973, 0.980, 0.988, 1, true}
 }
 
+func (h *winHost) textColor(s Style) uintptr {
+	if s.TextColor.Set {
+		return rgbRef(s.TextColor)
+	}
+	if h.dark {
+		return rgbRef(Color{0.945, 0.961, 0.976, 1, true})
+	}
+	return rgbRef(Color{0.059, 0.090, 0.165, 1, true})
+}
+
+func (h *winHost) refreshWinColors(rn *ReconciledNode, bg Color) {
+	if rn == nil {
+		return
+	}
+	s := rn.Node.Style
+	if c := h.byNodeID[rn.ID]; c != nil {
+		c.parentBg = bg
+		c.textRGB = h.textColor(s)
+	}
+	if s.Bg.Set && s.Bg.A > 0.5 {
+		bg = s.Bg
+	}
+	for _, child := range rn.Children {
+		h.refreshWinColors(child, bg)
+	}
+}
+
 func (h *winHost) rerender() error {
 	root, err := h.host.renderTree(h.dark)
 	if err != nil {
@@ -1088,13 +1157,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 	if rn != nil && sw == nil {
 		ctrl.nodeID = rn.ID
 	}
-	if n.Style.TextColor.Set {
-		ctrl.textRGB = rgbRef(n.Style.TextColor)
-	} else if h.dark {
-		ctrl.textRGB = rgbRef(Color{0.945, 0.961, 0.976, 1, true})
-	} else {
-		ctrl.textRGB = rgbRef(Color{0.059, 0.090, 0.165, 1, true})
-	}
+	ctrl.textRGB = h.textColor(n.Style)
 	if n.Style.Bg.Set && n.Style.Bg.A > 0.01 {
 		ctrl.bgBrush = h.getBrush(n.Style.Bg)
 	}
@@ -1461,10 +1524,13 @@ func (h *winHost) saveFile(title, defaultName string) string {
 }
 
 func (h *winHost) applyDarkTitleBar(hwnd uintptr) {
-	if !h.dark || hwnd == 0 {
+	if hwnd == 0 {
 		return
 	}
-	var val int32 = 1
+	var val int32
+	if h.dark {
+		val = 1
+	}
 	r, _, _ := procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
 	if r != 0 {
 		procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode19, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
@@ -1658,6 +1724,18 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return r
 	}
 	switch msg {
+	case wmActivateApp:
+		// Windows broadcasts to each top-level window on the UI thread.
+		if hwnd == h.mainHwnd && !h.closed {
+			h.life.setActive(h.host, wParam != 0)
+		}
+		return 0
+	case wmSettingChange, wmThemeChanged:
+		// Avoid re-entering layout during synchronous system broadcasts.
+		if hwnd == h.mainHwnd && !h.closed && h.cfg.darkMode == "auto" && !h.themeDirty {
+			h.themeDirty = true
+			h.wake()
+		}
 	case wmWake:
 		h.processPending()
 		return 0

@@ -23,9 +23,9 @@ type nsSize struct{ w, h float64 }
 
 var selector = objc.RegisterName
 
-func class(name string) id                { return id(objc.GetClass(name)) }
+func class(name string) id                  { return id(objc.GetClass(name)) }
 func send(obj id, m string, args ...any) id { return obj.Send(selector(m), args...) }
-func ns(value string) id                  { return send(class("NSString"), "stringWithUTF8String:", value) }
+func ns(value string) id                    { return send(class("NSString"), "stringWithUTF8String:", value) }
 func str(obj id) string {
 	if obj == 0 {
 		return ""
@@ -43,6 +43,7 @@ type widgetBinding struct {
 	extra         id // progress fill layer, badge label, textarea NSTextView, or scroll NSScrollView
 	doc           id // document view for virtualized ScrollY containers
 	virtual       bool
+	dark          bool
 	vFirst, vLast int
 	node          *Node
 	events        map[string]string
@@ -55,20 +56,21 @@ const (
 )
 
 type subWindow struct {
-	handle   *Window
-	win      id
-	content  id
-	width    float64
-	height   float64
-	tpl      string
-	data     any
-	root     *Node
-	tree     *widgetBinding
-	lastDark bool
+	handle  *Window
+	win     id
+	content id
+	width   float64
+	height  float64
+	tpl     string
+	data    any
+	root    *Node
+	tree    *widgetBinding
 }
 
 type darwinHost struct {
 	app           id
+	life          hostLifecycle
+	themePending  bool
 	win           id
 	content       id
 	fxView        id
@@ -78,7 +80,6 @@ type darwinHost struct {
 	flippedClass  id
 	wakeEvent     id
 	dark          bool
-	lastDark      bool
 	width, height float64
 	root          *Node
 	tree          *widgetBinding
@@ -113,6 +114,7 @@ func (darwinDriver) run(host hostController) error {
 		byClip: map[id]*widgetBinding{},
 	}
 	activeHost = h
+	defer func() { activeHost = nil }()
 	SetTextMeasurer(macTextMeasurer{})
 	defer SetTextMeasurer(nil)
 	if err := h.initAppKit(); err != nil {
@@ -148,11 +150,13 @@ func (darwinDriver) run(host hostController) error {
 
 	if cfg.menubar && cfg.shotPath == "" {
 		h.createMenubar()
-		h.dark = h.detectDark()
+		h.syncTheme()
 		if err := h.rerender(true); err != nil {
 			send(pool, "drain")
 			return err
 		}
+		h.observeActivation()
+		defer h.stopObserving()
 		send(pool, "drain")
 		h.drainEvents(24)
 		if cfg.bench {
@@ -176,12 +180,14 @@ func (darwinDriver) run(host hostController) error {
 	}
 
 	h.createWindow()
-	h.dark = h.detectDark()
+	h.syncTheme()
 	if err := h.rerender(true); err != nil {
 		send(pool, "drain")
 		return err
 	}
 
+	h.observeActivation()
+	defer h.stopObserving()
 	send(h.win, "center")
 	send(h.win, "orderFrontRegardless")
 	send(h.win, "displayIfNeeded")
@@ -247,6 +253,14 @@ func (h *darwinHost) initAppKit() error {
 
 	fc, err := objc.RegisterClass("TailNativeFlippedView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
 		{Cmd: selector("isFlipped"), Fn: func(self id, cmd sel) bool { return true }},
+		{Cmd: selector("viewDidChangeEffectiveAppearance"), Fn: func(self id, cmd sel) {
+			self.SendSuper(cmd)
+			// AppKit is walking the view hierarchy. Defer any remount until
+			// the event loop regains control, and only observe the root view.
+			if h := activeHost; h != nil && self == h.content {
+				h.themePending = true
+			}
+		}},
 		{Cmd: selector("draggingEntered:"), Fn: func(self id, cmd sel, sender id) uintptr {
 			if activeHost != nil && activeHost.host.hasDropHandler() {
 				return 1 // NSDragOperationCopy
@@ -322,12 +336,15 @@ func (h *darwinHost) initAppKit() error {
 			}
 			activeHost.handleResize()
 		}},
-		{Cmd: selector("windowDidBecomeKey:"), Fn: func(self id, cmd sel, notif id) {
-			if activeHost != nil {
-				if d := activeHost.detectDark(); d != activeHost.dark {
-					activeHost.dark = d
-					_ = activeHost.rerender(false)
-				}
+		{Cmd: selector("onAppActive:"), Fn: func(self id, cmd sel, notif id) {
+			if h := activeHost; h != nil && self == h.target && !h.closed {
+				h.themePending = true
+				h.life.setActive(h.host, true)
+			}
+		}},
+		{Cmd: selector("onAppInactive:"), Fn: func(self id, cmd sel, notif id) {
+			if h := activeHost; h != nil && self == h.target && !h.closed {
+				h.life.setActive(h.host, false)
 			}
 		}},
 		{Cmd: selector("windowWillClose:"), Fn: func(self id, cmd sel, notif id) {
@@ -351,6 +368,20 @@ func (h *darwinHost) initAppKit() error {
 	h.target = send(id(tc), "new")
 	h.installMenu()
 	return nil
+}
+
+func (h *darwinHost) observeActivation() {
+	nc := send(class("NSNotificationCenter"), "defaultCenter")
+	send(nc, "addObserver:selector:name:object:", h.target, selector("onAppActive:"), ns("NSApplicationDidBecomeActiveNotification"), h.app)
+	send(nc, "addObserver:selector:name:object:", h.target, selector("onAppInactive:"), ns("NSApplicationDidResignActiveNotification"), h.app)
+	// finishLaunching can activate the app before the first frame is ready.
+	h.life.setActive(h.host, objc.Send[bool](h.app, selector("isActive")))
+}
+
+func (h *darwinHost) stopObserving() {
+	pool := send(class("NSAutoreleasePool"), "new")
+	send(send(class("NSNotificationCenter"), "defaultCenter"), "removeObserver:", h.target)
+	send(pool, "drain")
 }
 
 func (h *darwinHost) installMenu() {
@@ -557,8 +588,7 @@ func (h *darwinHost) togglePopover() {
 	if btn == 0 {
 		return
 	}
-	if d := h.detectDark(); d != h.dark {
-		h.dark = d
+	if h.syncTheme() {
 		_ = h.rerender(false)
 	}
 	bounds := objc.Send[rect](btn, selector("bounds"))
@@ -646,6 +676,14 @@ func (h *darwinHost) setMenubarTitle(title string) {
 		return
 	}
 	send(btn, "setTitle:", ns(" "+title))
+}
+
+func (h *darwinHost) syncTheme() bool {
+	h.themePending = false
+	previous := h.dark
+	h.dark = h.detectDark()
+	h.life.setTheme(h.host, h.dark)
+	return previous != h.dark
 }
 
 func (h *darwinHost) detectDark() bool {
@@ -751,8 +789,11 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 
 func (h *darwinHost) processPending() {
 	dirty := h.host.drainQueue()
-	if nextTpl, ok := h.host.takePendingTpl(); ok {
-		h.dark = h.detectDark()
+	nextTpl, reload := h.host.takePendingTpl()
+	if (dirty || reload || h.themePending) && h.syncTheme() {
+		dirty = true
+	}
+	if reload {
 		wp := h.host.watchFilePath()
 		if root, err := h.host.tryReloadTemplate(nextTpl, h.dark); err != nil {
 			fmt.Fprintf(os.Stderr, "[tailnative] reload error (%s): %v\n", wp, err)
@@ -761,10 +802,12 @@ func (h *darwinHost) processPending() {
 			}
 		} else {
 			h.commitTree(root, true)
+			for _, sw := range h.subWins {
+				h.renderSubWindow(sw, false)
+			}
 			fmt.Fprintf(os.Stderr, "[tailnative] reloaded %s\n", wp)
 		}
 	} else if dirty {
-		h.dark = h.detectDark()
 		_ = h.rerender(false)
 	}
 }
@@ -993,15 +1036,9 @@ func (h *darwinHost) renderSubWindow(sw *subWindow, force bool) {
 	}
 	Layout(root, sw.width, sw.height)
 	sw.root = root
-	if sw.tree == nil || sw.lastDark != h.dark {
-		force = true
-	}
-	sw.lastDark = h.dark
+	setWindowBackground(sw.win, sw.tree, root)
 	if !force && sw.tree != nil && canPatch(sw.tree, root) {
 		h.patch(sw.tree, root)
-		if sw.win != 0 && root.Style.Bg.Set {
-			send(sw.win, "setBackgroundColor:", nsColor(root.Style.Bg))
-		}
 		return
 	}
 	if sw.tree != nil {
@@ -1009,9 +1046,6 @@ func (h *darwinHost) renderSubWindow(sw *subWindow, force bool) {
 	}
 	h.clearSubviews(sw.content)
 	sw.tree = h.mount(sw.content, root)
-	if sw.win != 0 && root.Style.Bg.Set {
-		send(sw.win, "setBackgroundColor:", nsColor(root.Style.Bg))
-	}
 }
 
 func (h *darwinHost) handleSubResize(sw *subWindow) {
@@ -1065,35 +1099,31 @@ func (h *darwinHost) detachSubWindow(sw *subWindow) {
 	}
 }
 
+func setWindowBackground(win id, old *widgetBinding, root *Node) {
+	if root.Style.Bg.Set {
+		send(win, "setBackgroundColor:", nsColor(root.Style.Bg))
+	} else if old != nil && old.node.Style.Bg.Set {
+		send(win, "setBackgroundColor:", send(class("NSColor"), "windowBackgroundColor"))
+	}
+}
+
 func (h *darwinHost) commitTree(root *Node, force bool) {
 	Layout(root, h.width, h.height)
 	h.root = root
 
-	if h.tree == nil || h.lastDark != h.dark {
-		force = true
+	if h.win != 0 && !h.cfg.vibrancy && !root.Style.BackdropBlur {
+		setWindowBackground(h.win, h.tree, root)
 	}
-	h.lastDark = h.dark
 
 	if !force && h.tree != nil && canPatch(h.tree, root) {
 		h.patch(h.tree, root)
-		if h.win != 0 && root.Style.Bg.Set && !h.cfg.vibrancy && !root.Style.BackdropBlur {
-			send(h.win, "setBackgroundColor:", nsColor(root.Style.Bg))
-		}
 		return
 	}
 
-	// Rebuild content subviews cleanly.
-	if len(h.byClip) > 0 {
-		nc := send(class("NSNotificationCenter"), "defaultCenter")
-		send(nc, "removeObserver:name:object:", h.target, ns("NSViewBoundsDidChangeNotification"), id(0))
-		h.byClip = map[id]*widgetBinding{}
-	}
+	// The clip and view maps also contain secondary windows.
+	h.unmountBinding(h.tree)
 	h.clearSubviews(h.content)
-	h.byView = map[id]*widgetBinding{}
 	h.tree = h.mount(h.content, root)
-	if h.win != 0 && root.Style.Bg.Set && !h.cfg.vibrancy && !root.Style.BackdropBlur {
-		send(h.win, "setBackgroundColor:", nsColor(root.Style.Bg))
-	}
 }
 
 func (h *darwinHost) clearSubviews(parent id) {
@@ -1111,6 +1141,17 @@ func canPatch(b *widgetBinding, n *Node) bool {
 	}
 	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Style.ScrollY != n.Style.ScrollY {
 		return false
+	}
+	// These styles change the native control or its wrapper.
+	switch n.Tag {
+	case "h1", "h2", "h3", "p", "span", "label":
+		if isBadgeStyle(b.node.Style) != isBadgeStyle(n.Style) {
+			return false
+		}
+	case "button":
+		if b.node.Style.Bg.Set != n.Style.Bg.Set {
+			return false
+		}
 	}
 	if n.Style.ScrollY {
 		prevStyled := hasLayerStyle(b.node.Style)
@@ -1136,12 +1177,18 @@ func canPatch(b *widgetBinding, n *Node) bool {
 	return true
 }
 
+func isBadgeStyle(s Style) bool {
+	return s.Bg.Set || s.Radius > 0 || s.BorderWidth > 0
+}
+
 func hasLayerStyle(s Style) bool {
 	return s.Bg.Set || s.BorderWidth > 0 || s.Radius > 0 || s.Shadow > 0
 }
 
 func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 	prev := b.node
+	themeChanged := b.dark != h.dark
+	b.dark = h.dark
 	b.node = n
 	b.events = n.Events
 	geomChanged := prev.X != n.X || prev.Y != n.Y || prev.W != n.W || prev.H != n.H
@@ -1169,7 +1216,7 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				send(tf, "setFrame:", rect{n.Style.PadLeft, ty, max(0, n.W-n.Style.PadLeft-n.Style.PadRight), textH})
 			}
 			if prev.Style.Bg != n.Style.Bg || prev.Style.Radius != n.Style.Radius || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow || prev.H != n.H {
-				applyLayer(b.view, n.Style, n.H)
+				patchLayer(b.view, prev.Style, n.Style, n.H)
 			}
 		} else {
 			if prev.Style.Align != n.Style.Align {
@@ -1191,8 +1238,8 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
 			send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 		}
-		if prev.Style.TextColor != n.Style.TextColor && n.Style.TextColor.Set {
-			send(tf, "setTextColor:", nsColor(n.Style.TextColor))
+		if prev.Style.TextColor != n.Style.TextColor {
+			setFieldColor(tf, n.Style.TextColor)
 		}
 	case "input":
 		// Avoid overwriting focused text field during live typing.
@@ -1208,15 +1255,15 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
 			send(b.view, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 		}
-		if prev.Style.TextColor != n.Style.TextColor && n.Style.TextColor.Set {
-			send(b.view, "setTextColor:", nsColor(n.Style.TextColor))
+		if prev.Style.TextColor != n.Style.TextColor {
+			setFieldColor(b.view, n.Style.TextColor)
 		}
 	case "textarea":
 		outer := b.view
 		tv := b.extra
 		ls := h.textareaLayerStyle(n.Style)
-		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow {
-			applyLayer(outer, ls, n.H)
+		if themeChanged || prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow {
+			patchLayer(outer, prev.Style, ls, n.H)
 		}
 		bw := ls.BorderWidth
 		innerW := max(0, n.W-2*bw)
@@ -1247,7 +1294,7 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
 				send(tv, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 			}
-			if prev.Style.TextColor != n.Style.TextColor || prev.Style.Bg != n.Style.Bg {
+			if themeChanged || prev.Style.TextColor != n.Style.TextColor || prev.Style.Bg != n.Style.Bg {
 				fg, bg := h.textareaColors(n.Style)
 				send(tv, "setTextColor:", nsColor(fg))
 				send(tv, "setBackgroundColor:", nsColor(bg))
@@ -1264,7 +1311,7 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				if s.Radius == 0 {
 					s.Radius = 6
 				}
-				applyLayer(b.view, s, n.H)
+				patchLayer(b.view, prev.Style, s, n.H)
 			}
 			if prev.Disabled != n.Disabled || prev.Style.HasOpacity != n.Style.HasOpacity || prev.Style.Opacity != n.Style.Opacity {
 				alpha := 1.0
@@ -1310,19 +1357,30 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		if n.Value != "" && (prev.Value != n.Value || prev.Options != n.Options) {
 			send(b.view, "selectItemWithTitle:", ns(n.Value))
 		}
+	case "img":
+		if strings.HasPrefix(n.Src, "sf:") && prev.Style.TextColor != n.Style.TextColor {
+			var tint id
+			if n.Style.TextColor.Set {
+				tint = nsColor(n.Style.TextColor)
+			}
+			send(b.view, "setContentTintColor:", tint)
+		}
+		if prev.Style != n.Style {
+			patchLayer(b.view, prev.Style, n.Style, n.H)
+		}
 	case "progress":
 		if b.extra != 0 {
 			if prev.Progress != n.Progress || prev.W != n.W || prev.H != n.H {
 				pct := max(0, min(1, n.Progress/100))
 				send(b.extra, "setFrame:", rect{0, 0, n.W * pct, n.H})
 			}
-			if n.Style.TextColor.Set && prev.Style.TextColor != n.Style.TextColor {
-				send(b.extra, "setBackgroundColor:", cgColor(n.Style.TextColor))
+			if prev.Style.TextColor != n.Style.TextColor || prev.Style.Bg != n.Style.Bg {
+				setProgressColors(send(b.view, "layer"), b.extra, n.Style)
 			}
 		}
 	default:
 		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Radius != n.Style.Radius || prev.Style.Shadow != n.Style.Shadow || prev.H != n.H {
-			applyLayer(b.view, n.Style, n.H)
+			patchLayer(b.view, prev.Style, n.Style, n.H)
 		}
 		if n.Style.ScrollY {
 			sv := b.view
@@ -1449,13 +1507,13 @@ func (h *darwinHost) handleScrollBounds(clip id) {
 
 func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 	frame := rect{n.X, n.Y, n.W, n.H}
-	b := &widgetBinding{node: n, events: n.Events}
+	b := &widgetBinding{node: n, events: n.Events, dark: h.dark}
 
 	switch n.Tag {
 	case "h1", "h2", "h3", "p", "span", "label":
 		// If styled as a pill/badge (bg/border/radius), wrap in a flipped container
 		// so padding, border radius, and vertical text centering look crisp in AppKit.
-		if n.Style.Bg.Set || n.Style.Radius > 0 || n.Style.BorderWidth > 0 {
+		if isBadgeStyle(n.Style) {
 			box := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
 			applyLayer(box, n.Style, n.H)
 			textH := min(n.H, n.Style.FontSize*1.45)
@@ -1510,6 +1568,9 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		send(tf, "setBezelStyle:", uintptr(1)) // NSTextFieldRoundedBezel
 		send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 		send(tf, "setDelegate:", h.target)
+		if n.Style.TextColor.Set {
+			setFieldColor(tf, n.Style.TextColor)
+		}
 		if n.Placeholder != "" {
 			send(tf, "setPlaceholderString:", ns(n.Placeholder))
 		}
@@ -1639,11 +1700,6 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		track := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
 		send(track, "setWantsLayer:", true)
 		tl := send(track, "layer")
-		bg := n.Style.Bg
-		if !bg.Set {
-			bg = Color{0.886, 0.910, 0.941, 1, true}
-		}
-		send(tl, "setBackgroundColor:", cgColor(bg))
 		r := n.H / 2
 		send(tl, "setCornerRadius:", r)
 		send(tl, "setMasksToBounds:", true)
@@ -1651,11 +1707,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		fill := send(class("CALayer"), "layer")
 		pct := max(0, min(1, n.Progress/100))
 		send(fill, "setFrame:", rect{0, 0, n.W * pct, n.H})
-		fc := n.Style.TextColor
-		if !fc.Set {
-			fc = Color{0.145, 0.388, 0.922, 1, true}
-		}
-		send(fill, "setBackgroundColor:", cgColor(fc))
+		setProgressColors(tl, fill, n.Style)
 		send(fill, "setCornerRadius:", r)
 		send(tl, "addSublayer:", fill)
 
@@ -1780,6 +1832,26 @@ var (
 	buttonCenterPara id
 )
 
+func setFieldColor(field id, c Color) {
+	if c.Set {
+		send(field, "setTextColor:", nsColor(c))
+	} else {
+		send(field, "setTextColor:", send(class("NSColor"), "controlTextColor"))
+	}
+}
+
+func setProgressColors(track, fill id, s Style) {
+	bg, fg := s.Bg, s.TextColor
+	if !bg.Set {
+		bg = Color{0.886, 0.910, 0.941, 1, true}
+	}
+	if !fg.Set {
+		fg = Color{0.145, 0.388, 0.922, 1, true}
+	}
+	send(track, "setBackgroundColor:", cgColor(bg))
+	send(fill, "setBackgroundColor:", cgColor(fg))
+}
+
 func nsColor(c Color) id {
 	if cached, ok := colorCache[c]; ok {
 		return cached
@@ -1862,8 +1934,29 @@ func cgColor(c Color) id {
 	return cg
 }
 
+// Clear only overrides that disappeared, such as a dark-only background.
+func patchLayer(v id, old, next Style, viewH float64) {
+	if hasLayerStyle(old) {
+		layer := send(v, "layer")
+		if old.Bg.Set && !next.Bg.Set {
+			send(layer, "setBackgroundColor:", id(0))
+		}
+		if old.BorderWidth > 0 && next.BorderWidth == 0 {
+			send(layer, "setBorderWidth:", 0.0)
+		}
+		if old.Shadow > 0 && next.Shadow == 0 {
+			send(layer, "setShadowOpacity:", float32(0))
+		}
+		if old.Radius > 0 && next.Radius == 0 {
+			send(layer, "setCornerRadius:", 0.0)
+			send(layer, "setMasksToBounds:", false)
+		}
+	}
+	applyLayer(v, next, viewH)
+}
+
 func applyLayer(v id, s Style, viewH float64) {
-	if !s.Bg.Set && s.BorderWidth == 0 && s.Radius == 0 && s.Shadow == 0 {
+	if !hasLayerStyle(s) {
 		return
 	}
 	send(v, "setWantsLayer:", true)

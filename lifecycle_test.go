@@ -60,3 +60,56 @@ func TestLifecycleAndStateContract(t *testing.T) {
 		t.Fatal("App must satisfy lifecycleController")
 	}
 }
+
+func TestHostLifecycleTransitions(t *testing.T) {
+	var life hostLifecycle
+	app := New("Lifecycle", 320, 240)
+	var events string
+	app.OnResume(func() {
+		events += "R"
+		// Reenter through the host during a callback (e.g. opening a dialog).
+		life.setActive(app, true)
+		app.Update()
+	}).OnPause(func() { events += "P" }).OnThemeChange(func(dark bool) {
+		if dark {
+			events += "D"
+		} else {
+			events += "L"
+		}
+		life.setTheme(app, dark)
+	})
+	life.setActive(app, false)
+	life.setTheme(app, true)
+	life.setTheme(app, true)
+	if events != "" {
+		t.Fatalf("unexpected startup events %q", events)
+	}
+	life.setActive(app, true)
+	life.setActive(app, true)
+	life.setTheme(app, false)
+	life.setActive(app, false)
+	life.setActive(app, false)
+	life.setTheme(app, false)
+	life.setTheme(app, true)
+	life.setActive(app, true)
+	if events != "RLPDR" || !app.drainQueue() {
+		t.Fatalf("events = %q, want RLPDR and a queued update", events)
+	}
+	// An independent host must deliver its own initial activation.
+	var second hostLifecycle
+	second.setActive(app, true)
+	second.setTheme(app, false)
+	if events != "RLPDRR" {
+		t.Fatalf("events leaked across hosts: %q", events)
+	}
+}
+
+func TestHostLifecycleOptionalController(t *testing.T) {
+	// A minimal hostController does not opt into lifecycle notifications.
+	var host struct{ hostController }
+	var life hostLifecycle
+	life.setActive(host, true)
+	life.setTheme(host, false)
+	life.setTheme(host, true)
+	life.setActive(host, false)
+}

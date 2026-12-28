@@ -55,11 +55,16 @@ type gtkLib struct {
 	loadErr  error
 
 	// GLib
-	idleAdd  func(fn uintptr, data uintptr) uint32
-	strFreeV func(strArray **byte)
+	idleAdd      func(fn uintptr, data uintptr) uint32
+	timeoutAdd   func(interval uint32, fn, data uintptr) uint32
+	sourceRemove func(id uint32) int32
+	free         func(ptr *byte)
+	strFreeV     func(strArray **byte)
 
 	// GObject
 	signalConnectData func(inst uintptr, signal string, handler, data, destroy uintptr, flags uint32) uint64
+	signalDisconnect  func(inst uintptr, handler uint64)
+	objectGetTheme    func(obj uintptr, key string, name **byte, key2 string, preferDark *int32, end uintptr)
 	objectUnref       func(obj uintptr)
 
 	// GDK
@@ -75,6 +80,8 @@ type gtkLib struct {
 	windowSetDefaultSize   func(win uintptr, w, h int32)
 	windowResize           func(win uintptr, w, h int32)
 	windowGetFocus         func(win uintptr) uintptr
+	windowIsActive         func(win uintptr) int32
+	settingsGetDefault     func() uintptr
 	widgetSetSizeRequest   func(w uintptr, width, height int32)
 	widgetSetSensitive     func(w uintptr, sens int32)
 	widgetSetOpacity       func(w uintptr, opacity float64)
@@ -85,7 +92,6 @@ type gtkLib struct {
 	widgetDestroy          func(w uintptr)
 	widgetGetStyleContext  func(w uintptr) uintptr
 	containerAdd           func(c, w uintptr)
-	containerRemove        func(c, w uintptr)
 	boxNew                 func(orient int32, spacing int32) uintptr
 	boxPackStart           func(box, child uintptr, expand, fill int32, pad uint32)
 	eventBoxNew            func() uintptr
@@ -191,8 +197,13 @@ func (g *gtkLib) ensureLoaded() error {
 		}
 
 		purego.RegisterLibFunc(&g.idleAdd, glibH, "g_idle_add")
+		purego.RegisterLibFunc(&g.timeoutAdd, glibH, "g_timeout_add")
+		purego.RegisterLibFunc(&g.sourceRemove, glibH, "g_source_remove")
+		purego.RegisterLibFunc(&g.free, glibH, "g_free")
 		purego.RegisterLibFunc(&g.strFreeV, glibH, "g_strfreev")
 		purego.RegisterLibFunc(&g.signalConnectData, gobjH, "g_signal_connect_data")
+		purego.RegisterLibFunc(&g.signalDisconnect, gobjH, "g_signal_handler_disconnect")
+		purego.RegisterLibFunc(&g.objectGetTheme, gobjH, "g_object_get")
 		purego.RegisterLibFunc(&g.objectUnref, gobjH, "g_object_unref")
 		purego.RegisterLibFunc(&g.atomIntern, gdkH, "gdk_atom_intern")
 		purego.RegisterLibFunc(&g.keyvalName, gdkH, "gdk_keyval_name")
@@ -201,6 +212,8 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.main, gtkH, "gtk_main")
 		purego.RegisterLibFunc(&g.mainQuit, gtkH, "gtk_main_quit")
 		purego.RegisterLibFunc(&g.windowNew, gtkH, "gtk_window_new")
+		purego.RegisterLibFunc(&g.windowIsActive, gtkH, "gtk_window_is_active")
+		purego.RegisterLibFunc(&g.settingsGetDefault, gtkH, "gtk_settings_get_default")
 		purego.RegisterLibFunc(&g.windowSetTitle, gtkH, "gtk_window_set_title")
 		purego.RegisterLibFunc(&g.windowSetDefaultSize, gtkH, "gtk_window_set_default_size")
 		purego.RegisterLibFunc(&g.windowResize, gtkH, "gtk_window_resize")
@@ -215,7 +228,6 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.widgetDestroy, gtkH, "gtk_widget_destroy")
 		purego.RegisterLibFunc(&g.widgetGetStyleContext, gtkH, "gtk_widget_get_style_context")
 		purego.RegisterLibFunc(&g.containerAdd, gtkH, "gtk_container_add")
-		purego.RegisterLibFunc(&g.containerRemove, gtkH, "gtk_container_remove")
 		purego.RegisterLibFunc(&g.boxNew, gtkH, "gtk_box_new")
 		purego.RegisterLibFunc(&g.boxPackStart, gtkH, "gtk_box_pack_start")
 		purego.RegisterLibFunc(&g.eventBoxNew, gtkH, "gtk_event_box_new")
@@ -322,6 +334,7 @@ type gdkEventKey struct {
 
 type gtkWidgetRef struct {
 	rid       uintptr
+	css       uintptr
 	nodeID    uint32
 	widget    uintptr
 	container uintptr
@@ -346,8 +359,13 @@ type gtkSubWindow struct {
 
 type gtkHost struct {
 	host     hostController
+	life     hostLifecycle
 	cfg      windowConfig
 	mainWin  uintptr
+	dialog   uintptr
+	winCSS   uintptr
+	winBg    Color
+	lifeJob  uint32
 	vbox     uintptr
 	fixed    uintptr
 	dark     bool
@@ -366,6 +384,8 @@ type gtkHost struct {
 	winRefs     map[uintptr]*gtkSubWindow
 
 	cbQuit      uintptr
+	cbLife      uintptr
+	cbSyncLife  uintptr
 	cbSubClose  uintptr
 	cbClick     uintptr
 	cbPress     uintptr
@@ -406,7 +426,11 @@ func (gtkDriver) run(host hostController) error {
 		winRefs:     map[uintptr]*gtkSubWindow{},
 	}
 	activeGtkHost = h
+	h.life.setTheme(host, h.dark)
 	defer func() {
+		if h.lifeJob != 0 {
+			gtk.sourceRemove(h.lifeJob)
+		}
 		SetTextMeasurer(nil)
 		activeGtkHost = nil
 	}()
@@ -419,6 +443,14 @@ func (gtkDriver) run(host hostController) error {
 	gtk.windowSetTitle(h.mainWin, cfg.title)
 	gtk.windowSetDefaultSize(h.mainWin, int32(cfg.width), int32(cfg.height))
 	gtk.signalConnectData(h.mainWin, "destroy", h.cbQuit, 0, 0, 0)
+	gtk.signalConnectData(h.mainWin, "notify::is-active", h.cbLife, 0, 0, 0)
+	if settings := gtk.settingsGetDefault(); settings != 0 && cfg.darkMode == "auto" && os.Getenv("GTK_THEME") == "" {
+		// GtkSettings outlives the host and its windows.
+		for _, signal := range []string{"notify::gtk-theme-name", "notify::gtk-application-prefer-dark-theme"} {
+			id := gtk.signalConnectData(settings, signal, h.cbLife, 0, 0, 0)
+			defer gtk.signalDisconnect(settings, id)
+		}
+	}
 
 	h.vbox = gtk.boxNew(gtkOrientationVert, 0)
 	if len(cfg.menus) > 0 {
@@ -544,13 +576,62 @@ func detectGtkDark(mode string) bool {
 	case "light":
 		return false
 	}
-	if env := strings.ToLower(os.Getenv("GTK_THEME")); strings.Contains(env, "dark") {
+	if env := os.Getenv("GTK_THEME"); env != "" {
+		return strings.Contains(strings.ToLower(env), "dark")
+	}
+	settings := gtk.settingsGetDefault()
+	if settings == 0 {
+		return false
+	}
+	var name *byte
+	var preferDark int32
+	gtk.objectGetTheme(settings, "gtk-theme-name", &name, "gtk-application-prefer-dark-theme", &preferDark, 0)
+	defer gtk.free(name)
+	return preferDark != 0 || strings.Contains(strings.ToLower(goCString(name)), "dark")
+}
+
+func (h *gtkHost) isActive() bool {
+	if gtk.windowIsActive(h.mainWin) != 0 || (h.dialog != 0 && gtk.windowIsActive(h.dialog) != 0) {
 		return true
+	}
+	for _, sw := range h.subWins {
+		if gtk.windowIsActive(sw.win) != 0 {
+			return true
+		}
 	}
 	return false
 }
 
+func (h *gtkHost) scheduleLifecycle() {
+	// A window manager can send focus-in after GTK has already gone idle.
+	// Coalesce the handoff into one UI-thread check across all our windows.
+	if h.lifeJob == 0 {
+		h.lifeJob = gtk.timeoutAdd(32, h.cbSyncLife, 0)
+	}
+}
+
+func (h *gtkHost) syncLifecycle() {
+	h.lifeJob = 0
+	h.life.setActive(h.host, h.isActive())
+	if dark := detectGtkDark(h.cfg.darkMode); dark != h.dark {
+		h.dark = dark
+		h.life.setTheme(h.host, dark)
+		_ = h.rerender()
+	}
+}
+
 func (h *gtkHost) initCallbacks() {
+	h.cbLife = purego.NewCallback(func(widget, pspec, data uintptr) {
+		if activeGtkHost != nil {
+			activeGtkHost.scheduleLifecycle()
+		}
+	})
+	h.cbSyncLife = purego.NewCallback(func(data uintptr) int32 {
+		if activeGtkHost != nil {
+			activeGtkHost.syncLifecycle()
+		}
+		return 0
+	})
 	h.cbQuit = purego.NewCallback(func(widget, data uintptr) {
 		gtk.mainQuit()
 	})
@@ -906,7 +987,7 @@ func (h *gtkHost) buildMenuBar(menus []Menu) uintptr {
 	return bar
 }
 
-func applyGtkCSS(w uintptr, id uintptr, tag string, s Style) {
+func applyGtkCSS(w uintptr, id uintptr, tag string, s Style, provider *uintptr) {
 	var css string
 	name := fmt.Sprintf("tn-w-%d", id)
 	if tag == "progress" {
@@ -960,17 +1041,21 @@ func applyGtkCSS(w uintptr, id uintptr, tag string, s Style) {
 		if s.Mono {
 			rules = append(rules, "font-family:monospace")
 		}
-		if len(rules) == 0 {
+		if len(rules) > 0 {
+			css = fmt.Sprintf("#%s { %s; }", name, strings.Join(rules, "; "))
+		} else if *provider == 0 {
 			return
 		}
-		css = fmt.Sprintf("#%s { %s; }", name, strings.Join(rules, "; "))
 	}
-	gtk.widgetSetName(w, name)
-	prov := gtk.cssProviderNew()
-	gtk.cssLoadFromData(prov, css, int64(len(css)), 0)
-	ctx := gtk.widgetGetStyleContext(w)
-	gtk.styleAddProvider(ctx, prov, gtkStylePrioApp)
-	gtk.objectUnref(prov)
+	// The style context owns the provider. Reloading it also clears rules
+	// from the previous theme, e.g. when a dark-only color no longer applies.
+	if *provider == 0 {
+		gtk.widgetSetName(w, name)
+		*provider = gtk.cssProviderNew()
+		gtk.styleAddProvider(gtk.widgetGetStyleContext(w), *provider, gtkStylePrioApp)
+		gtk.objectUnref(*provider)
+	}
+	gtk.cssLoadFromData(*provider, css, int64(len(css)), 0)
 }
 
 func findGtkReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
@@ -1049,7 +1134,8 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 			gtk.widgetSetSensitive(ref.widget, sens)
 		}
 	case "input":
-		if gtk.entryGetText(ref.widget) != n.Value {
+		// A style-only patch must not erase an unbound native draft.
+		if (old.Value != n.Value || n.Events["change"] != "") && gtk.entryGetText(ref.widget) != n.Value {
 			gtk.entrySetText(ref.widget, n.Value)
 		}
 		if old.Disabled != n.Disabled {
@@ -1060,7 +1146,7 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 			gtk.widgetSetSensitive(ref.widget, sens)
 		}
 	case "textarea":
-		if ref.buf != 0 {
+		if ref.buf != 0 && (old.Value != n.Value || n.Events["change"] != "") {
 			var startIter, endIter [16]uint64
 			gtk.textBufferGetBounds(ref.buf, uintptr(unsafe.Pointer(&startIter)), uintptr(unsafe.Pointer(&endIter)))
 			cur := gtk.textBufferGetText(ref.buf, uintptr(unsafe.Pointer(&startIter)), uintptr(unsafe.Pointer(&endIter)), 1)
@@ -1113,9 +1199,11 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 		}
 	}
 
-	applyGtkCSS(ref.widget, ref.rid, n.Tag, n.Style)
+	applyGtkCSS(ref.widget, ref.rid, n.Tag, n.Style, &ref.css)
 	if n.Style.HasOpacity {
 		gtk.widgetSetOpacity(ref.widget, n.Style.Opacity)
+	} else if old.Style.HasOpacity {
+		gtk.widgetSetOpacity(ref.widget, 1)
 	}
 }
 
@@ -1134,9 +1222,7 @@ func (h *gtkHost) applyGtkOps(ops []PatchOp, rn *ReconciledNode) {
 			delete(h.byNodeID, op.ID)
 			delete(h.refs, ref.rid)
 			if ref.widget != 0 {
-				if parent := gtk.widgetGetParent(ref.widget); parent != 0 {
-					gtk.containerRemove(parent, ref.widget)
-				}
+				// gtk_widget_destroy removes the parent reference itself.
 				gtk.widgetDestroy(ref.widget)
 			}
 		case PatchUpdate:
@@ -1165,6 +1251,18 @@ func (h *gtkHost) rerender() error {
 	}
 	if root != nil {
 		Layout(root, h.width, h.height)
+		bg := root.Style.Bg
+		if !bg.Set {
+			if h.dark {
+				bg = Color{0.059, 0.090, 0.165, 1, true}
+			} else {
+				bg = Color{0.973, 0.980, 0.988, 1, true}
+			}
+		}
+		if bg != h.winBg {
+			applyGtkCSS(h.mainWin, 0, "window", Style{Bg: bg}, &h.winCSS)
+			h.winBg = bg
+		}
 		ops, rn := h.rec.Reconcile(root)
 		if len(ops) > 0 {
 			if len(ops) == 1 && ops[0].Op == PatchReplace {
@@ -1187,21 +1285,10 @@ func (h *gtkHost) rerender() error {
 					}
 				}
 
-				bg := root.Style.Bg
-				if !bg.Set {
-					if h.dark {
-						bg = Color{0.059, 0.090, 0.165, 1, true}
-					} else {
-						bg = Color{0.973, 0.980, 0.988, 1, true}
-					}
-				}
-				applyGtkCSS(h.mainWin, 0, "window", Style{Bg: bg})
-
 				clear(h.byNodeID)
 				h.dropRefs(&h.mainRefs)
 				h.editSeq = 0
 				if h.fixed != 0 {
-					gtk.containerRemove(h.vbox, h.fixed)
 					gtk.widgetDestroy(h.fixed)
 				}
 				h.fixed = gtk.fixedNew()
@@ -1422,7 +1509,7 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 	if w != 0 {
 		ref.widget = w
 		gtk.widgetSetSizeRequest(w, int32(max(1, n.W)), int32(max(1, n.H)))
-		applyGtkCSS(w, rid, n.Tag, n.Style)
+		applyGtkCSS(w, rid, n.Tag, n.Style, &ref.css)
 		if n.Style.HasOpacity {
 			gtk.widgetSetOpacity(w, n.Style.Opacity)
 		}
@@ -1447,15 +1534,25 @@ func (h *gtkHost) pasteText() string {
 	return gtk.clipboardWaitForText(cb)
 }
 
+func (h *gtkHost) runDialog(dlg uintptr) int32 {
+	prev := h.dialog
+	h.dialog = dlg
+	gtk.signalConnectData(dlg, "notify::is-active", h.cbLife, 0, 0, 0)
+	resp := gtk.dialogRun(dlg)
+	h.dialog = prev
+	h.scheduleLifecycle()
+	return resp
+}
+
 func (h *gtkHost) showAlert(title, msg string) {
 	dlg := gtk.msgDialogNew(h.mainWin, 0, gtkMessageInfo, gtkButtonsOK, "%s", title+": "+msg)
-	gtk.dialogRun(dlg)
+	h.runDialog(dlg)
 	gtk.widgetDestroy(dlg)
 }
 
 func (h *gtkHost) showConfirm(title, msg string) bool {
 	dlg := gtk.msgDialogNew(h.mainWin, 0, gtkMessageQuestion, gtkButtonsOKCancel, "%s", title+": "+msg)
-	resp := gtk.dialogRun(dlg)
+	resp := h.runDialog(dlg)
 	gtk.widgetDestroy(dlg)
 	return resp == gtkResponseOK
 }
@@ -1466,7 +1563,7 @@ func (h *gtkHost) pickFile(title string, dir bool) string {
 		action = gtkFileActionFolder
 	}
 	dlg := gtk.fileChooserNew(title, h.mainWin, action, "Cancel", -6, "Open", gtkResponseAccept, 0)
-	resp := gtk.dialogRun(dlg)
+	resp := h.runDialog(dlg)
 	var out string
 	if resp == gtkResponseAccept {
 		out = gtk.fileChooserGetFilename(dlg)
@@ -1480,7 +1577,7 @@ func (h *gtkHost) saveFile(title, defaultName string) string {
 	if defaultName != "" {
 		gtk.fileChooserSetCurrName(dlg, defaultName)
 	}
-	resp := gtk.dialogRun(dlg)
+	resp := h.runDialog(dlg)
 	var out string
 	if resp == gtkResponseAccept {
 		out = gtk.fileChooserGetFilename(dlg)
@@ -1504,6 +1601,7 @@ func (h *gtkHost) openSubWindow(spec *subWindowSpec) {
 	h.winRefs[id] = sw
 	h.subWins = append(h.subWins, sw)
 	gtk.signalConnectData(win, "destroy", h.cbSubClose, id, 0, 0)
+	gtk.signalConnectData(win, "notify::is-active", h.cbLife, 0, 0, 0)
 	h.renderSubWindow(sw)
 	gtk.widgetShowAll(win)
 }
@@ -1520,7 +1618,6 @@ func (h *gtkHost) renderSubWindow(sw *gtkSubWindow) {
 	Layout(root, sw.width, sw.height)
 	h.dropRefs(&sw.refs)
 	if sw.fixed != 0 {
-		gtk.containerRemove(sw.win, sw.fixed)
 		gtk.widgetDestroy(sw.fixed)
 	}
 	sw.fixed = gtk.fixedNew()
@@ -1553,6 +1650,7 @@ func (h *gtkHost) detachSubWindow(id uintptr) {
 		return
 	}
 	delete(h.winRefs, id)
+	h.scheduleLifecycle()
 	h.dropRefs(&sw.refs)
 	for i, cur := range h.subWins {
 		if cur == sw {

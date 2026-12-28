@@ -43,3 +43,43 @@ func TestCanPatchVirtualScroll(t *testing.T) {
 		t.Fatal("expected virtual -> non-virtual transition to require remount")
 	}
 }
+
+func TestDarwinThemeNotifications(t *testing.T) {
+	var events string
+	app := New("test", 240, 160).OnThemeChange(func(dark bool) {
+		if dark {
+			events += "D"
+		} else {
+			events += "L"
+		}
+	})
+	h := &darwinHost{host: app}
+	for _, mode := range []string{"dark", "dark", "light", "light", "dark"} {
+		h.cfg.darkMode = mode
+		h.themePending = true
+		h.syncTheme()
+		if h.themePending || h.dark != (mode == "dark") {
+			t.Fatalf("mode %s was not applied", mode)
+		}
+	}
+	if events != "LD" {
+		t.Fatalf("theme events %q, want LD", events)
+	}
+}
+
+func TestDarwinThemePatchCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		tag        string
+		compatible bool
+	}{
+		{"input", true}, {"textarea", true}, {"progress", true},
+		{"span", false}, {"button", false},
+	} {
+		plain := &Node{Tag: tc.tag}
+		styled := &Node{Tag: tc.tag, Style: Style{Bg: Color{Set: true}}}
+		if canPatch(&widgetBinding{node: plain}, styled) != tc.compatible ||
+			canPatch(&widgetBinding{node: styled}, plain) != tc.compatible {
+			t.Errorf("unexpected theme patch compatibility for %s", tc.tag)
+		}
+	}
+}

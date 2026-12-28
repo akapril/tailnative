@@ -17,7 +17,7 @@ type lifecycleHooks struct {
 	onRestoreState func(state string)
 }
 
-// OnPause registers a callback invoked when the app moves to the background.
+// OnPause registers a callback invoked when the host loses activation.
 func (a *App) OnPause(fn func()) *App {
 	a.mu.Lock()
 	a.lifecycle.onPause = fn
@@ -25,7 +25,7 @@ func (a *App) OnPause(fn func()) *App {
 	return a
 }
 
-// OnResume registers a callback invoked when the app returns to the foreground.
+// OnResume registers a callback invoked on first activation and each reactivation.
 func (a *App) OnResume(fn func()) *App {
 	a.mu.Lock()
 	a.lifecycle.onResume = fn
@@ -33,7 +33,7 @@ func (a *App) OnResume(fn func()) *App {
 	return a
 }
 
-// OnThemeChange registers a callback invoked when OS appearance switches between light and dark.
+// OnThemeChange registers a callback invoked when the effective light/dark appearance changes.
 func (a *App) OnThemeChange(fn func(dark bool)) *App {
 	a.mu.Lock()
 	a.lifecycle.onThemeChange = fn
@@ -41,8 +41,8 @@ func (a *App) OnThemeChange(fn func(dark bool)) *App {
 	return a
 }
 
-// OnSaveState registers a serializer invoked when the host persists app state
-// (e.g. Android onSaveInstanceState or desktop clean shutdown).
+// OnSaveState registers the serializer used by SaveState. Android HostActivity
+// calls it for instance state. Other hosts choose when and where to save.
 func (a *App) OnSaveState(fn func() string) *App {
 	a.mu.Lock()
 	a.lifecycle.onSaveState = fn
@@ -112,5 +112,38 @@ func (a *App) emitThemeChange(dark bool) {
 	a.mu.Unlock()
 	if fn != nil {
 		fn(dark)
+	}
+}
+
+// hostLifecycle tracks one native host on its UI thread. Record transitions
+// before invoking user code, which can reenter the native event loop.
+// Explicit Trigger* calls remain independent of these OS notifications.
+type hostLifecycle struct {
+	active     bool
+	themeKnown bool
+	dark       bool
+}
+
+func (l *hostLifecycle) setActive(host hostController, active bool) {
+	if l.active == active {
+		return
+	}
+	l.active = active
+	if c, ok := host.(lifecycleController); ok {
+		if active {
+			c.emitResume()
+		} else {
+			c.emitPause()
+		}
+	}
+}
+
+func (l *hostLifecycle) setTheme(host hostController, dark bool) {
+	changed := l.themeKnown && dark != l.dark
+	l.themeKnown, l.dark = true, dark
+	if changed {
+		if c, ok := host.(lifecycleController); ok {
+			c.emitThemeChange(dark)
+		}
 	}
 }
