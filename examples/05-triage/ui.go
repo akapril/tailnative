@@ -11,6 +11,7 @@ import (
 
 	tn "github.com/akapril/tailnative"
 	"github.com/akapril/tailnative/examples/05-triage/internal/localfile"
+	"github.com/akapril/tailnative/widgets"
 )
 
 //go:embed ui.html
@@ -65,6 +66,7 @@ func launch(path string, demo bool) error {
 
 func newWorkspace(path string, demo bool) (*workspace, error) {
 	w := &workspace{app: tn.New("Triage", 1120, 748).MinSize(990, 716), path: path}
+	w.app.TemplateCompiler(widgets.All().Compile)
 	w.v.Demo = demo
 	if err := w.load(); err != nil {
 		return nil, err

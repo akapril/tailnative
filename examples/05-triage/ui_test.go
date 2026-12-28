@@ -162,3 +162,26 @@ func TestSaveRevealsSelectionOnLaterPage(t *testing.T) {
 		t.Fatal("undo lost the active row")
 	}
 }
+
+func TestSearchSubmitAndResetPager(t *testing.T) {
+	t.Setenv("TRIAGE_FILE", filepath.Join(t.TempDir(), "board.json"))
+	plan := runCLI(t, "sample", "")
+	runCLI(t, "apply", plan)
+	runCLI(t, "apply", plan)
+	w, h, send := workspaceUI(t, true)
+	send("next")
+	if h.Find("prev") == nil || h.Find("next") != nil {
+		t.Fatal("unexpected navigation on second page")
+	}
+	send("query", "no such task")
+	if err := h.Send("query", "submit", tn.Event{Value: w.v.Query}); err != nil {
+		t.Fatal(err)
+	}
+	if w.v.Count != 0 || h.Find("samples") != nil || h.Find("prev") != nil || h.Find("next") != nil {
+		t.Fatal("empty search must hide navigation and the initial sample action")
+	}
+	send("clear")
+	if w.v.Page != 1 || h.Find("query").Value != "" || h.Find("next") == nil || h.Find("open-14") == nil {
+		t.Fatal("reset did not restore the first page")
+	}
+}

@@ -1,14 +1,19 @@
 // Command tailnative-check statically inspects TailNative app directories for
 // unbalanced template blocks, unsupported HTML tags, malformed markup, and
-// unregistered on:* event handlers.
+// unregistered on:* event handlers. Built-in widgets are expanded by default.
+// Use -components with a JSON array of additional component.Definition values.
+// Without directory arguments it checks the current directory, or the examples
+// when invoked at the TailNative module root. Pass . to inspect the root itself.
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +21,8 @@ import (
 	"strings"
 
 	"github.com/akapril/tailnative"
+	"github.com/akapril/tailnative/component"
+	"github.com/akapril/tailnative/widgets"
 )
 
 var allowedTags = map[string]bool{
@@ -27,8 +34,9 @@ var allowedTags = map[string]bool{
 }
 
 var (
-	tplExprRe = regexp.MustCompile(`\{\{[^}]*\}\}`)
-	fmtAttrRe = regexp.MustCompile(`\s+%[sdvq]([\s>])`)
+	tplExprRe       = regexp.MustCompile(`\{\{[^}]*\}\}`)
+	fmtAttrRe       = regexp.MustCompile(`\s+%[sdvq]([\s>])`)
+	frameworkModule = regexp.MustCompile(`(?m)^[ \t]*module[ \t]+github\.com/akapril/tailnative[ \t]*(//.*)?\r?$`)
 )
 
 type finding struct {
@@ -37,14 +45,21 @@ type finding struct {
 }
 
 func main() {
+	path := flag.String("components", "", "JSON file with additional ui-* definitions (array of name, template, optional defaults)")
 	flag.Parse()
-	dirs := flag.Args()
-	if len(dirs) == 0 {
-		dirs = []string{"."}
+	defs, err := loadComponents(*path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tailnative-check: %s: %v\n", *path, err)
+		os.Exit(1)
+	}
+	dirs, err := checkTargets(flag.Args())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tailnative-check: %v\n", err)
+		os.Exit(1)
 	}
 	var all []finding
 	for _, dir := range dirs {
-		fs, err := checkDir(dir)
+		fs, err := checkDir(dir, defs...)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "tailnative-check: %s: %v\n", dir, err)
 			os.Exit(1)
@@ -60,7 +75,73 @@ func main() {
 	fmt.Printf("tailnative-check: OK (%d dir(s))\n", len(dirs))
 }
 
-func checkDir(dir string) ([]finding, error) {
+func checkTargets(args []string) ([]string, error) {
+	if len(args) > 0 {
+		return args, nil
+	}
+	mod, err := os.ReadFile("go.mod")
+	if err != nil || !frameworkModule.Match(mod) {
+		return []string{"."}, nil
+	}
+	entries, err := os.ReadDir("examples")
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join("examples", e.Name())
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			if isSource(file) {
+				dirs = append(dirs, dir)
+				break
+			}
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("no example sources found in examples/")
+	}
+	return dirs, nil
+}
+
+func isSource(e os.DirEntry) bool {
+	name := e.Name()
+	return !e.IsDir() && ((strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")) ||
+		(strings.HasSuffix(name, ".html") && !strings.HasSuffix(name, ".component.html")))
+}
+
+func loadComponents(path string) ([]component.Definition, error) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var defs []component.Definition
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&defs); err != nil {
+		return nil, err
+	}
+	if len(defs) == 0 || dec.Decode(new(any)) != io.EOF {
+		return nil, fmt.Errorf("expected one non-empty JSON array of components")
+	}
+	// Check all definitions, including unused ones and collisions with built-ins.
+	if _, err := component.Compile("", append(widgets.All(), defs...)...); err != nil {
+		return nil, err
+	}
+	return defs, nil
+}
+
+func checkDir(dir string, defs ...component.Definition) ([]finding, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -74,7 +155,7 @@ func checkDir(dir string) ([]finding, error) {
 	fset := token.NewFileSet()
 
 	for _, e := range entries {
-		if e.IsDir() {
+		if !isSource(e) {
 			continue
 		}
 		name := e.Name()
@@ -85,9 +166,6 @@ func checkDir(dir string) ([]finding, error) {
 				return nil, err
 			}
 			templates = append(templates, tplSource{file: full, src: string(raw)})
-			continue
-		}
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		f, err := parser.ParseFile(fset, full, nil, 0)
@@ -108,7 +186,7 @@ func checkDir(dir string) ([]finding, error) {
 			// Collect inline HTML template string literals.
 			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 				val, err := strconv.Unquote(lit.Value)
-				if err == nil && looksLikeTemplate(val) {
+				if err == nil && !strings.Contains(val, "{{@") && looksLikeTemplate(val) {
 					templates = append(templates, tplSource{file: full, src: val})
 				}
 			}
@@ -118,18 +196,27 @@ func checkDir(dir string) ([]finding, error) {
 
 	var out []finding
 	for _, tpl := range templates {
-		out = append(out, checkTemplate(tpl.file, tpl.src, handlers)...)
+		out = append(out, checkTemplate(tpl.file, tpl.src, handlers, defs...)...)
 	}
 	return out, nil
 }
 
 func looksLikeTemplate(s string) bool {
-	return strings.Contains(s, "<div") || strings.Contains(s, "<section") ||
+	return strings.Contains(s, "<ui-") || strings.Contains(s, "<div") || strings.Contains(s, "<section") ||
 		strings.Contains(s, "on:click=") || strings.Contains(s, "on:change=") ||
 		strings.Contains(s, "on:toggle=") || strings.Contains(s, "on:submit=")
 }
 
-func checkTemplate(file, src string, handlers map[string]bool) []finding {
+func checkTemplate(file, src string, handlers map[string]bool, defs ...component.Definition) []finding {
+	if strings.Contains(src, "<ui-") {
+		// A standalone fmt.Sprintf attribute is not valid markup until formatted.
+		src = fmtAttrRe.ReplaceAllString(src, " $1")
+		expanded, err := component.Compile(src, append(widgets.All(), defs...)...)
+		if err != nil {
+			return []finding{{file: file, msg: err.Error()}}
+		}
+		src = expanded
+	}
 	var out []finding
 	// 1. Check balanced {{if}} / {{range}} / {{end}} blocks.
 	depth := 0
