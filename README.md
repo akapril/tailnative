@@ -139,6 +139,8 @@ Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + S
 
 - [API & Feature Matrix](docs/api.md) — Go API, HTML tags, template syntax, Tailwind subset, and per-OS support.
 - [Mobile Guide (Android & iOS)](docs/mobile.md) — `mobile` JSON tree protocol, reusable `TailNativeView.java` SDK, and iOS `c-archive` build notes.
+- [Roadmap](docs/roadmap.md) — P0–P3 evolution plan and non-goals.
+- [Engineering Rules](AGENTS.md) — Size budgets, multi-platform rules, and DoD.
 - [Changelog](CHANGELOG.md) — Release history (`v0.2.0` – `v0.3.0`).
 
 ## Development

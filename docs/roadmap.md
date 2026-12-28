@@ -1,0 +1,42 @@
+# TailNative Roadmap
+
+Goal: evolve TailNative into a general-purpose, multi-platform native UI framework capable of complex apps while keeping desktop binaries ~2–3 MB, RAM ~15–20 MiB, zero WebView, and zero CGO on desktop.
+
+## Architecture Principle
+
+Put logic, layout, and diffing in pure Go; borrow text measurement, native controls, and GPU-accelerated animations directly from each OS.
+
+## Phases
+
+### P0 — Unified Diff/Patch Engine (`Reconciler`)
+- [x] `reconcile.go`: stable `(Tag, Key)` ID assignment and minimal `PatchOp` diff (`x`, `c`, `r`, `m`, `u`).
+- [x] `mobile/protocol.go`: `Session` (`RenderFull` / `RenderPatch`) and `PatchOp` wire format.
+- [x] Android `TailNativeView.java`: in-place view patching verified on Pixel 6a (`patch ops=2..5`, focus preserved).
+- [x] Windows `driver_windows.go`: in-place `Reconciler` patching (no full `clearControls` on updates).
+- [x] Linux `driver_linux.go`: in-place `Reconciler` patching (no full `containerRemove` on updates).
+
+### P1 — Native Text Measurement & Golden Layout Tests
+- Add `MeasureText` interface with bounded LRU cache backed by OS engines:
+  - macOS/iOS: `CoreText`
+  - Windows: GDI `GetTextExtentPoint32W`
+  - Linux: `Pango`
+  - Android: `StaticLayout`
+- Replace heuristic character width table for CJK/emoji/multiline wrapping accuracy.
+- Add cross-platform Golden JSON snapshot tests covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
+
+### P2 — Reusable Lists, Routing & Static Checker
+- Upgrade long `overflow-y-auto` lists to keyed view recycling pools with scroll anchoring.
+- Add thin Go `Router` stack (`Push`, `Pop`, `Sheet`, `Modal`, ~150 lines) driven by native transition animations.
+- Add `cmd/tailnative-check` static checker for HTML/Tailwind templates (flag unknown `on:*` handlers, missing `{{.Field}}` references, invalid tags).
+
+### P3 — Lifecycle, Native Transitions, A11y & Canvas
+- Unify lifecycle & state contract (`onPause`, `onResume`, `onSaveState`, `onThemeChange`, safe area, Dynamic Type/DPI scale).
+- Declarative `transition` flags mapped to `CALayer` / `ViewPropertyAnimator` / `UIView.animate`.
+- Default accessibility labels/roles/focus order and resilient error boundaries (preserve last valid UI frame).
+- Optional minimal `<canvas>` command stream for charts and custom drawings.
+
+## Non-Goals
+
+- Full browser HTML/CSS parity or JavaScript runtime.
+- Custom Skia/Impeller-style reimplementation of OS controls.
+- Embedded font shaping engines (HarfBuzz/FreeType).
