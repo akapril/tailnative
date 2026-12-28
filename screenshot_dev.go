@@ -1,4 +1,4 @@
-//go:build darwin && arm64 && tailnative_dev
+//go:build darwin && arm64 && tailnative_dev && !tailnative_web
 
 package tailnative
 

@@ -71,6 +71,13 @@ To enable `--screenshot <path>` (excluded from production builds to keep binarie
 CGO_ENABLED=0 go run -tags tailnative_dev ./examples/02-imagekit --light --screenshot out.png
 ```
 
+To run the optional zero-dependency offline browser backend (`net/http` + SSE, useful on Linux/Windows or mobile previews; adds 0 bytes to default macOS builds):
+
+```sh
+CGO_ENABLED=0 go run -tags tailnative_web ./examples/01-hello
+# Optional custom listen address: TAILNATIVE_ADDR=0.0.0.0:8080
+```
+
 ## Example
 
 ```go
