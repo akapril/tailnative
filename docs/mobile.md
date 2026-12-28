@@ -28,7 +28,24 @@ Zero WebView, zero AndroidX. `dev.tailnative.TailNativeView` extends `FrameLayou
 - `TextView` (text & pill badges, `wr`/`tr`), `Button` (`RippleDrawable`), `EditText` (single-line & multiline `textarea` with focus/selection preservation), `Spinner` (`select`), `Switch` (`toggle`), `CheckBox`, tinted `ProgressBar` (`LayerDrawable`), `ImageView` (bounded `LruCache<String, Bitmap>`), and `ScrollView` (viewport virtualization when `ch.length() > 24`, `160dp` overscan).
 - `setInsets(topPx, bottomPx)` returns `boolean` so Activities only call `render()` when system bar insets actually change (avoids full rebuilds during IME animations).
 
-Minimal Activity wiring (see `examples/android-hello/src/dev/tailnative/hello/TailNativeActivity.java`):
+### Activity lifecycle
+
+For a single Activity, extend `TailNativeView.HostActivity`, load the Go shared library, and implement `createBridge()`. Register the Go callbacks during package initialization and bind the app before the Activity starts.
+
+```go
+var app = tailnative.New("Notes", 0, 0)
+
+func init() {
+    app.OnSaveState(saveDraft).OnRestoreState(restoreDraft)
+    android.BindLifecycle(app)
+}
+```
+
+Import `github.com/akapril/tailnative/mobile/android` for the JNI entry points. The adapter forwards activation and light/dark changes, restores the saved string before the first render, and omits empty snapshots or snapshots larger than 65,536 bytes. Bind one app per process. Calling `android.BindLifecycle(nil)` detaches the handlers.
+
+[Hello](../examples/android-hello/main.go) saves its form. [TailNotes](../examples/android-notes/main.go) saves filters and the active editor draft. Saved notes remain in `notes.json`. Activity state is temporary. Save durable work separately.
+
+Existing Activities can keep using the view and provide their own lifecycle handling.
 
 ```java
 TailNativeView view = new TailNativeView(this, new TailNativeView.Bridge() {
@@ -70,4 +87,6 @@ bash examples/ios-hello/build.sh
 # xcrun devicectl device install app --device <UDID> dist/ios/TailNativeHello.app
 ```
 
-*Note:* `dist/ios/TailNativeHello.app` links only UIKit, Foundation, CoreGraphics, QuartzCore, and system libs (`2.5 MB` binary, zero WebKit); physical iPhone runtime verification is pending.
+The example mounts once on first activation, after the launch controller appears. UIApplication notifications drive pause and resume. The root view observes style changes on iOS 17 and later. A view controller override handles iOS 15–16. State persistence stays with the host.
+
+On iPhone 13 the test window switched to the opposite appearance and back. The background returned to its initial color and the top inset stayed at 47 pt. The older trait fallback still needs a device check.

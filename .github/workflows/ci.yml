@@ -19,7 +19,7 @@ jobs:
         run: |
           go test -v ./...
           go vet ./...
-          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/ios-hello
+          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/android-notes examples/ios-hello
           go test -tags tailnative_web -count=1 ./...
       - name: Race Detector
         env:
@@ -37,6 +37,14 @@ jobs:
           SIZE=$(stat -f%z /tmp/hello)
           echo "macos hello size: ${SIZE}B"
           test "$SIZE" -le 3145728
+      - name: Compile iOS host and tests (arm64)
+        run: |
+          bash examples/ios-hello/build.sh
+          export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
+          export CGO_CFLAGS="-isysroot $(xcrun --sdk iphoneos --show-sdk-path) -miphoneos-version-min=15.0"
+          export CGO_LDFLAGS="$CGO_CFLAGS"
+          go vet . ./examples/ios-hello
+          go test -c -o "$RUNNER_TEMP/ios.test" .
 
   linux:
     runs-on: ubuntu-latest
@@ -55,7 +63,7 @@ jobs:
         run: |
           go test -v ./...
           go vet ./...
-          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/ios-hello
+          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/android-notes examples/ios-hello
           go test -tags tailnative_web -count=1 ./...
       - name: Race Detector
         env:
@@ -91,7 +99,7 @@ jobs:
         run: |
           go test -v ./...
           go vet ./...
-          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/ios-hello
+          go run ./cmd/tailnative-check examples/01-hello examples/02-imagekit examples/03-sysmon examples/04-menubar examples/android-hello examples/android-notes examples/ios-hello
           go test -tags tailnative_web -count=1 ./...
       - name: Build Examples & Smoke Launch
         env:
@@ -144,3 +152,7 @@ jobs:
           SIZE=$(stat -c%s dist/android/tailnative-hello.apk)
           echo "android apk size: ${SIZE}B"
           test "$SIZE" -le 2936012
+      - name: Build Android Notes APK (arm64-v8a)
+        run: |
+          go run ./cmd/tailnative-android -pkg ./examples/android-notes -out dist/android/tailnotes.apk
+          test -s dist/android/tailnotes.apk

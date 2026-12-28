@@ -9,9 +9,10 @@ All notable changes to TailNative are recorded here.
 - **Native `MeasureText` (P1):** `measure.go` interface + `512`-entry bounded cache with native measurers on **macOS** & **iOS** (`NSString.boundingRectWithSize:`), **Windows** (GDI `DrawTextW`), **Linux** (`Pango`), and reusable `TailNativeView.measureText` (`StaticLayout`) helper on **Android**.
 - **Cross-platform Golden tests:** `golden_test.go` + `testdata/golden/*.json` (CRLF-normalized for Windows CI).
 - **Navigation, CLI tools & governance (P2):** `Router` stack (`router.go`), `cmd/tailnative-android` pure-Go APK builder, `cmd/tailnative-check` static template checker (wired into CI), `examples/android-notes` (`TailNotes`: 50-row virtualized list, `142 ms` cold launch, `64.5 MB` PSS, `0` WebViews), `examples/ios-hello` (`2.6 MB` `.app`, wireless-verified on iPhone 13), `AGENTS.md`, `docs/roadmap.md`, and CI binary/APK size budgets.
-- **Lifecycle contract (P3):** `lifecycle.go` (`OnPause`, `OnResume`, `OnThemeChange`, `OnSaveState`, `OnRestoreState`).
+- **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- Theme updates preserve unbound drafts in compatible AppKit, UIKit, GTK and Win32 main-window controls. iOS applies the safe area before computing patches. GTK coalesces window focus changes.
 - **iOS (`driver_ios.go`):** Centered pill badges, right-aligned `UISwitch`, dark rounded `UITextField` with `12pt` left padding, and tinted `UIProgressView` (verified on physical iPhone 13).
 
 ## v0.3.0 — 2026-12-28

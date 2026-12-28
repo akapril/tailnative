@@ -1,6 +1,6 @@
 # TailNative API & Feature Matrix
 
-Concise reference for `github.com/akapril/tailnative` (`v0.3.0`).
+Concise reference for `github.com/akapril/tailnative` (working tree).
 
 ## App Lifecycle & Window Control
 
@@ -19,6 +19,14 @@ Concise reference for `github.com/akapril/tailnative` (`v0.3.0`).
 | `Dispatch(fn func())` | Run `fn` on the UI thread and re-render (safe from goroutines). |
 | `OnPause` / `OnResume` / `OnThemeChange` / `OnSaveState` / `OnRestoreState` | Unified lifecycle & state persistence hooks (`Trigger*` / `SaveState` / `RestoreState` for host shells). |
 | `Quit()` | Close the event loop cleanly. |
+
+### Native lifecycle delivery
+
+Register hooks before starting the host. The first activation calls `OnResume`. Losing activation calls `OnPause`, including temporary interruptions on iOS. Switching windows inside one app should keep it active. GTK groups focus changes over 32 ms. A host suppresses repeated states and uses the initial appearance as its baseline. `OnThemeChange` runs before the next themed render. A fixed `--light` or `--dark` appearance ignores system changes.
+
+Native hooks run on the host UI thread. Keep them short. Custom shells can call `TriggerPause`, `TriggerResume` and `TriggerThemeChange` directly. Each explicit call invokes the registered handler synchronously, so a shell forwarding the same OS event twice will deliver it twice.
+
+`SaveState()` and `RestoreState(snapshot)` leave storage to the host. The [Android single-Activity adapter](mobile.md#activity-lifecycle) saves a small snapshot in the instance Bundle. Desktop and iOS apps choose when and where to persist their state. An interruption or process exit does not guarantee a save.
 
 ## Events, Menus & System Integration
 
@@ -73,7 +81,9 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | Core widgets (`text`, `button`, `input`, `textarea`, `select`, `toggle`, `checkbox`, `progress`) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Local `<img>` | ✅ | ✅ (GDI+) | ✅ | ✅ (`LruCache`) | ✅ |
 | SF Symbols (`sf:*`) | ✅ | Skipped | Fallback icon | Skipped | ✅ |
-| Dark mode | ✅ (live) | ✅ (DWM title bar + dark controls) | ✅ (`GTK_THEME` + root CSS) | ✅ (live `onConfigurationChanged`) | ✅ |
+| `OnPause` / `OnResume` | AppKit activation | `WM_ACTIVATEAPP` | GTK window and dialog focus | `HostActivity` | UIApplication activation |
+| Dark mode / `OnThemeChange` | Effective appearance | `AppsUseLightTheme`, light fallback | `GTK_THEME` override or GTK settings | `HostActivity` configuration | UIKit style traits |
+| State storage | App-managed | App-managed | App-managed | Instance Bundle, up to 64 KiB | App-managed |
 | Rounded colored `progress` | ✅ | ✅ (owner-draw) | ✅ (CSS trough/progress) | ✅ (`LayerDrawable`) | ✅ |
 | Focus & cursor preservation on re-render | ✅ (in-place patch) | ✅ (`Reconciler` in-place + `EM_GETSEL`) | ✅ (`Reconciler` in-place + cursor) | ✅ (`Session` in-place patch) | ✅ (`Reconciler` in-place) |
 | `overflow-y-auto` virtualization (`>24` rows) | ✅ | Scrollable | Scrollable | ✅ (`160dp` overscan) | Scrollable |
@@ -83,6 +93,8 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | Native `Menu` / dialogs / clipboard / `OpenWindow` | ✅ | ✅ | ✅ | Host Activity / Bridge | Basic dialogs |
 | `Menubar` / `Vibrancy` / `OnGlobalKey` | ✅ | — | — | — | — |
 | Device / Runtime verification | Apple M4 + CI | Windows 11 host + CI | `xvfb-run` + race CI | Pixel 6a (Android 16) + CI | iPhone 13 (real device) |
+
+Theme changes can remount controls if the native structure changes. Windows and GTK secondary windows rebuild their content on refresh. Keep drafts in the app model when they must survive remounts. Device results above describe the examples and do not certify every feature on every OS version.
 
 ## Build Flags
 

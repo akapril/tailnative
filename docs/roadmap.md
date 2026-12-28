@@ -18,17 +18,21 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 
 ### P1 — Native Text Measurement & Golden Layout Tests
 - [x] Add `MeasureText` interface with bounded LRU cache (`measure.go`, `512` entries).
-- [x] Wire native OS measurers on macOS (`NSString.boundingRectWithSize:`), Windows (`GDI DrawTextW`), iOS (`NSString.boundingRectWithSize:`), Linux (`Pango`), and Android (`StaticLayout` helper in `TailNativeView.java`).
+- [x] Wire native OS measurers on macOS and iOS (`NSString.boundingRectWithSize:`), Windows (`GDI DrawTextW`) and Linux (`Pango`).
+- [ ] Connect the Android `StaticLayout` helper in `TailNativeView.java` to Go layout and measure JNI overhead.
 - [x] Add cross-platform Golden JSON snapshot tests (`golden_test.go`, `testdata/golden/*.json`) covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
 
 ### P2 — Reusable Lists, Routing & Static Checker
-- Upgrade long `overflow-y-auto` lists to keyed view recycling pools with scroll anchoring.
+- [ ] Upgrade long `overflow-y-auto` lists to keyed view recycling pools with scroll anchoring.
 - [x] Add thin Go `Router` stack (`router.go`: `Push`, `Pop`, `Replace`, `Reset`, `OnChange`).
 - [x] Add `cmd/tailnative-check` static checker for HTML/Tailwind templates (unbalanced blocks, unsupported tags, unregistered `on:*` handlers).
 
 ### P3 — Lifecycle, Native Transitions, A11y & Canvas
 - [x] Unify lifecycle & state contract (`lifecycle.go`: `OnPause`, `OnResume`, `OnThemeChange`, `OnSaveState`, `OnRestoreState`).
-- [ ] Wire host lifecycle callbacks, safe-area / Dynamic Type / DPI scale constants across all 5 drivers.
+- [x] Connect activation and effective appearance callbacks on all five native hosts.
+- [ ] Verify the new Win32 activation and live theme behavior on a Windows desktop.
+- [x] Restore Android Hello form state and TailNotes drafts via the Activity Bundle. Other hosts keep application-managed persistence.
+- [ ] Align safe-area, Dynamic Type and DPI scaling across the five drivers.
 - [ ] Declarative `transition` flags mapped to `CALayer` / `ViewPropertyAnimator` / `UIView.animate`.
 - [ ] Default accessibility labels/roles/focus order and resilient error boundaries (preserve last valid UI frame).
 - [ ] Optional minimal `<canvas>` command stream for charts and custom drawings.
