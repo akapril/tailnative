@@ -3,6 +3,19 @@ package tailnative
 import (
 	"strconv"
 	"strings"
+	"sync"
+)
+
+type styleCacheKey struct {
+	cls  string
+	dark bool
+}
+
+const maxStyleCacheEntries = 512
+
+var (
+	styleCacheMu sync.RWMutex
+	styleCache   = map[styleCacheKey]Style{}
 )
 
 var tailwindColors = map[string]Color{
@@ -96,6 +109,14 @@ var tailwindColors = map[string]Color{
 
 // ParseStyle resolves Tailwind utility classes for light or dark appearance.
 func ParseStyle(cls string, dark bool) Style {
+	key := styleCacheKey{cls: cls, dark: dark}
+	styleCacheMu.RLock()
+	if cached, ok := styleCache[key]; ok {
+		styleCacheMu.RUnlock()
+		return cached
+	}
+	styleCacheMu.RUnlock()
+
 	s := Style{
 		FlexDir:    "col",
 		FontSize:   13,
@@ -118,6 +139,13 @@ func ParseStyle(cls string, dark bool) Style {
 			applyToken(&s, tok)
 		}
 	}
+
+	styleCacheMu.Lock()
+	if len(styleCache) >= maxStyleCacheEntries {
+		clear(styleCache)
+	}
+	styleCache[key] = s
+	styleCacheMu.Unlock()
 	return s
 }
 

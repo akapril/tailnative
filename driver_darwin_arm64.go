@@ -860,11 +860,17 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 	prev := b.node
 	b.node = n
 	b.events = n.Events
-	frame := rect{n.X, n.Y, n.W, n.H}
-	send(b.view, "setFrame:", frame)
-	send(b.view, "setHidden:", n.Style.Hidden)
-	if n.Style.HasOpacity {
+	geomChanged := prev.X != n.X || prev.Y != n.Y || prev.W != n.W || prev.H != n.H
+	if geomChanged {
+		send(b.view, "setFrame:", rect{n.X, n.Y, n.W, n.H})
+	}
+	if prev.Style.Hidden != n.Style.Hidden {
+		send(b.view, "setHidden:", n.Style.Hidden)
+	}
+	if n.Style.HasOpacity && (!prev.Style.HasOpacity || prev.Style.Opacity != n.Style.Opacity) {
 		send(b.view, "setAlphaValue:", n.Style.Opacity)
+	} else if !n.Style.HasOpacity && prev.Style.HasOpacity && n.Tag != "button" {
+		send(b.view, "setAlphaValue:", 1.0)
 	}
 
 	switch n.Tag {
@@ -873,10 +879,12 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		isBadge := b.extra != 0
 		if isBadge {
 			tf = b.extra
-			textH := min(n.H, n.Style.FontSize*1.45)
-			ty := max(0, (n.H-textH)/2)
-			send(tf, "setFrame:", rect{n.Style.PadLeft, ty, max(0, n.W-n.Style.PadLeft-n.Style.PadRight), textH})
-			if prev.Style.Bg != n.Style.Bg || prev.Style.Radius != n.Style.Radius || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow {
+			if prev.W != n.W || prev.H != n.H || prev.Style.PadLeft != n.Style.PadLeft || prev.Style.PadRight != n.Style.PadRight || prev.Style.FontSize != n.Style.FontSize {
+				textH := min(n.H, n.Style.FontSize*1.45)
+				ty := max(0, (n.H-textH)/2)
+				send(tf, "setFrame:", rect{n.Style.PadLeft, ty, max(0, n.W-n.Style.PadLeft-n.Style.PadRight), textH})
+			}
+			if prev.Style.Bg != n.Style.Bg || prev.Style.Radius != n.Style.Radius || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow || prev.H != n.H {
 				applyLayer(b.view, n.Style, n.H)
 			}
 		} else {
@@ -974,11 +982,15 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				}
 				applyLayer(b.view, s, n.H)
 			}
-			alpha := 1.0
-			if n.Disabled {
-				alpha = 0.5
+			if prev.Disabled != n.Disabled || prev.Style.HasOpacity != n.Style.HasOpacity || prev.Style.Opacity != n.Style.Opacity {
+				alpha := 1.0
+				if n.Disabled {
+					alpha = 0.5
+				} else if n.Style.HasOpacity {
+					alpha = n.Style.Opacity
+				}
+				send(b.view, "setAlphaValue:", alpha)
 			}
-			send(b.view, "setAlphaValue:", alpha)
 		} else {
 			if prev.Text != n.Text {
 				send(b.view, "setTitle:", ns(n.Text))
@@ -987,14 +999,20 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				send(b.view, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 			}
 		}
-		send(b.view, "setEnabled:", !n.Disabled)
-	case "checkbox", "toggle":
-		state := 0
-		if n.Checked {
-			state = 1
+		if prev.Disabled != n.Disabled {
+			send(b.view, "setEnabled:", !n.Disabled)
 		}
-		send(b.view, "setState:", uintptr(state))
-		send(b.view, "setEnabled:", !n.Disabled)
+	case "checkbox", "toggle":
+		if prev.Checked != n.Checked {
+			state := 0
+			if n.Checked {
+				state = 1
+			}
+			send(b.view, "setState:", uintptr(state))
+		}
+		if prev.Disabled != n.Disabled {
+			send(b.view, "setEnabled:", !n.Disabled)
+		}
 	case "select":
 		if prev.Options != n.Options {
 			send(b.view, "removeAllItems")
@@ -1010,22 +1028,28 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		}
 	case "progress":
 		if b.extra != 0 {
-			pct := max(0, min(1, n.Progress/100))
-			send(b.extra, "setFrame:", rect{0, 0, n.W * pct, n.H})
-			if n.Style.TextColor.Set {
+			if prev.Progress != n.Progress || prev.W != n.W || prev.H != n.H {
+				pct := max(0, min(1, n.Progress/100))
+				send(b.extra, "setFrame:", rect{0, 0, n.W * pct, n.H})
+			}
+			if n.Style.TextColor.Set && prev.Style.TextColor != n.Style.TextColor {
 				send(b.extra, "setBackgroundColor:", cgColor(n.Style.TextColor))
 			}
 		}
 	default:
-		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Radius != n.Style.Radius || prev.Style.Shadow != n.Style.Shadow {
+		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Radius != n.Style.Radius || prev.Style.Shadow != n.Style.Shadow || prev.H != n.H {
 			applyLayer(b.view, n.Style, n.H)
 		}
 		if n.Style.ScrollY {
 			sv := b.view
 			if b.extra != 0 {
 				sv = b.extra
-				send(sv, "setFrame:", rect{0, 0, n.W, n.H})
-				clipScrollLayer(sv, n.Style, n.H)
+				if prev.W != n.W || prev.H != n.H {
+					send(sv, "setFrame:", rect{0, 0, n.W, n.H})
+				}
+				if prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || prev.H != n.H {
+					clipScrollLayer(sv, n.Style, n.H)
+				}
 			}
 			doc := send(sv, "documentView")
 			if doc != 0 {
@@ -1036,7 +1060,10 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 					}
 				}
 				docH = max(n.H, docH+n.Style.PadBottom)
-				send(doc, "setFrame:", rect{0, 0, n.W, docH})
+				cur := objc.Send[rect](doc, selector("frame"))
+				if cur.w != n.W || cur.h != docH {
+					send(doc, "setFrame:", rect{0, 0, n.W, docH})
+				}
 			}
 		}
 	}
@@ -1346,8 +1373,32 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 	return b
 }
 
+type fontKey struct {
+	size   float64
+	weight int
+	mono   bool
+}
+
+var (
+	colorCache       = map[Color]id{}
+	cgColorCache     = map[Color]id{}
+	fontCache        = map[fontKey]id{}
+	attrKeyColor     id
+	attrKeyFont      id
+	attrKeyPara      id
+	buttonCenterPara id
+)
+
 func nsColor(c Color) id {
-	return send(class("NSColor"), "colorWithSRGBRed:green:blue:alpha:", c.R, c.G, c.B, c.A)
+	if cached, ok := colorCache[c]; ok {
+		return cached
+	}
+	v := send(class("NSColor"), "colorWithSRGBRed:green:blue:alpha:", c.R, c.G, c.B, c.A)
+	if v != 0 {
+		v = send(v, "retain")
+		colorCache[c] = v
+	}
+	return v
 }
 
 func (h *darwinHost) textareaColors(s Style) (fg, bg Color) {
@@ -1410,7 +1461,14 @@ func clipScrollLayer(sv id, s Style, viewH float64) {
 }
 
 func cgColor(c Color) id {
-	return send(nsColor(c), "CGColor")
+	if cached, ok := cgColorCache[c]; ok {
+		return cached
+	}
+	cg := send(nsColor(c), "CGColor")
+	if cg != 0 {
+		cgColorCache[c] = cg
+	}
+	return cg
 }
 
 func applyLayer(v id, s Style, viewH float64) {
@@ -1457,23 +1515,31 @@ func applyLayer(v id, s Style, viewH float64) {
 }
 
 func applyButtonTitle(btn id, title string, s Style) {
+	if attrKeyColor == 0 {
+		attrKeyColor = send(ns("NSColor"), "retain")
+		attrKeyFont = send(ns("NSFont"), "retain")
+		attrKeyPara = send(ns("NSParagraphStyle"), "retain")
+		buttonCenterPara = send(class("NSMutableParagraphStyle"), "new")
+		send(buttonCenterPara, "setAlignment:", uintptr(1)) // NSTextAlignmentCenter
+	}
 	fg := s.TextColor
 	if !fg.Set {
 		fg = Color{1, 1, 1, 1, true}
 	}
-	dict := send(class("NSMutableDictionary"), "dictionary")
-	send(dict, "setObject:forKey:", nsColor(fg), ns("NSColor"))
-	send(dict, "setObject:forKey:", makeFont(s.FontSize, s.FontWeight, s.Mono), ns("NSFont"))
-	para := send(class("NSMutableParagraphStyle"), "new")
-	send(para, "setAlignment:", uintptr(1)) // NSTextAlignmentCenter
-	send(dict, "setObject:forKey:", para, ns("NSParagraphStyle"))
-	send(para, "release")
+	dict := send(class("NSMutableDictionary"), "dictionaryWithCapacity:", uintptr(3))
+	send(dict, "setObject:forKey:", nsColor(fg), attrKeyColor)
+	send(dict, "setObject:forKey:", makeFont(s.FontSize, s.FontWeight, s.Mono), attrKeyFont)
+	send(dict, "setObject:forKey:", buttonCenterPara, attrKeyPara)
 	attr := send(send(class("NSAttributedString"), "alloc"), "initWithString:attributes:", ns(title), dict)
 	send(btn, "setAttributedTitle:", attr)
 	send(attr, "release")
 }
 
 func makeFont(size float64, weight int, mono bool) id {
+	key := fontKey{size: size, weight: weight, mono: mono}
+	if cached, ok := fontCache[key]; ok {
+		return cached
+	}
 	// NSFontWeight values: regular 0.0, medium 0.23, semibold 0.30, bold 0.40
 	w := 0.0
 	switch {
@@ -1484,10 +1550,17 @@ func makeFont(size float64, weight int, mono bool) id {
 	case weight >= 500:
 		w = 0.23
 	}
+	var f id
 	if mono {
-		return send(class("NSFont"), "monospacedSystemFontOfSize:weight:", size, w)
+		f = send(class("NSFont"), "monospacedSystemFontOfSize:weight:", size, w)
+	} else {
+		f = send(class("NSFont"), "systemFontOfSize:weight:", size, w)
 	}
-	return send(class("NSFont"), "systemFontOfSize:weight:", size, w)
+	if f != 0 {
+		f = send(f, "retain")
+		fontCache[key] = f
+	}
+	return f
 }
 
 var _ = unsafe.Sizeof(uintptr(0))

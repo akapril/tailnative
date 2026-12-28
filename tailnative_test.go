@@ -398,3 +398,23 @@ func TestDropAndMenuHostContract(t *testing.T) {
 		t.Fatal("expected menu item callback to run")
 	}
 }
+
+func TestParseStyleCacheReturnsEquivalentValue(t *testing.T) {
+	cls := "flex flex-row items-center gap-2 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 rounded-xl shadow-sm"
+	first := ParseStyle(cls, false)
+	second := ParseStyle(cls, false)
+	if first != second {
+		t.Fatalf("cache mismatch: %+v vs %+v", first, second)
+	}
+	dark := ParseStyle(cls, true)
+	if dark.Bg == first.Bg {
+		t.Fatal("cache must key on dark mode")
+	}
+}
+
+func BenchmarkParseStyle(b *testing.B) {
+	cls := "flex flex-row items-center justify-between gap-2 px-3 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-sm"
+	for i := 0; i < b.N; i++ {
+		_ = ParseStyle(cls, i&1 == 0)
+	}
+}
