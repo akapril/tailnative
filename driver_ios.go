@@ -4,6 +4,7 @@ package tailnative
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -48,6 +49,7 @@ const (
 )
 
 type iosBinding struct {
+	nodeID uint32
 	view   iosID
 	node   *Node
 	events map[string]string
@@ -67,6 +69,9 @@ type iosHost struct {
 	topInset float64
 	botInset float64
 	inAction bool
+	rec      Reconciler
+	rootID   uint32
+	byNodeID map[uint32]*iosBinding
 	byView   map[iosID]*iosBinding
 	bindings []*iosBinding
 	delegate iosID
@@ -79,13 +84,15 @@ func (iosDriver) run(host hostController) error {
 	runtime.LockOSThread()
 	cfg := host.windowConfig()
 	h := &iosHost{
-		host:   host,
-		cfg:    cfg,
-		width:  cfg.width,
-		height: cfg.height,
-		byView: map[iosID]*iosBinding{},
+		host:     host,
+		cfg:      cfg,
+		width:    cfg.width,
+		height:   cfg.height,
+		byNodeID: map[uint32]*iosBinding{},
+		byView:   map[iosID]*iosBinding{},
 	}
 	activeIOSHost = h
+	SetTextMeasurer(iosTextMeasurer{})
 	if err := h.registerClasses(); err != nil {
 		return err
 	}
@@ -320,6 +327,145 @@ func (h *iosHost) handleTextViewChange(tv iosID) {
 	}
 }
 
+func findIOSReconciled(root *ReconciledNode, id uint32) *ReconciledNode {
+	if root == nil {
+		return nil
+	}
+	if root.ID == id {
+		return root
+	}
+	for _, c := range root.Children {
+		if got := findIOSReconciled(c, id); got != nil {
+			return got
+		}
+	}
+	return nil
+}
+
+func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
+	old := b.node
+	b.node = n
+	b.events = n.Events
+	ny := n.Y
+	if b.nodeID == h.rootID {
+		ny += h.topInset
+	}
+
+	if old.X != n.X || old.Y != n.Y || old.W != n.W || old.H != n.H || (b.nodeID == h.rootID && ny != n.Y) {
+		frame := iosRect{n.X, ny, max(0, n.W), max(0, n.H)}
+		if n.Tag == "toggle" || n.Tag == "checkbox" {
+			frame = iosRect{n.X + n.W - 51, ny + (n.H-31)/2, 51, 31}
+		}
+		iosSend(b.view, "setFrame:", frame)
+	}
+
+	switch n.Tag {
+	case "h1", "h2", "h3", "p", "span", "label":
+		if old.Text != n.Text {
+			iosSend(b.view, "setText:", iosNS(n.Text))
+		}
+		if n.Style.TextColor.Set && old.Style.TextColor != n.Style.TextColor {
+			iosSend(b.view, "setTextColor:", uiColor(n.Style.TextColor))
+		}
+		if old.Style.Bg != n.Style.Bg || old.Style.BorderColor != n.Style.BorderColor || old.Style.Radius != n.Style.Radius {
+			applyIOSLayer(b.view, n.Style, n.H)
+		}
+	case "button":
+		if old.Text != n.Text {
+			iosSend(b.view, "setTitle:forState:", iosNS(n.Text), uintptr(0))
+		}
+		if old.Disabled != n.Disabled {
+			iosSend(b.view, "setEnabled:", !n.Disabled)
+		}
+		if old.Style.Bg != n.Style.Bg || old.Style.BorderColor != n.Style.BorderColor || old.Style.Radius != n.Style.Radius {
+			applyIOSLayer(b.view, n.Style, n.H)
+		}
+		if n.Style.TextColor.Set && old.Style.TextColor != n.Style.TextColor {
+			iosSend(b.view, "setTitleColor:forState:", uiColor(n.Style.TextColor), uintptr(0))
+		}
+	case "input", "textarea":
+		// Keep cursor, selection, and Pinyin composition intact when value matches.
+		if iosStr(iosSend(b.view, "text")) != n.Value {
+			iosSend(b.view, "setText:", iosNS(n.Value))
+		}
+		if n.Tag == "input" && old.Disabled != n.Disabled {
+			iosSend(b.view, "setEnabled:", !n.Disabled)
+		}
+	case "toggle", "checkbox":
+		cur := objc.Send[bool](b.view, iosSel("isOn"))
+		if cur != n.Checked {
+			iosSend(b.view, "setOn:animated:", n.Checked, true)
+		}
+		if old.Disabled != n.Disabled {
+			iosSend(b.view, "setEnabled:", !n.Disabled)
+		}
+	case "progress":
+		if old.Progress != n.Progress {
+			iosSend(b.view, "setProgress:animated:", float32(max(0, min(1, n.Progress/100))), true)
+		}
+		if n.Style.TextColor.Set && old.Style.TextColor != n.Style.TextColor {
+			iosSend(b.view, "setProgressTintColor:", uiColor(n.Style.TextColor))
+		}
+		if n.Style.Bg.Set && old.Style.Bg != n.Style.Bg {
+			iosSend(b.view, "setTrackTintColor:", uiColor(n.Style.Bg))
+		}
+	case "img":
+		if old.Src != n.Src {
+			if strings.HasPrefix(n.Src, "sf:") {
+				if img := iosSend(iosClass("UIImage"), "systemImageNamed:", iosNS(n.Src[3:])); img != 0 {
+					iosSend(b.view, "setImage:", img)
+				}
+			} else if n.Src != "" {
+				if img := iosSend(iosClass("UIImage"), "imageWithContentsOfFile:", iosNS(n.Src)); img != 0 {
+					iosSend(b.view, "setImage:", img)
+				}
+			}
+		}
+	default:
+		if old.Style.Bg != n.Style.Bg || old.Style.BorderColor != n.Style.BorderColor || old.Style.Radius != n.Style.Radius {
+			applyIOSLayer(b.view, n.Style, n.H)
+		}
+	}
+
+	if n.Style.HasOpacity {
+		iosSend(b.view, "setAlpha:", n.Style.Opacity)
+	}
+	if b.nodeID == h.rootID && n.Style.Bg.Set {
+		iosSend(h.rootView, "setBackgroundColor:", uiColor(n.Style.Bg))
+	}
+}
+
+func (h *iosHost) applyIOSOps(ops []PatchOp, rn *ReconciledNode) {
+	prev := h.inAction
+	h.inAction = true
+	defer func() { h.inAction = prev }()
+
+	for _, op := range ops {
+		switch op.Op {
+		case PatchRemove:
+			if b, ok := h.byNodeID[op.ID]; ok {
+				iosSend(b.view, "removeFromSuperview")
+				delete(h.byNodeID, op.ID)
+				delete(h.byView, b.view)
+			}
+		case PatchUpdate:
+			if b, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
+				h.patchIOSBinding(b, op.Node)
+			}
+		case PatchCreate:
+			parent := h.byNodeID[op.ParentID]
+			if parent == nil {
+				continue
+			}
+			sub := findIOSReconciled(rn, op.ID)
+			if sub == nil {
+				continue
+			}
+			h.mountReconciled(parent.view, sub)
+		}
+	}
+}
+
 func (h *iosHost) rerender() error {
 	if h.rootView == 0 {
 		return nil
@@ -330,20 +476,37 @@ func (h *iosHost) rerender() error {
 	}
 	availH := max(0, h.height-h.topInset-h.botInset)
 	Layout(root, h.width, availH)
-	for _, b := range h.bindings {
-		iosSend(b.view, "removeFromSuperview")
+	ops, rn := h.rec.Reconcile(root)
+	if len(ops) == 0 {
+		return nil
 	}
-	h.bindings = nil
-	h.byView = map[iosID]*iosBinding{}
-	root.Y += h.topInset
-	h.mount(h.rootView, root)
-	if root.Style.Bg.Set {
-		iosSend(h.rootView, "setBackgroundColor:", uiColor(root.Style.Bg))
+	if len(ops) == 1 && ops[0].Op == PatchReplace {
+		for _, b := range h.bindings {
+			iosSend(b.view, "removeFromSuperview")
+		}
+		h.bindings = nil
+		h.byView = map[iosID]*iosBinding{}
+		h.byNodeID = map[uint32]*iosBinding{}
+		h.rootID = rn.ID
+		root.Y += h.topInset
+		h.mountReconciled(h.rootView, rn)
+		if root.Style.Bg.Set {
+			iosSend(h.rootView, "setBackgroundColor:", uiColor(root.Style.Bg))
+		}
+		return nil
 	}
+	h.applyIOSOps(ops, rn)
 	return nil
 }
 
-func (h *iosHost) mount(parent iosID, n *Node) {
+func (h *iosHost) mountReconciled(parent iosID, rn *ReconciledNode) {
+	if rn == nil || rn.Node == nil || rn.Node.Style.Hidden {
+		return
+	}
+	h.mountNode(parent, rn.Node, rn)
+}
+
+func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 	if n == nil || n.Style.Hidden {
 		return
 	}
@@ -481,19 +644,36 @@ func (h *iosHost) mount(parent iosID, n *Node) {
 			sv := iosSend(iosSend(iosClass("UIScrollView"), "alloc"), "initWithFrame:", frame)
 			applyIOSLayer(sv, n.Style, n.H)
 			docH := 0.0
-			for _, c := range n.Children {
-				if end := c.Y + c.H; end > docH {
-					docH = end
+			if rn != nil {
+				for _, rc := range rn.Children {
+					if rc != nil && rc.Node != nil {
+						if end := rc.Node.Y + rc.Node.H; end > docH {
+							docH = end
+						}
+						h.mountReconciled(sv, rc)
+					}
 				}
-				h.mount(sv, c)
+			} else {
+				for _, c := range n.Children {
+					if end := c.Y + c.H; end > docH {
+						docH = end
+					}
+					h.mountNode(sv, c, nil)
+				}
 			}
 			iosSend(sv, "setContentSize:", iosSize{n.W, max(n.H, docH+n.Style.PadBottom)})
 			v = sv
 		} else {
 			box := iosSend(iosSend(iosClass("UIView"), "alloc"), "initWithFrame:", frame)
 			applyIOSLayer(box, n.Style, n.H)
-			for _, c := range n.Children {
-				h.mount(box, c)
+			if rn != nil {
+				for _, rc := range rn.Children {
+					h.mountReconciled(box, rc)
+				}
+			} else {
+				for _, c := range n.Children {
+					h.mountNode(box, c, nil)
+				}
 			}
 			v = box
 		}
@@ -505,6 +685,10 @@ func (h *iosHost) mount(parent iosID, n *Node) {
 		}
 		iosSend(parent, "addSubview:", v)
 		b := &iosBinding{view: v, node: n, events: n.Events}
+		if rn != nil {
+			b.nodeID = rn.ID
+			h.byNodeID[rn.ID] = b
+		}
 		h.bindings = append(h.bindings, b)
 		h.byView[v] = b
 	}
@@ -557,6 +741,31 @@ func applyIOSLayer(v iosID, s Style, viewH float64) {
 		}
 		iosSend(layer, "setBorderColor:", iosSend(uiColor(bc), "CGColor"))
 	}
+}
+
+type iosTextMeasurer struct{}
+
+func (iosTextMeasurer) MeasureText(text string, fontSize float64, weight int, mono bool, maxWidth float64) TextMetrics {
+	if text == "" {
+		return TextMetrics{Height: fontSize * 1.42}
+	}
+	font := uiFont(fontSize, weight, mono)
+	if font == 0 {
+		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
+	}
+	dict := iosSend(iosClass("NSDictionary"), "dictionaryWithObject:forKey:", font, iosNS("NSFont"))
+	limit := iosSize{w: 1e6, h: 1e6}
+	opts := uintptr(0)
+	if maxWidth > 0 {
+		limit.w = maxWidth
+		opts = 1 // NSStringDrawingUsesLineFragmentOrigin
+	}
+	r := objc.Send[iosRect](iosNS(text), iosSel("boundingRectWithSize:options:attributes:context:"), limit, opts, dict, iosID(0))
+	h := math.Ceil(r.h)
+	if h < fontSize*1.2 {
+		h = fontSize * 1.42
+	}
+	return TextMetrics{Width: math.Ceil(r.w), Height: h}
 }
 
 var _ = unsafe.Sizeof(uintptr(0))

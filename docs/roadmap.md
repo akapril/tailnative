@@ -14,10 +14,11 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Android `TailNativeView.java`: in-place view patching verified on Pixel 6a (`patch ops=2..5`, focus preserved).
 - [x] Windows `driver_windows.go`: in-place `Reconciler` patching (no full `clearControls` on updates).
 - [x] Linux `driver_linux.go`: in-place `Reconciler` patching (no full `containerRemove` on updates).
+- [x] iOS `driver_ios.go`: in-place `Reconciler` patching verified on iPhone 13.
 
 ### P1 — Native Text Measurement & Golden Layout Tests
 - [x] Add `MeasureText` interface with bounded LRU cache (`measure.go`, `512` entries).
-- [x] Wire native OS measurers on macOS (`NSString.boundingRectWithSize:`) and Windows (`GDI DrawTextW`).
+- [x] Wire native OS measurers on macOS (`NSString.boundingRectWithSize:`), Windows (`GDI DrawTextW`), and iOS (`NSString.boundingRectWithSize:`).
 - [ ] Wire native OS measurers on Linux (`Pango`) and Android (`StaticLayout`).
 - [x] Add cross-platform Golden JSON snapshot tests (`golden_test.go`, `testdata/golden/*.json`) covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
 
