@@ -20,13 +20,16 @@ static jstring jni_str(JNIEnv* env, const char* s) {
 import "C"
 
 import (
+	"encoding/json"
 	"fmt"
 	"html"
 	"strings"
 	"sync"
 	"unsafe"
 
+	"github.com/akapril/tailnative"
 	"github.com/akapril/tailnative/mobile"
+	"github.com/akapril/tailnative/mobile/android"
 )
 
 type appState struct {
@@ -40,7 +43,8 @@ type appState struct {
 }
 
 var (
-	st = &appState{
+	app = tailnative.New("TailNative", 0, 0)
+	st  = &appState{
 		mode:     "Balanced",
 		note:     "Multiline native EditText\nShared Go layout engine",
 		greeting: "Tap Greet to test native Android View!",
@@ -49,6 +53,32 @@ var (
 	sessMu sync.Mutex
 	sess   mobile.Session
 )
+
+// Restore only this Activity's form, without writing a preferences file.
+func init() {
+	type form struct {
+		Name, Mode, Note, Greeting string
+		Count                      int
+		AutoSync                   bool
+	}
+	app.OnSaveState(func() string {
+		st.mu.Lock()
+		f := form{st.name, st.mode, st.note, st.greeting, st.count, st.autoSync}
+		st.mu.Unlock()
+		b, _ := json.Marshal(f)
+		return string(b)
+	}).OnRestoreState(func(state string) {
+		var f form
+		if json.Unmarshal([]byte(state), &f) != nil || f.Mode == "" {
+			return
+		}
+		st.mu.Lock()
+		st.name, st.mode, st.note = f.Name, f.Mode, f.Note
+		st.greeting, st.count, st.autoSync = f.Greeting, f.Count, f.AutoSync
+		st.mu.Unlock()
+	})
+	android.BindLifecycle(app)
+}
 
 func renderHTML(width, height float64, dark bool, full bool) string {
 	st.mu.Lock()

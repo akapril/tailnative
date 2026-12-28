@@ -1,7 +1,9 @@
 package dev.tailnative;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -11,6 +13,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
+import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Layout;
@@ -26,6 +30,8 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -51,6 +57,99 @@ public class TailNativeView extends FrameLayout {
     public interface Bridge {
         String render(float widthDp, float heightDp, boolean dark);
         String event(String name, String value, boolean checked, float widthDp, float heightDp, boolean dark);
+    }
+
+    // These optional JNI methods are supplied by mobile/android. Existing
+    // Bridge implementations can continue using TailNativeView on its own.
+    private static native void nativeLifecycle(boolean resumed, boolean dark);
+    private static native byte[] nativeSaveState();
+    private static native void nativeRestoreState(byte[] data);
+
+    /** Single-Activity shell for apps using android.BindLifecycle in Go. */
+    public abstract static class HostActivity extends Activity {
+        private static final String STATE_KEY = "dev.tailnative.instance";
+        private TailNativeView view;
+        private boolean resumed;
+
+        protected abstract Bridge createBridge();
+
+        @Override
+        protected void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            view = new TailNativeView(this, createBridge());
+            view.setDark(isNightMode());
+            if (savedInstanceState != null) {
+                byte[] state = savedInstanceState.getByteArray(STATE_KEY);
+                if (state != null) nativeRestoreState(state);
+            }
+            view.setThemeListener((bg, isDark) -> {
+                if (getWindow() != null) {
+                    getWindow().setStatusBarColor(bg);
+                    getWindow().setNavigationBarColor(bg);
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        WindowInsetsController ctrl = getWindow().getInsetsController();
+                        if (ctrl != null) {
+                            int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                            ctrl.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+                        }
+                    }
+                }
+            });
+            view.setOnApplyWindowInsetsListener((v, insets) -> {
+                boolean changed;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                    changed = view.setInsets(sys.top, sys.bottom);
+                } else {
+                    changed = view.setInsets(insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetBottom());
+                }
+                if (changed) {
+                    view.render();
+                }
+                return insets;
+            });
+            setContentView(view);
+            view.post(view::render);
+        }
+
+        @Override
+        protected void onResume() {
+            super.onResume();
+            resumed = true;
+            boolean dark = isNightMode();
+            boolean changed = view.dark != dark;
+            view.setDark(dark);
+            nativeLifecycle(true, dark);
+            if (changed) view.render();
+        }
+
+        @Override
+        protected void onPause() {
+            resumed = false;
+            nativeLifecycle(false, view.dark);
+            super.onPause();
+        }
+
+        @Override
+        protected void onSaveInstanceState(Bundle outState) {
+            super.onSaveInstanceState(outState);
+            byte[] state = nativeSaveState();
+            if (state != null) outState.putByteArray(STATE_KEY, state);
+        }
+
+        @Override
+        public void onConfigurationChanged(Configuration newConfig) {
+            super.onConfigurationChanged(newConfig);
+            view.setDark(isNightMode());
+            nativeLifecycle(resumed, view.dark);
+            view.render();
+        }
+
+        private boolean isNightMode() {
+            return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        }
     }
 
     public interface ThemeListener {

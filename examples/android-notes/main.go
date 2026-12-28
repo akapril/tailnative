@@ -32,6 +32,7 @@ import (
 
 	"github.com/akapril/tailnative"
 	"github.com/akapril/tailnative/mobile"
+	"github.com/akapril/tailnative/mobile/android"
 )
 
 type note struct {
@@ -57,7 +58,8 @@ type appState struct {
 }
 
 var (
-	st = &appState{
+	app = tailnative.New("TailNotes", 0, 0)
+	st  = &appState{
 		filter:  "All",
 		editCat: "Work",
 	}
@@ -65,6 +67,45 @@ var (
 	sessMu sync.Mutex
 	sess   mobile.Session
 )
+
+// Saved notes stay in notes.json. The instance Bundle holds only transient
+// filters and the current editor draft, never the entire note list.
+func init() {
+	type screen struct {
+		Query, Filter string
+		Draft         *note
+	}
+	app.OnSaveState(func() string {
+		st.mu.Lock()
+		s := screen{Query: st.query, Filter: st.filter}
+		if router.Current().Path == "/edit" {
+			s.Draft = &note{ID: st.editID, Title: st.editTitle, Category: st.editCat, Body: st.editBody}
+		}
+		st.mu.Unlock()
+		b, _ := json.Marshal(s)
+		return string(b)
+	}).OnRestoreState(func(state string) {
+		var s screen
+		if json.Unmarshal([]byte(state), &s) != nil || s.Filter == "" {
+			return
+		}
+		st.mu.Lock()
+		st.query, st.filter = s.Query, s.Filter
+		if d := s.Draft; d != nil {
+			st.editID, st.editTitle, st.editCat, st.editBody = d.ID, d.Title, d.Category, d.Body
+		}
+		st.mu.Unlock()
+		router.Reset(tailnative.Route{Path: "/list", Title: "Notes"})
+		if s.Draft != nil {
+			title := "New Note"
+			if s.Draft.ID > 0 {
+				title = "Edit Note"
+			}
+			router.Push(tailnative.Route{Path: "/edit", Title: title})
+		}
+	})
+	android.BindLifecycle(app)
+}
 
 func seedNotes() []note {
 	cats := []string{"Work", "Personal", "Ideas"}
