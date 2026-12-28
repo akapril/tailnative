@@ -1,13 +1,13 @@
 # TailNative
 
 [![CI](https://github.com/akapril/tailnative/actions/workflows/ci.yml/badge.svg)](https://github.com/akapril/tailnative/actions/workflows/ci.yml)
-![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-black)
-![CGO](https://img.shields.io/badge/CGO-disabled-10b981)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-black)
+![CGO](https://img.shields.io/badge/CGO-disabled%20(desktop)-10b981)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
-**Zero WebView. Zero Chromium. Zero CGO. Build ~2.5 MB, ~18 MiB-RAM native macOS apps with HTML + Tailwind and pure Go.**
+**Zero WebView. Zero Chromium. Zero CGO on desktop. Build ~2.1–2.7 MB, ~15–19 MiB-RAM native apps with HTML + Tailwind and Go.**
 
-TailNative maps a focused HTML + Tailwind CSS subset directly onto real **macOS AppKit** controls (`NSTextField`, `NSButton`, `NSSwitch`, `NSPopUpButton`, `NSScrollView`, `NSImageView`, SF Symbols, `CALayer`) via `purego` — no WebKit, no JS engine, no Node build step, and `CGO_ENABLED=0`.
+TailNative maps a focused HTML + Tailwind CSS subset directly onto real native OS controls — **AppKit** (macOS), **Win32 + GDI+** (Windows), **GTK3** (Linux), **Android `View`** (`mobile/android` + JNI), and **UIKit** (iOS) — with no WebKit, no JS engine, and no Node build step.
 
 ![TailNative vs WKWebView Benchmark](docs/screenshots/benchmark.svg)
 
@@ -92,7 +92,19 @@ app.On("greet", func(tailnative.Event) { s.Greeting = "Hello, " + s.Name + "!" }
 app.Run(ui, s)
 ```
 
-## What's Included in v0.1
+## Cross-Platform Matrix (v0.3.0)
+
+| Platform | Backend | CGO | Artifact Size (`01-hello`) | Measured Memory / Launch | Verification |
+| --- | --- | :---: | ---: | --- | --- |
+| **macOS** (`darwin/arm64`) | AppKit via `purego` | `0` | **2.66 MB** | **17.0 MiB** `phys_footprint`, **119.9 ms** warm P50 | Apple M4 hardware + CI |
+| **Windows** (`amd64` / `arm64`) | Win32 + GDI+ via `syscall` | `0` | **2.1 MB** / **2.0 MB** | **14.9–15.7 MiB** WS (`14.2–14.9 MiB` private) | Real Windows host + CI |
+| **Linux** (`amd64` / `arm64`) | GTK3 via `purego.Dlopen` | `0` | **2.1 MB** / **2.1 MB** | GTK3 native widgets | `xvfb-run` + race CI |
+| **Android** (`arm64-v8a`) | Native `View` (`mobile/android`) + JNI | `1` (NDK) | **2.2 MB** APK | **150–166 ms** cold launch, **67.7 MB** PSS, **0** WebViews | Pixel 6a (Android 16) + CI |
+| **iOS** (`arm64`) | UIKit via `purego/objc` | `1` | `6.4 MB` `c-archive` | — | Compiled (`iPhoneOS18.5.sdk`), device test pending |
+
+Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + SSE) is also available and adds 0 bytes to default desktop builds.
+
+## What's Included in v0.3.0
 
 - **Tags:** `div`, `section`, `h1`–`h3`, `p`, `span`, `label`, `input` (`type="password"`, `placeholder`), `textarea`, `button`, `checkbox`, `toggle` (`NSSwitch`), `select` (`NSPopUpButton`), `progress`, `img` (local files or `sf:<symbol>` SF Symbols)
 - **Tailwind subset:** `flex`, `flex-row`, `flex-col`, `flex-1`, `grid`, `grid-cols-*`, `gap-*`, `p/px/py/pt/pr/pb/pl-*`, `w/h/min-w/min-h/max-w-*`, `w-full`, `h-full`, `items-*`, `justify-*`, `overflow-y-auto`, `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `backdrop-blur`, `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `opacity-*`, `hidden`, `dark:*`
@@ -102,19 +114,21 @@ app.Run(ui, s)
 ## What This Is NOT
 
 - **Not a browser.** Arbitrary HTML, CSS Grid spanning, keyframes, pseudo-elements, and JavaScript are intentionally out of scope.
-- **Not cross-platform yet?** Desktop backends now exist for **macOS `darwin/arm64` (AppKit)**, **Windows (Win32, pure `syscall`, DWM dark title bar, verified on real Windows hardware)**, and **Linux (GTK3 via `purego.Dlopen`, verified via `xvfb-run` CI)**, plus **Android `arm64-v8a` (native Views via `mobile/` + JNI, `2.2 MB` APK, `211 ms` cold launch, `0` WebViews, verified on Pixel 6a)**, an **iOS `arm64` (UIKit)** driver (`CGO_ENABLED=1`, `c-archive` compiled with `iPhoneOS18.5.sdk`), and an optional offline `-tags tailnative_web` backend.
-- **Not a replacement for Wails/Tauri/MyGo** if you need full web ecosystems or mature 3-OS production apps today.
+- **Not a replacement for Wails/Tauri/MyGo** if you need full web ecosystems or mature enterprise widget suites today.
 
 ## Roadmap
 
 **Done**
-- Pure Go (`CGO_ENABLED=0`) AppKit driver via `purego`, zero WebView / zero helper processes
-- Decoupled `platformDriver` / `hostController` backend boundary
+- Pure Go (`CGO_ENABLED=0`) desktop backends: **macOS AppKit**, **Windows Win32 + GDI+** (owner-drawn buttons/badges/progress bars, DWM dark mode, GDI+ local images, CRLF multiline `textarea`, focus/caret preservation), and **Linux GTK3** (`key-press-event`, `drag-data-received`, `size-allocate`, focus/cursor preservation, progress CSS, `GtkEventBox` clicks)
+- Reusable **Android `mobile/android/TailNativeView.java`** SDK + compact **`mobile` JSON tree protocol** (`Spinner`, multiline `EditText`, `LruCache` `ImageView`, tinted `ProgressBar`/`Switch`, `ScrollView` virtualization >24 rows, `RippleDrawable`, `setInsets` guard, focus retention)
+- **iOS UIKit** driver (`driver_ios.go`, compiles with `iPhoneOS18.5.sdk`)
 - Focused HTML + Tailwind subset with live dark mode, `grid-cols-*`, menubar popovers, and `NSVisualEffectView` vibrancy
 - Race-free `app.Dispatch`, `//go:embed ui.html` support, `--watch` / `app.RunFile` live hot reload, and `eq`/`ne`/`else if` templates
-- `NSSavePanel` (`SaveFile`), `OnKey`/`OnKeyWhen`, `OnGlobalKey` (Carbon, no Accessibility permission), `OnDrop` file drag-and-drop, native `app.Menu` declarations, clipboard & native dialogs, secondary windows (`OpenWindow`), scrollable `NSTextView` `textarea`, viewport-virtualized `overflow-y-auto` lists (>24 rows), and `.app` bundler (`cmd/tailnative-bundle`)
+- `SaveFile`, `OnKey`/`OnKeyWhen`, `OnGlobalKey` (Carbon on macOS), `OnDrop`, native `app.Menu`, clipboard & native dialogs, secondary windows (`OpenWindow`), viewport-virtualized `overflow-y-auto` lists, and `.app` bundler (`cmd/tailnative-bundle`)
+- 4-platform GitHub Actions CI (`macos`, `linux`, `windows`, `android`) and tag-triggered cross-platform Release workflow
 
 **Next (driven by real issues & use cases)**
+- Physical iPhone wireless verification of `driver_ios.go`
 - 10-second demo GIF comparing TailNative vs WKWebView launch & memory
 
 **Non-goals**

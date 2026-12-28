@@ -16,6 +16,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK/NDK components
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
       - name: Build cross-platform binaries
         env:
           CGO_ENABLED: "0"
@@ -23,9 +32,14 @@ jobs:
           mkdir -p release
           GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-darwin-arm64 ./examples/01-hello
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-windows-amd64.exe ./examples/01-hello
+          GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-windows-arm64.exe ./examples/01-hello
           GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-linux-amd64 ./examples/01-hello
           GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-linux-arm64 ./examples/01-hello
           GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o release/tailnative-bundle-darwin-arm64 ./cmd/tailnative-bundle
+      - name: Build Android Hello APK (arm64-v8a)
+        run: |
+          bash examples/android-hello/build.sh
+          cp dist/android/tailnative-hello.apk release/tailnative-hello-android-arm64.apk
           (cd release && sha256sum tailnative-* > checksums.txt && cat checksums.txt)
       - name: Create or update GitHub Release
         env:
