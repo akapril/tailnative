@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,7 @@ func TestBundleLayoutAndPlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(out, "Contents", "MacOS", "MyApp & Co")
-	if fi, err := os.Stat(exe); err != nil || fi.Mode()&0o111 == 0 {
+	if fi, err := os.Stat(exe); err != nil || (runtime.GOOS != "windows" && fi.Mode()&0o111 == 0) {
 		t.Fatalf("expected executable at %s, err=%v", exe, err)
 	}
 	if _, err := os.Stat(filepath.Join(out, "Contents", "Resources", "AppIcon.icns")); err != nil {
