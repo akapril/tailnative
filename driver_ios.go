@@ -514,19 +514,46 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 	}
 }
 
+// Forget all descendants before UIKit can call back during removal. Only the
+// roots need removeFromSuperview; sending messages to their children after
+// detaching the parent can access views that no longer exist.
+func (h *iosHost) detachRemoved(ops []PatchOp, root *ReconciledNode) {
+	keep := retainedNodeIDs(ops, root)
+	if keep == nil {
+		return
+	}
+	var removed []iosID
+	for _, op := range ops {
+		if op.Op == PatchRemove {
+			if b := h.byNodeID[op.ID]; b != nil {
+				removed = append(removed, b.view)
+			}
+		}
+	}
+	live := h.bindings[:0]
+	for _, b := range h.bindings {
+		if keep[b.nodeID] {
+			live = append(live, b)
+			continue
+		}
+		delete(h.byNodeID, b.nodeID)
+		delete(h.byView, b.view)
+	}
+	clear(h.bindings[len(live):])
+	h.bindings = live
+	for _, v := range removed {
+		iosSend(v, "removeFromSuperview")
+	}
+}
+
 func (h *iosHost) applyIOSOps(ops []PatchOp, rn *ReconciledNode) {
 	prev := h.inAction
 	h.inAction = true
 	defer func() { h.inAction = prev }()
 
+	h.detachRemoved(ops, rn)
 	for _, op := range ops {
 		switch op.Op {
-		case PatchRemove:
-			if b, ok := h.byNodeID[op.ID]; ok {
-				iosSend(b.view, "removeFromSuperview")
-				delete(h.byNodeID, op.ID)
-				delete(h.byView, b.view)
-			}
 		case PatchUpdate:
 			if b, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
 				h.patchIOSBinding(b, op.Node)
@@ -566,13 +593,14 @@ func (h *iosHost) rerender() error {
 		return nil
 	}
 	if len(ops) == 1 && ops[0].Op == PatchReplace {
-		for _, b := range h.bindings {
-			iosSend(b.view, "removeFromSuperview")
-		}
+		old := h.byNodeID[h.rootID]
 		h.bindings = nil
 		h.byView = map[iosID]*iosBinding{}
 		h.byNodeID = map[uint32]*iosBinding{}
 		h.rootID = rn.ID
+		if old != nil {
+			iosSend(old.view, "removeFromSuperview")
+		}
 		h.mountReconciled(h.rootView, rn)
 		if root.Style.Bg.Set {
 			iosSend(h.rootView, "setBackgroundColor:", uiColor(root.Style.Bg))

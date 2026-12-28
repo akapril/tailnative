@@ -26,6 +26,7 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.LruCache;
 import android.util.SparseArray;
+import android.util.SparseIntArray;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -46,6 +47,7 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
@@ -336,12 +338,17 @@ public class TailNativeView extends FrameLayout {
                 JSONObject n = opObj.optJSONObject("n");
                 switch (op) {
                     case "r": {
+                        // A virtual row can be offscreen and have no View yet.
+                        ViewGroup parent = containersById.get(pid);
+                        if (parent != null && parent.getTag() instanceof VirtualRows) {
+                            ((VirtualRows) parent.getTag()).forget(id);
+                        }
                         View v = viewsById.get(id);
                         if (v != null) {
+                            unregisterSubtree(v);
                             if (v.getParent() instanceof ViewGroup) {
                                 ((ViewGroup) v.getParent()).removeView(v);
                             }
-                            unregisterSubtree(id);
                         }
                         break;
                     }
@@ -392,10 +399,26 @@ public class TailNativeView extends FrameLayout {
         }
     }
 
-    private void unregisterSubtree(int id) {
-        viewsById.remove(id);
-        containersById.remove(id);
-        metaById.remove(id);
+    // A remove patch names only its root. Walk the mounted hierarchy, including
+    // untagged ScrollView content wrappers, without scanning unrelated IDs.
+    private void unregisterSubtree(View view) {
+        if (view instanceof ScrollView) {
+            view.setOnScrollChangeListener(null);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                unregisterSubtree(group.getChildAt(i));
+            }
+        }
+        Object tag = view.getTag();
+        // Legacy focus tags can overlap a stable ID. Only detach the owner.
+        if (tag instanceof Integer && viewsById.get((Integer) tag) == view) {
+            int id = (Integer) tag;
+            viewsById.remove(id);
+            containersById.remove(id);
+            metaById.remove(id);
+        }
     }
 
     private void patchView(int id, View v, JSONObject old, JSONObject n) {
@@ -702,7 +725,28 @@ public class TailNativeView extends FrameLayout {
         return bm;
     }
 
-    private void syncVirtualChildren(FrameLayout box, JSONArray ch, int scrollY, int viewH, SparseArray<View> mounted) {
+    private static final class VirtualRows {
+        final JSONArray children;
+        final SparseIntArray positions = new SparseIntArray();
+        final SparseArray<View> mounted = new SparseArray<>();
+
+        VirtualRows(JSONArray children) {
+            this.children = children;
+        }
+
+        void forget(int id) throws JSONException {
+            int index = positions.get(id, -1);
+            if (index >= 0) {
+                // Keep sibling indices stable and prevent remount on scroll.
+                children.put(index, JSONObject.NULL);
+                mounted.remove(index);
+            }
+        }
+    }
+
+    private void syncVirtualChildren(FrameLayout box, VirtualRows rows, int scrollY, int viewH) {
+        JSONArray ch = rows.children;
+        SparseArray<View> mounted = rows.mounted;
         int overscan = dp(160);
         int topBound = scrollY - overscan;
         int botBound = scrollY + viewH + overscan;
@@ -724,6 +768,7 @@ public class TailNativeView extends FrameLayout {
                 box.addView(child, clp);
                 mounted.put(i, child);
             } else if (!visible && cur != null) {
+                unregisterSubtree(cur);
                 box.removeView(cur);
                 mounted.remove(i);
             }
@@ -956,6 +1001,7 @@ public class TailNativeView extends FrameLayout {
                 boolean scrollY = n.optBoolean("sy", false);
                 FrameLayout box = new FrameLayout(ctx);
                 JSONArray ch = n.optJSONArray("ch");
+                VirtualRows rows = scrollY && ch != null && ch.length() > 24 ? new VirtualRows(ch) : null;
                 double viewHVal = n.optDouble("h", 0);
                 double maxChildEnd = 0;
                 double padBottom = n.optDouble("pb", 0);
@@ -963,12 +1009,15 @@ public class TailNativeView extends FrameLayout {
                     for (int i = 0; i < ch.length(); i++) {
                         JSONObject c = ch.optJSONObject(i);
                         if (c == null) continue;
+                        if (rows != null && c.has("id")) {
+                            rows.positions.append(c.optInt("id"), i);
+                        }
                         double end = c.optDouble("y", 0) + c.optDouble("h", 0);
                         if (end > maxChildEnd) maxChildEnd = end;
                     }
                 }
                 double docH = Math.max(viewHVal, maxChildEnd + padBottom);
-                if (scrollY && ch != null && ch.length() > 24) {
+                if (rows != null) {
                     ScrollView sv = new ScrollView(ctx);
                     sv.setBackground(makeBg(n, Color.TRANSPARENT));
                     int viewH = Math.max(1, dp(n.optDouble("h", 0)));
@@ -976,10 +1025,10 @@ public class TailNativeView extends FrameLayout {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         Math.max(viewH, dp(docH))
                     ));
-                    SparseArray<View> mounted = new SparseArray<>();
-                    syncVirtualChildren(box, ch, 0, viewH, mounted);
+                    box.setTag(rows);
+                    syncVirtualChildren(box, rows, 0, viewH);
                     sv.setOnScrollChangeListener((view, scrollX, curY, oldX, oldY) ->
-                        syncVirtualChildren(box, ch, curY, viewH, mounted));
+                        syncVirtualChildren(box, rows, curY, viewH));
                     if (nodeId > 0) {
                         containersById.put(nodeId, box);
                     }

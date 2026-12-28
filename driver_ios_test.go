@@ -9,6 +9,69 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
+// Objective-C classes survive repeated test runs. Keep the observer scoped to
+// the current run instead of capturing the first run's views in the method.
+var iosRemovalObserver func(iosID)
+
+func TestIOSRemoveSubtreeAndReplaceRoot(t *testing.T) {
+	const name = "TailNativeTestRemovalView"
+	cls := objc.GetClass(name)
+	if cls == 0 {
+		var err error
+		cls, err = objc.RegisterClass(name, objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+			{Cmd: iosSel("removeFromSuperview"), Fn: func(self iosID, cmd iosSEL) {
+				iosRemovalObserver(self)
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := New("test", 300, 400)
+	h := &iosHost{host: app, byView: map[iosID]*iosBinding{}, byNodeID: map[uint32]*iosBinding{}}
+	bind := func(id uint32) *iosBinding {
+		view := iosSend(iosID(cls), "new")
+		t.Cleanup(func() { iosSend(view, "release") })
+		b := &iosBinding{nodeID: id, view: view}
+		h.byView[view], h.byNodeID[id] = b, b
+		h.bindings = append(h.bindings, b)
+		return b
+	}
+	root, sibling := bind(1), bind(2)
+	h.rootID, h.rootView = root.nodeID, root.view
+	tree := &ReconciledNode{ID: root.nodeID, Children: []*ReconciledNode{{ID: sibling.nodeID}}}
+	var removed []iosID
+	wantLive := 2
+	iosRemovalObserver = func(view iosID) {
+		removed = append(removed, view)
+		if h.byView[view] != nil || len(h.byNodeID) != wantLive || len(h.byView) != wantLive || len(h.bindings) != wantLive {
+			t.Error("stale bindings during native removal")
+		}
+	}
+	t.Cleanup(func() { iosRemovalObserver = nil })
+	for id := uint32(3); id < 33; id += 2 {
+		field, editor := bind(id), bind(id+1)
+		removed = nil
+		h.applyIOSOps([]PatchOp{{Op: PatchRemove, ID: editor.nodeID}}, tree)
+		if !slices.Equal(removed, []iosID{editor.view}) || h.byView[field.view] != nil ||
+			h.byNodeID[field.nodeID] != nil || h.byNodeID[editor.nodeID] != nil ||
+			!slices.Equal(h.bindings, []*iosBinding{root, sibling}) || h.byView[sibling.view] != sibling {
+			t.Fatalf("incorrect cleanup after removing editor %d", id)
+		}
+	}
+	// A hidden replacement needs no UIKit objects, so we can exercise the
+	// real rerender branch with just our NSObject stand-ins.
+	app.tpl = `<div class="hidden"></div>`
+	wantLive = 0
+	removed = nil
+	if err := h.rerender(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(removed, []iosID{root.view}) || len(h.byView)+len(h.byNodeID)+len(h.bindings) != 0 {
+		t.Fatalf("replacement did not detach just the old root: %v", removed)
+	}
+}
+
 type iosAppearanceRecorder struct {
 	*App
 	renders []bool

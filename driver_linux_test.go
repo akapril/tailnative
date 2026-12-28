@@ -4,6 +4,42 @@ package tailnative
 
 import "testing"
 
+func TestGTKRemoveSubtreeDropsDescendantRefs(t *testing.T) {
+	h := &gtkHost{nextRef: 10, byNodeID: map[uint32]*gtkWidgetRef{}, refs: map[uintptr]*gtkWidgetRef{}}
+	add := func(id uint32) *gtkWidgetRef {
+		r := &gtkWidgetRef{nodeID: id, widget: uintptr(id + 200)}
+		r.rid = h.allocRef(r, &h.mainRefs)
+		h.byNodeID[id] = r
+		return r
+	}
+	sibling := add(1)
+	root := &ReconciledNode{ID: 1000, Children: []*ReconciledNode{{ID: sibling.nodeID}}}
+	sub := &gtkSubWindow{}
+	other := &gtkWidgetRef{}
+	other.rid = h.allocRef(other, &sub.refs)
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	var destroyed []uintptr
+	gtk = &gtkLib{widgetDestroy: func(widget uintptr) {
+		if len(h.mainRefs) != 1 || len(h.refs) != 2 || len(h.byNodeID) != 1 {
+			t.Fatal("stale signal references still present at destruction")
+		}
+		destroyed = append(destroyed, widget)
+	}}
+	for id := uint32(2); id < 100; id += 2 {
+		editor, field := add(id), add(id+1)
+		destroyed = nil
+		h.applyGtkOps([]PatchOp{{Op: PatchRemove, ID: editor.nodeID}}, root)
+		if len(destroyed) != 1 || destroyed[0] != editor.widget {
+			t.Fatalf("expected to destroy only the editor, got %v", destroyed)
+		}
+		if h.mainRefs[0] != sibling.rid || h.byNodeID[1] != sibling || h.refs[sibling.rid] != sibling ||
+			h.refs[field.rid] != nil || h.refs[other.rid] != other || sub.refs[0] != other.rid {
+			t.Fatalf("incorrect signal indexes after removing editor %d", id)
+		}
+	}
+}
+
 func TestGTKLifecycleCoalescesWindowAndDialogFocus(t *testing.T) {
 	original := gtk
 	t.Cleanup(func() { gtk = original })

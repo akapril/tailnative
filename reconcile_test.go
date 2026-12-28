@@ -115,3 +115,29 @@ func TestReconcilerTagSwapAndHidden(t *testing.T) {
 		t.Fatalf("expected remove+create on tag swap, got %+v", ops)
 	}
 }
+
+func TestRetainedNodeIDs(t *testing.T) {
+	var r Reconciler
+	page := func(key string) *Node {
+		return mustLayout(t, `<div><button key="stay">Save</button><div key="`+key+`"><div><input/></div></div></div>`, false)
+	}
+	ops, prev := r.Reconcile(page("a"))
+	if retainedNodeIDs(ops, prev) != nil || retainedNodeIDs(nil, prev) != nil {
+		t.Fatal("unexpected removal scan on initial mount or no-op")
+	}
+	for i := 0; i < 50; i++ {
+		ops, root := r.Reconcile(page([]string{"b", "a"}[i%2]))
+		ids := retainedNodeIDs(ops, root)
+		old, fresh := prev.Children[1], root.Children[1]
+		if len(ids) != 5 || !ids[prev.ID] || !ids[prev.Children[0].ID] ||
+			!ids[fresh.ID] || !ids[fresh.Children[0].ID] || !ids[fresh.Children[0].Children[0].ID] ||
+			ids[old.ID] || ids[old.Children[0].Children[0].ID] {
+			t.Fatalf("invalid retained IDs after switch %d: %v", i, ids)
+		}
+		prev = root
+	}
+	ops, root := r.Reconcile(nil)
+	if ids := retainedNodeIDs(ops, root); ids == nil || len(ids) != 0 {
+		t.Fatalf("unmount must discard every ID, got %#v", ids)
+	}
+}

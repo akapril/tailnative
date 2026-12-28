@@ -170,21 +170,22 @@ const (
 	emSetSel      = 0x00B1
 	emSetCue      = 0x1501
 	emSetMargins  = 0x00D3
+	emSetReadOnly = 0x00CF
 	ecLeftMargin  = 0x0001
 	ecRightMargin = 0x0002
 
 	dwmwaUseImmersiveDarkMode   = 20
 	dwmwaUseImmersiveDarkMode19 = 19
 
-	ssLeft         = 0x0000
-	ssCenter       = 0x0001
-	ssRight        = 0x0002
-	ssLeftNoWord   = 0x000C
-	ssNotify       = 0x0100
-	ssEndEllipsis  = 0x8000
-	ssCenterImage  = 0x0200
-	halftoneMode   = 4
-	srccopy        = 0x00CC0020
+	ssLeft        = 0x0000
+	ssCenter      = 0x0001
+	ssRight       = 0x0002
+	ssLeftNoWord  = 0x000C
+	ssNotify      = 0x0100
+	ssEndEllipsis = 0x8000
+	ssCenterImage = 0x0200
+	halftoneMode  = 4
+	srccopy       = 0x00CC0020
 
 	cbsDropdownList = 0x0003
 	cbAddString     = 0x0143
@@ -879,23 +880,38 @@ func findReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
 	return nil
 }
 
-func (h *winHost) removeControlByNodeID(id uint32) {
-	c, ok := h.byNodeID[id]
-	if !ok {
-		return
+// DestroyWindow destroys all child HWNDs. Detach the whole subtree before
+// invoking native code but return only the removed roots for destruction.
+func (h *winHost) detachRemoved(ops []PatchOp, root *ReconciledNode) []uintptr {
+	keep := retainedNodeIDs(ops, root)
+	if keep == nil {
+		return nil
 	}
-	delete(h.byNodeID, id)
-	delete(h.byHwnd, c.hwnd)
-	delete(h.byID, c.id)
-	for i, cur := range h.ctrls {
-		if cur == c {
-			h.ctrls = append(h.ctrls[:i], h.ctrls[i+1:]...)
-			break
+	var removed []uintptr
+	for _, op := range ops {
+		if op.Op == PatchRemove {
+			if c := h.byNodeID[op.ID]; c != nil && c.hwnd != 0 {
+				removed = append(removed, c.hwnd)
+			}
 		}
 	}
-	if c.hwnd != 0 {
-		procDestroyWindow.Call(c.hwnd)
+	live := h.ctrls[:0]
+	for _, c := range h.ctrls {
+		if keep[c.nodeID] {
+			live = append(live, c)
+			continue
+		}
+		delete(h.byNodeID, c.nodeID)
+		if h.byHwnd[c.hwnd] == c {
+			delete(h.byHwnd, c.hwnd)
+		}
+		if h.byID[c.id] == c {
+			delete(h.byID, c.id)
+		}
 	}
+	clear(h.ctrls[len(live):])
+	h.ctrls = live
+	return removed
 }
 
 func (h *winHost) patchWinControl(c *winControl, n *Node) {
@@ -975,11 +991,11 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 			procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16(winCRLF(n.Value)))))
 		}
 		if old.Disabled != n.Disabled {
+			readOnly := uintptr(0)
 			if n.Disabled {
-				procEnableWindow.Call(c.hwnd, 0)
-			} else {
-				procEnableWindow.Call(c.hwnd, 1)
+				readOnly = 1
 			}
+			procSendMessageW.Call(c.hwnd, emSetReadOnly, readOnly, 0)
 		}
 	case "select":
 		if old.Options != n.Options {
@@ -1022,10 +1038,11 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 }
 
 func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
+	for _, hwnd := range h.detachRemoved(ops, rn) {
+		procDestroyWindow.Call(hwnd)
+	}
 	for _, op := range ops {
 		switch op.Op {
-		case PatchRemove:
-			h.removeControlByNodeID(op.ID)
 		case PatchUpdate:
 			if c, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
 				h.patchWinControl(c, op.Node)
@@ -1258,8 +1275,9 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 			wsChild|wsVisible|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
 			uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
+		// A read-only multiline field must still allow scrolling and copying.
 		if n.Disabled {
-			procEnableWindow.Call(hwnd, 0)
+			procSendMessageW.Call(hwnd, emSetReadOnly, 1, 0)
 		}
 		if sw == nil {
 			h.editSeq++
@@ -1349,7 +1367,11 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 }
 
 func (h *winHost) handleKeyMsg(msg *winMsg) bool {
-	if (msg.message != wmKeyDown && msg.message != wmSysKeyDown) || !h.host.hasKeyHandlers() {
+	if msg.message != wmKeyDown && msg.message != wmSysKeyDown {
+		return false
+	}
+	// Input submission is a template binding independent of global shortcuts.
+	if msg.wParam != vkReturn && !h.host.hasKeyHandlers() {
 		return false
 	}
 	focus, _, _ := procGetFocus.Call()

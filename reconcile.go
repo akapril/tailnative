@@ -258,3 +258,27 @@ func eventsEqual(a, b map[string]string) bool {
 	}
 	return true
 }
+
+// PatchRemove names only the subtree root. Drivers with flat binding tables
+// need all surviving IDs, but only when at least one subtree was removed.
+func retainedNodeIDs(ops []PatchOp, root *ReconciledNode) map[uint32]bool {
+	for _, op := range ops {
+		if op.Op != PatchRemove {
+			continue
+		}
+		ids := make(map[uint32]bool)
+		var visit func(*ReconciledNode)
+		visit = func(n *ReconciledNode) {
+			if n == nil {
+				return
+			}
+			ids[n.ID] = true
+			for _, child := range n.Children {
+				visit(child)
+			}
+		}
+		visit(root)
+		return ids
+	}
+	return nil
+}

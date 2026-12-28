@@ -1207,24 +1207,45 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 	}
 }
 
+// GTK recursively destroys children. Remove their signal references before
+// destroying the roots, leaving the separately owned subwindow refs intact.
+func (h *gtkHost) detachRemoved(ops []PatchOp, root *ReconciledNode) []uintptr {
+	keep := retainedNodeIDs(ops, root)
+	if keep == nil {
+		return nil
+	}
+	var removed []uintptr
+	for _, op := range ops {
+		if op.Op == PatchRemove {
+			if ref := h.byNodeID[op.ID]; ref != nil && ref.widget != 0 {
+				removed = append(removed, ref.widget)
+			}
+		}
+	}
+	live := h.mainRefs[:0]
+	for _, id := range h.mainRefs {
+		ref := h.refs[id]
+		if keep[ref.nodeID] {
+			live = append(live, id)
+			continue
+		}
+		delete(h.byNodeID, ref.nodeID)
+		delete(h.refs, id)
+	}
+	h.mainRefs = live
+	return removed
+}
+
 func (h *gtkHost) applyGtkOps(ops []PatchOp, rn *ReconciledNode) {
 	prevIn := h.inAction
 	h.inAction = true
 	defer func() { h.inAction = prevIn }()
 
+	for _, widget := range h.detachRemoved(ops, rn) {
+		gtk.widgetDestroy(widget)
+	}
 	for _, op := range ops {
 		switch op.Op {
-		case PatchRemove:
-			ref, ok := h.byNodeID[op.ID]
-			if !ok {
-				continue
-			}
-			delete(h.byNodeID, op.ID)
-			delete(h.refs, ref.rid)
-			if ref.widget != 0 {
-				// gtk_widget_destroy removes the parent reference itself.
-				gtk.widgetDestroy(ref.widget)
-			}
 		case PatchUpdate:
 			if ref, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
 				h.patchGtkRef(ref, op.Node)
