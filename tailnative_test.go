@@ -443,3 +443,25 @@ func TestVisibleRange(t *testing.T) {
 		t.Fatalf("past end got [%d,%d), want [0,0)", f, l)
 	}
 }
+
+func BenchmarkParseAndLayout100Rows(b *testing.B) {
+	var sb strings.Builder
+	sb.WriteString(`<div class="flex flex-col p-3 gap-2 overflow-y-auto">`)
+	for i := 0; i < 100; i++ {
+		sb.WriteString(`
+		<div class="flex flex-row items-center justify-between px-3 py-2 bg-slate-100 dark:bg-slate-700 rounded-lg">
+			<span class="text-sm font-medium text-slate-900 dark:text-white">Row item</span>
+			<span class="text-xs text-slate-500">ok</span>
+		</div>`)
+	}
+	sb.WriteString(`</div>`)
+	src := sb.String()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		root, err := ParseHTML(src, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		Layout(root, 460, 320)
+	}
+}

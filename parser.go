@@ -11,7 +11,7 @@ import (
 // ParseHTML parses the restricted HTML/Tailwind subset into a Node tree.
 // Void elements like <input>, <img>, <progress> may be self-closed (<input ... />).
 func ParseHTML(src string, dark bool) (*Node, error) {
-	dec := xml.NewDecoder(bytes.NewBufferString(src))
+	dec := xml.NewDecoder(strings.NewReader(src))
 	dec.Strict = false
 	dec.AutoClose = xml.HTMLAutoClose
 	dec.Entity = xml.HTMLEntity
@@ -31,6 +31,14 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 			tag := strings.ToLower(t.Name.Local)
 			n := &Node{Tag: tag}
 			for _, a := range t.Attr {
+				// Guard against xml.Decoder namespace stripping on "on:click".
+				if a.Name.Space == "on" && a.Name.Local != "" {
+					if n.Events == nil {
+						n.Events = map[string]string{}
+					}
+					n.Events[strings.ToLower(a.Name.Local)] = a.Value
+					continue
+				}
 				name := strings.ToLower(a.Name.Local)
 				switch {
 				case name == "class":
@@ -71,15 +79,6 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 					n.Events[name[3:]] = a.Value
 				}
 			}
-			// Guard against xml.Decoder namespace stripping on "on:click".
-			for _, a := range t.Attr {
-				if a.Name.Space == "on" && a.Name.Local != "" {
-					if n.Events == nil {
-						n.Events = map[string]string{}
-					}
-					n.Events[strings.ToLower(a.Name.Local)] = a.Value
-				}
-			}
 			n.Style = ParseStyle(n.Class, dark)
 			if len(stack) == 0 {
 				root = n
@@ -92,10 +91,11 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 			if len(stack) == 0 {
 				continue
 			}
-			txt := strings.TrimSpace(string(t))
-			if txt == "" {
+			trimmed := bytes.TrimSpace(t)
+			if len(trimmed) == 0 {
 				continue
 			}
+			txt := string(trimmed)
 			cur := stack[len(stack)-1]
 			if cur.Text == "" {
 				cur.Text = txt

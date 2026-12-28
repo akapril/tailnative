@@ -14,33 +14,34 @@ func Layout(root *Node, width, height float64) {
 	layoutNode(root, 0, 0, width, height)
 }
 
-// visibleRange returns the half-open index range [first, last) of children whose
-// vertical span intersects [visTop-overscan, visBot+overscan].
+// visibleRange returns the half-open index range [first, last) of vertically
+// stacked children whose span intersects [visTop-overscan, visBot+overscan].
 func visibleRange(children []*Node, visTop, visBot, overscan float64) (first, last int) {
-	if len(children) == 0 {
+	n := len(children)
+	if n == 0 {
 		return 0, 0
 	}
 	lo := visTop - overscan
 	hi := visBot + overscan
-	first = -1
-	for i, c := range children {
-		if c.Y+c.H < lo {
-			continue
-		}
-		if c.Y > hi {
-			if first < 0 {
-				return 0, 0
-			}
-			return first, i
-		}
-		if first < 0 {
-			first = i
+	// Binary search the first child whose bottom edge (Y+H) reaches lo.
+	l, r := 0, n
+	for l < r {
+		mid := int(uint(l+r) >> 1)
+		if children[mid].Y+children[mid].H < lo {
+			l = mid + 1
+		} else {
+			r = mid
 		}
 	}
-	if first < 0 {
+	first = l
+	if first >= n || children[first].Y > hi {
 		return 0, 0
 	}
-	return first, len(children)
+	last = first + 1
+	for last < n && children[last].Y <= hi {
+		last++
+	}
+	return first, last
 }
 
 func textAdvance(s string, size float64, mono bool) float64 {

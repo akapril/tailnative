@@ -37,13 +37,14 @@ func release(obj id) {
 }
 
 type widgetBinding struct {
-	view    id
-	extra   id // progress fill layer, badge label, textarea NSTextView, or scroll NSScrollView
-	doc     id // document view for virtualized ScrollY containers
-	virtual bool
-	node    *Node
-	events  map[string]string
-	kids    []*widgetBinding
+	view          id
+	extra         id // progress fill layer, badge label, textarea NSTextView, or scroll NSScrollView
+	doc           id // document view for virtualized ScrollY containers
+	virtual       bool
+	vFirst, vLast int
+	node          *Node
+	events        map[string]string
+	kids          []*widgetBinding
 }
 
 const (
@@ -1094,7 +1095,7 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				}
 			}
 			if b.virtual {
-				h.syncVirtualRows(b, n, sv)
+				h.syncVirtualRows(b, n, sv, true)
 				return
 			}
 		}
@@ -1121,7 +1122,7 @@ func (h *darwinHost) unmountBinding(b *widgetBinding) {
 	}
 }
 
-func (h *darwinHost) syncVirtualRows(b *widgetBinding, n *Node, sv id) {
+func (h *darwinHost) syncVirtualRows(b *widgetBinding, n *Node, sv id, patchExisting bool) {
 	if b.doc == 0 || sv == 0 {
 		return
 	}
@@ -1133,6 +1134,10 @@ func (h *darwinHost) syncVirtualRows(b *widgetBinding, n *Node, sv id) {
 		visBot = bounds.y + bounds.h
 	}
 	first, last := visibleRange(n.Children, visTop, visBot, virtualScrollOverscan)
+	if !patchExisting && first == b.vFirst && last == b.vLast && len(b.kids) == len(n.Children) {
+		return
+	}
+	b.vFirst, b.vLast = first, last
 	if len(b.kids) != len(n.Children) {
 		for _, old := range b.kids {
 			h.unmountBinding(old)
@@ -1151,11 +1156,13 @@ func (h *darwinHost) syncVirtualRows(b *widgetBinding, n *Node, sv id) {
 		}
 		if cur == nil {
 			b.kids[i] = h.mount(b.doc, child)
-		} else if canPatch(cur, child) {
-			h.patch(cur, child)
-		} else {
-			h.unmountBinding(cur)
-			b.kids[i] = h.mount(b.doc, child)
+		} else if patchExisting {
+			if canPatch(cur, child) {
+				h.patch(cur, child)
+			} else {
+				h.unmountBinding(cur)
+				b.kids[i] = h.mount(b.doc, child)
+			}
 		}
 	}
 }
@@ -1169,7 +1176,7 @@ func (h *darwinHost) handleScrollBounds(clip id) {
 	if b.extra != 0 {
 		sv = b.extra
 	}
-	h.syncVirtualRows(b, b.node, sv)
+	h.syncVirtualRows(b, b.node, sv, false)
 }
 
 func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
@@ -1444,6 +1451,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 				b.doc = doc
 				b.kids = make([]*widgetBinding, len(n.Children))
 				first, last := visibleRange(n.Children, 0, n.H, virtualScrollOverscan)
+				b.vFirst, b.vLast = first, last
 				for i := first; i < last; i++ {
 					b.kids[i] = h.mount(doc, n.Children[i])
 				}
