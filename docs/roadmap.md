@@ -27,10 +27,11 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Add `cmd/tailnative-check` static checker for HTML/Tailwind templates (unbalanced blocks, unsupported tags, unregistered `on:*` handlers).
 
 ### P3 — Lifecycle, Native Transitions, A11y & Canvas
-- Unify lifecycle & state contract (`onPause`, `onResume`, `onSaveState`, `onThemeChange`, safe area, Dynamic Type/DPI scale).
-- Declarative `transition` flags mapped to `CALayer` / `ViewPropertyAnimator` / `UIView.animate`.
-- Default accessibility labels/roles/focus order and resilient error boundaries (preserve last valid UI frame).
-- Optional minimal `<canvas>` command stream for charts and custom drawings.
+- [x] Unify lifecycle & state contract (`lifecycle.go`: `OnPause`, `OnResume`, `OnThemeChange`, `OnSaveState`, `OnRestoreState`).
+- [ ] Wire host lifecycle callbacks, safe-area / Dynamic Type / DPI scale constants across all 5 drivers.
+- [ ] Declarative `transition` flags mapped to `CALayer` / `ViewPropertyAnimator` / `UIView.animate`.
+- [ ] Default accessibility labels/roles/focus order and resilient error boundaries (preserve last valid UI frame).
+- [ ] Optional minimal `<canvas>` command stream for charts and custom drawings.
 
 ## Non-Goals
 

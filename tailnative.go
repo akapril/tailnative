@@ -125,6 +125,7 @@ type App struct {
 	subTitleFn  func(w *Window, title string)
 	pendingWins []*subWindowSpec
 	quitFn      func()
+	lifecycle   lifecycleHooks
 }
 
 // New creates an application window with the given title and initial size (points).

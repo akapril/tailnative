@@ -17,6 +17,7 @@ Concise reference for `github.com/akapril/tailnative` (`v0.3.0`).
 | `Window.Update()` / `Close()` / `SetTitle(title)` | Thread-safe secondary window control. |
 | `Update()` | Schedule a thread-safe re-render on the UI thread. |
 | `Dispatch(fn func())` | Run `fn` on the UI thread and re-render (safe from goroutines). |
+| `OnPause` / `OnResume` / `OnThemeChange` / `OnSaveState` / `OnRestoreState` | Unified lifecycle & state persistence hooks (`Trigger*` / `SaveState` / `RestoreState` for host shells). |
 | `Quit()` | Close the event loop cleanly. |
 
 ## Events, Menus & System Integration

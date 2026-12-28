@@ -2,6 +2,18 @@
 
 All notable changes to TailNative are recorded here.
 
+## Unreleased (targeting v0.4.0)
+
+### Added
+- **Unified `Reconciler` (P0 across all 5 platforms):** `reconcile.go` stable `(Tag, Key)` ID assignment and minimal `PatchOp` diff (`x`/`c`/`r`/`m`/`u`), `mobile.Session` (`RenderFull`/`RenderPatch`), and in-place patching wired on **Android** (`TailNativeView.java`, verified `patch ops=2..5` on Pixel 6a), **Windows** (`driver_windows.go`), **Linux** (`driver_linux.go`), and **iOS** (`driver_ios.go`, verified on iPhone 13).
+- **Native `MeasureText` (P1):** `measure.go` interface + `512`-entry bounded cache with native measurers on **macOS** & **iOS** (`NSString.boundingRectWithSize:`), **Windows** (GDI `DrawTextW`), **Linux** (`Pango`), and reusable `TailNativeView.measureText` (`StaticLayout`) helper on **Android**.
+- **Cross-platform Golden tests:** `golden_test.go` + `testdata/golden/*.json` (CRLF-normalized for Windows CI).
+- **Navigation, CLI tools & governance (P2):** `Router` stack (`router.go`), `cmd/tailnative-android` pure-Go APK builder, `cmd/tailnative-check` static template checker (wired into CI), `examples/android-notes` (`TailNotes`: 50-row virtualized list, `142 ms` cold launch, `64.5 MB` PSS, `0` WebViews), `examples/ios-hello` (`2.6 MB` `.app`, wireless-verified on iPhone 13), `AGENTS.md`, `docs/roadmap.md`, and CI binary/APK size budgets.
+- **Lifecycle contract (P3):** `lifecycle.go` (`OnPause`, `OnResume`, `OnThemeChange`, `OnSaveState`, `OnRestoreState`).
+
+### Fixed
+- **iOS (`driver_ios.go`):** Centered pill badges, right-aligned `UISwitch`, dark rounded `UITextField` with `12pt` left padding, and tinted `UIProgressView` (verified on physical iPhone 13).
+
 ## v0.3.0 — 2026-12-28
 
 ### Added
