@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -69,8 +70,10 @@ func compareOrUpdateGolden(t *testing.T, name string, got any) {
 	if err != nil {
 		t.Fatalf("missing golden %s (run with UPDATE_GOLDEN=1 to create): %v", path, err)
 	}
-	if string(b) != string(want) {
-		t.Fatalf("golden mismatch for %s:\n--- got ---\n%s\n--- want ---\n%s", name, string(b), string(want))
+	// Normalize CRLF checkouts on Windows CI.
+	wantStr := strings.ReplaceAll(string(want), "\r\n", "\n")
+	if string(b) != wantStr {
+		t.Fatalf("golden mismatch for %s:\n--- got ---\n%s\n--- want ---\n%s", name, string(b), wantStr)
 	}
 }
 
