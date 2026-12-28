@@ -16,13 +16,10 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Linux `driver_linux.go`: in-place `Reconciler` patching (no full `containerRemove` on updates).
 
 ### P1 — Native Text Measurement & Golden Layout Tests
-- Add `MeasureText` interface with bounded LRU cache backed by OS engines:
-  - macOS/iOS: `CoreText`
-  - Windows: GDI `GetTextExtentPoint32W`
-  - Linux: `Pango`
-  - Android: `StaticLayout`
-- Replace heuristic character width table for CJK/emoji/multiline wrapping accuracy.
-- Add cross-platform Golden JSON snapshot tests covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
+- [x] Add `MeasureText` interface with bounded LRU cache (`measure.go`, `512` entries).
+- [x] Wire native OS measurers on macOS (`NSString.boundingRectWithSize:`) and Windows (`GDI DrawTextW`).
+- [ ] Wire native OS measurers on Linux (`Pango`) and Android (`StaticLayout`).
+- [x] Add cross-platform Golden JSON snapshot tests (`golden_test.go`, `testdata/golden/*.json`) covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
 
 ### P2 — Reusable Lists, Routing & Static Checker
 - Upgrade long `overflow-y-auto` lists to keyed view recycling pools with scroll anchoring.

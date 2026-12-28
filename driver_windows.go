@@ -149,6 +149,8 @@ const (
 	dtVCenter      = 0x0004
 	dtSingleLine   = 0x0020
 	dtWordBreak    = 0x0010
+	dtCalcRect     = 0x0400
+	dtNoPrefix     = 0x0800
 	dtEndEllipsis  = 0x8000
 	bmGetCheck     = 0x00F0
 	bmSetCheck     = 0x00F1
@@ -486,7 +488,9 @@ func (winDriver) run(host hostController) error {
 	}
 	h.wndProcCB = syscall.NewCallback(winWndProc)
 	activeWinHost = h
+	SetTextMeasurer(winTextMeasurer{h: h})
 	defer func() {
+		SetTextMeasurer(nil)
 		h.cleanupGDI()
 		if h.gdipToken != 0 {
 			procGdiplusShutdown.Call(h.gdipToken)
@@ -590,6 +594,41 @@ func (winDriver) run(host hostController) error {
 
 func (h *winHost) scale(pt float64) float64 {
 	return pt * float64(h.dpi) / 96.0
+}
+
+type winTextMeasurer struct{ h *winHost }
+
+func (m winTextMeasurer) MeasureText(text string, fontSize float64, weight int, mono bool, maxWidth float64) TextMetrics {
+	if text == "" {
+		return TextMetrics{Height: fontSize * 1.42}
+	}
+	hdc, _, _ := procGetDC.Call(0)
+	if hdc == 0 {
+		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
+	}
+	defer procReleaseDC.Call(0, hdc)
+	font := m.h.getFont(fontSize, weight, mono)
+	if font == 0 {
+		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
+	}
+	oldF, _, _ := procSelectObject.Call(hdc, font)
+	defer procSelectObject.Call(hdc, oldF)
+	rc := winRect{}
+	flags := uintptr(dtCalcRect | dtNoPrefix)
+	if maxWidth > 0 {
+		rc.right = int32(m.h.scale(maxWidth))
+		flags |= dtWordBreak
+	} else {
+		flags |= dtSingleLine
+	}
+	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), flags)
+	inv := 96.0 / float64(m.h.dpi)
+	w := float64(rc.right-rc.left) * inv
+	h := float64(rc.bottom-rc.top) * inv
+	if h < fontSize*1.2 {
+		h = fontSize * 1.42
+	}
+	return TextMetrics{Width: w, Height: h}
 }
 
 func (h *winHost) registerClasses() error {

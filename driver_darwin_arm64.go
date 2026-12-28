@@ -5,6 +5,7 @@ package tailnative
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -18,6 +19,7 @@ import (
 type id = objc.ID
 type sel = objc.SEL
 type rect struct{ x, y, w, h float64 }
+type nsSize struct{ w, h float64 }
 
 var selector = objc.RegisterName
 
@@ -111,6 +113,8 @@ func (darwinDriver) run(host hostController) error {
 		byClip: map[id]*widgetBinding{},
 	}
 	activeHost = h
+	SetTextMeasurer(macTextMeasurer{})
+	defer SetTextMeasurer(nil)
 	if err := h.initAppKit(); err != nil {
 		send(pool, "drain")
 		return err
@@ -1948,6 +1952,34 @@ func makeFont(size float64, weight int, mono bool) id {
 		fontCache[key] = f
 	}
 	return f
+}
+
+type macTextMeasurer struct{}
+
+func (macTextMeasurer) MeasureText(text string, fontSize float64, weight int, mono bool, maxWidth float64) TextMetrics {
+	if text == "" {
+		return TextMetrics{Height: fontSize * 1.42}
+	}
+	if attrKeyFont == 0 {
+		attrKeyFont = send(ns("NSFont"), "retain")
+	}
+	font := makeFont(fontSize, weight, mono)
+	if font == 0 {
+		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
+	}
+	dict := send(class("NSDictionary"), "dictionaryWithObject:forKey:", font, attrKeyFont)
+	limit := nsSize{w: 1e6, h: 1e6}
+	opts := uintptr(0)
+	if maxWidth > 0 {
+		limit.w = maxWidth
+		opts = 1 // NSStringDrawingUsesLineFragmentOrigin
+	}
+	r := objc.Send[rect](ns(text), selector("boundingRectWithSize:options:attributes:context:"), limit, opts, dict, id(0))
+	h := math.Ceil(r.h)
+	if h < fontSize*1.2 {
+		h = fontSize * 1.42
+	}
+	return TextMetrics{Width: math.Ceil(r.w), Height: h}
 }
 
 var _ = unsafe.Sizeof(uintptr(0))

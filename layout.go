@@ -136,12 +136,12 @@ func intrinsicHeight(n *Node, availW float64) float64 {
 		}
 		return 24
 	case "h1", "h2", "h3", "p", "span", "label":
-		lines := 1
 		if s.WrapText {
 			inner := max(0, availW-s.PadLeft-s.PadRight-4)
-			lines = wrappedLineCount(n.Text, inner, s.FontSize, s.Mono)
+			h := MeasureText(n.Text, s.FontSize, s.FontWeight, s.Mono, inner).Height
+			return h + s.PadTop + s.PadBottom
 		}
-		return float64(lines)*s.FontSize*1.42 + s.PadTop + s.PadBottom
+		return s.FontSize*1.42 + s.PadTop + s.PadBottom
 	}
 	if len(n.Children) == 0 {
 		return max(s.MinHeight, s.PadTop+s.PadBottom)
@@ -216,7 +216,7 @@ func intrinsicWidth(n *Node) float64 {
 	}
 	switch n.Tag {
 	case "button":
-		adv := textAdvanceWeighted(n.Text, s.FontSize, s.Mono, s.FontWeight)
+		adv := MeasureText(n.Text, s.FontSize, s.FontWeight, s.Mono, 0).Width
 		w := adv + 30
 		if s.PadLeft > 0 || s.PadRight > 0 {
 			w = adv + s.PadLeft + s.PadRight + 16
@@ -225,7 +225,7 @@ func intrinsicWidth(n *Node) float64 {
 	case "toggle":
 		return 42
 	case "checkbox":
-		return textAdvanceWeighted(n.Text, s.FontSize, s.Mono, s.FontWeight) + 26
+		return MeasureText(n.Text, s.FontSize, s.FontWeight, s.Mono, 0).Width + 26
 	case "select":
 		return max(96, s.MinWidth)
 	case "img":
@@ -244,7 +244,7 @@ func intrinsicWidth(n *Node) float64 {
 		if utf8.RuneCountInString(n.Text) == 0 {
 			extra = 0
 		}
-		return max(s.MinWidth, textAdvanceWeighted(n.Text, s.FontSize, s.Mono, s.FontWeight)+s.PadLeft+s.PadRight+extra)
+		return max(s.MinWidth, MeasureText(n.Text, s.FontSize, s.FontWeight, s.Mono, 0).Width+s.PadLeft+s.PadRight+extra)
 	}
 	if len(n.Children) > 0 && s.FlexDir == "row" {
 		total := s.PadLeft + s.PadRight
