@@ -10,8 +10,9 @@ import (
 // renderTemplate evaluates a lightweight Go-like template subset with zero
 // dependency on html/template, text/template, regexp, net/url, or encoding/json.
 // Supported:
-//   - {{.Field}} / {{.A.B}} (XML-escaped)
-//   - {{if .Cond}}...{{else}}...{{end}} and {{if not .Cond}}...{{end}}
+//   - {{.Field}} / {{.A.B}} / {{.}} (XML-escaped)
+//   - {{if [not] .Cond}}...{{else if ...}}...{{else}}...{{end}}
+//   - {{if eq .A .B}} / {{if ne .A .B}} (fields, quoted strings, ints, floats, bools)
 //   - {{range .Slice}}...{{end}}
 func renderTemplate(tpl string, data any) (string, error) {
 	out, _, err := evalTpl(tpl, reflect.ValueOf(data), false)
@@ -57,40 +58,34 @@ func evalTpl(src string, ctx reflect.Value, stopAtBlock bool) (string, int, erro
 		after := start + 2 + closeIdx + 2
 
 		switch {
-		case expr == "else" || expr == "end":
+		case expr == "else" || expr == "end" || strings.HasPrefix(expr, "else if "):
 			if stopAtBlock {
 				return out.String(), start, nil
 			}
 			return "", 0, fmt.Errorf("unexpected {{%s}}", expr)
 
 		case strings.HasPrefix(expr, "if "):
-			condStr := strings.TrimSpace(expr[3:])
-			neg := false
-			if strings.HasPrefix(condStr, "not ") {
-				neg = true
-				condStr = strings.TrimSpace(condStr[4:])
-			}
-			cond := isTruthy(lookupField(ctx, condStr))
-			if neg {
-				cond = !cond
-			}
-			trueBody, trueEnd, elseEnd, endAfter, err := splitIfBlock(src, after)
+			branches, endAfter, err := splitIfBranches(src, strings.TrimSpace(expr[3:]), after)
 			if err != nil {
 				return "", 0, err
 			}
-			if cond {
-				s, _, err := evalTpl(trueBody, ctx, false)
-				if err != nil {
-					return "", 0, err
+			for _, br := range branches {
+				matched := br.cond == ""
+				if !matched {
+					var err error
+					matched, err = evalCond(br.cond, ctx)
+					if err != nil {
+						return "", 0, err
+					}
 				}
-				out.WriteString(s)
-			} else if elseEnd >= 0 {
-				falseBody := src[trueEnd:elseEnd]
-				s, _, err := evalTpl(falseBody, ctx, false)
-				if err != nil {
-					return "", 0, err
+				if matched {
+					s, _, err := evalTpl(br.body, ctx, false)
+					if err != nil {
+						return "", 0, err
+					}
+					out.WriteString(s)
+					break
 				}
-				out.WriteString(s)
 			}
 			i = endAfter
 
@@ -121,10 +116,17 @@ func evalTpl(src string, ctx reflect.Value, stopAtBlock bool) (string, int, erro
 	return out.String(), i, nil
 }
 
-func splitIfBlock(src string, start int) (trueBody string, falseStart, falseEnd, endAfter int, err error) {
+type ifBranch struct {
+	cond string // empty for {{else}}
+	body string
+}
+
+func splitIfBranches(src, firstCond string, start int) ([]ifBranch, int, error) {
+	var branches []ifBranch
+	curCond := firstCond
+	bodyStart := start
+	seenElse := false
 	depth := 1
-	elsePos := -1
-	elseAfter := -1
 	i := start
 	for i < len(src) {
 		open := strings.Index(src[i:], "{{")
@@ -134,28 +136,186 @@ func splitIfBlock(src string, start int) (trueBody string, falseStart, falseEnd,
 		tagStart := i + open
 		closeIdx := strings.Index(src[tagStart+2:], "}}")
 		if closeIdx < 0 {
-			return "", -1, -1, 0, fmt.Errorf("unclosed action in if block")
+			return nil, 0, fmt.Errorf("unclosed action in if block")
 		}
 		expr := strings.TrimSpace(src[tagStart+2 : tagStart+2+closeIdx])
 		tagAfter := tagStart + 2 + closeIdx + 2
 		switch {
 		case strings.HasPrefix(expr, "if ") || strings.HasPrefix(expr, "range "):
 			depth++
-		case expr == "else" && depth == 1 && elsePos < 0:
-			elsePos = tagStart
-			elseAfter = tagAfter
+		case expr == "else" && depth == 1 && !seenElse:
+			branches = append(branches, ifBranch{cond: curCond, body: src[bodyStart:tagStart]})
+			curCond = ""
+			bodyStart = tagAfter
+			seenElse = true
+		case strings.HasPrefix(expr, "else if ") && depth == 1 && !seenElse:
+			branches = append(branches, ifBranch{cond: curCond, body: src[bodyStart:tagStart]})
+			curCond = strings.TrimSpace(expr[8:])
+			bodyStart = tagAfter
 		case expr == "end":
 			depth--
 			if depth == 0 {
-				if elsePos >= 0 {
-					return src[start:elsePos], elseAfter, tagStart, tagAfter, nil
-				}
-				return src[start:tagStart], -1, -1, tagAfter, nil
+				branches = append(branches, ifBranch{cond: curCond, body: src[bodyStart:tagStart]})
+				return branches, tagAfter, nil
 			}
 		}
 		i = tagAfter
 	}
-	return "", -1, -1, 0, fmt.Errorf("unclosed {{if}} block")
+	return nil, 0, fmt.Errorf("unclosed {{if}} block")
+}
+
+func evalCond(expr string, ctx reflect.Value) (bool, error) {
+	expr = strings.TrimSpace(expr)
+	neg := false
+	if strings.HasPrefix(expr, "not ") {
+		neg = true
+		expr = strings.TrimSpace(expr[4:])
+	}
+	var res bool
+	switch {
+	case strings.HasPrefix(expr, "eq ") || strings.HasPrefix(expr, "ne "):
+		op := expr[:2]
+		args, err := splitTplArgs(expr[3:])
+		if err != nil {
+			return false, err
+		}
+		if len(args) != 2 {
+			return false, fmt.Errorf("%s expects 2 arguments, got %d", op, len(args))
+		}
+		eq := valuesEqual(evalArg(args[0], ctx), evalArg(args[1], ctx))
+		if op == "eq" {
+			res = eq
+		} else {
+			res = !eq
+		}
+	default:
+		res = isTruthy(evalArg(expr, ctx))
+	}
+	if neg {
+		return !res, nil
+	}
+	return res, nil
+}
+
+func splitTplArgs(s string) ([]string, error) {
+	var args []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '"' || s[i] == '\'' {
+			q := s[i]
+			start := i
+			i++
+			escaped := false
+			for i < len(s) {
+				ch := s[i]
+				if escaped {
+					escaped = false
+				} else if ch == '\\' {
+					escaped = true
+				} else if ch == q {
+					i++
+					goto doneQuote
+				}
+				i++
+			}
+			return nil, fmt.Errorf("unclosed string literal in template expression")
+		doneQuote:
+			args = append(args, s[start:i])
+			continue
+		}
+		start := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' {
+			i++
+		}
+		args = append(args, s[start:i])
+	}
+	return args, nil
+}
+
+func evalArg(tok string, ctx reflect.Value) reflect.Value {
+	tok = strings.TrimSpace(tok)
+	if len(tok) >= 2 && ((tok[0] == '"' && tok[len(tok)-1] == '"') || (tok[0] == '\'' && tok[len(tok)-1] == '\'')) {
+		var b strings.Builder
+		inner := tok[1 : len(tok)-1]
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) {
+				i++
+			}
+			b.WriteByte(inner[i])
+		}
+		return reflect.ValueOf(b.String())
+	}
+	switch tok {
+	case "true":
+		return reflect.ValueOf(true)
+	case "false":
+		return reflect.ValueOf(false)
+	case "nil":
+		return reflect.Value{}
+	}
+	if n, err := strconv.ParseInt(tok, 10, 64); err == nil {
+		return reflect.ValueOf(n)
+	}
+	if f, err := strconv.ParseFloat(tok, 64); err == nil {
+		return reflect.ValueOf(f)
+	}
+	return lookupField(ctx, tok)
+}
+
+func valuesEqual(a, b reflect.Value) bool {
+	a = deref(a)
+	b = deref(b)
+	if !a.IsValid() || !b.IsValid() {
+		return !a.IsValid() && !b.IsValid()
+	}
+	if a.Kind() == reflect.String && b.Kind() == reflect.String {
+		return a.String() == b.String()
+	}
+	if a.Kind() == reflect.Bool && b.Kind() == reflect.Bool {
+		return a.Bool() == b.Bool()
+	}
+	if isIntKind(a.Kind()) && isIntKind(b.Kind()) {
+		return a.Int() == b.Int()
+	}
+	if isUintKind(a.Kind()) && isUintKind(b.Kind()) {
+		return a.Uint() == b.Uint()
+	}
+	if isNumberKind(a.Kind()) && isNumberKind(b.Kind()) {
+		return toFloat64(a) == toFloat64(b)
+	}
+	if a.Type() == b.Type() && a.Type().Comparable() {
+		return a.Interface() == b.Interface()
+	}
+	return false
+}
+
+func isIntKind(k reflect.Kind) bool {
+	return k >= reflect.Int && k <= reflect.Int64
+}
+
+func isUintKind(k reflect.Kind) bool {
+	return k >= reflect.Uint && k <= reflect.Uint64
+}
+
+func isNumberKind(k reflect.Kind) bool {
+	return isIntKind(k) || isUintKind(k) || k == reflect.Float32 || k == reflect.Float64
+}
+
+func toFloat64(v reflect.Value) float64 {
+	switch {
+	case isIntKind(v.Kind()):
+		return float64(v.Int())
+	case isUintKind(v.Kind()):
+		return float64(v.Uint())
+	default:
+		return v.Float()
+	}
 }
 
 func findMatchingEnd(src string, start int) (string, int, error) {

@@ -88,8 +88,8 @@ app.Run(ui, s)
 
 - **Tags:** `div`, `section`, `h1`–`h3`, `p`, `span`, `label`, `input` (`type="password"`, `placeholder`), `textarea`, `button`, `checkbox`, `toggle` (`NSSwitch`), `select` (`NSPopUpButton`), `progress`, `img` (local files or `sf:<symbol>` SF Symbols)
 - **Tailwind subset:** `flex`, `flex-row`, `flex-col`, `flex-1`, `grid`, `grid-cols-*`, `gap-*`, `p/px/py/pt/pr/pb/pl-*`, `w/h/min-w/min-h/max-w-*`, `w-full`, `h-full`, `items-*`, `justify-*`, `overflow-y-auto`, `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `backdrop-blur`, `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `opacity-*`, `hidden`, `dark:*`
-- **Zero-bloat template engine:** lightweight built-in `{{.Field}}`, `{{if [not] .Cond}}...{{else}}...{{end}}`, and `{{range .Slice}}...{{end}}` with automatic XML escaping (no `html/template`, `net/url`, or `encoding/json`)
-- **Native integration:** menubar status-bar popovers (`app.Menubar(icon, title)` + `app.SetMenubarTitle`), frosted-glass vibrancy (`app.Vibrancy(true)` via `NSVisualEffectView`), live window resize re-layout, automatic dark mode (`effectiveAppearance` + `windowDidBecomeKey:`), Tailwind-styled primary buttons via `CALayer`, native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, `NSOpenPanel` (`app.PickFolder` / `app.PickFile`), race-free `app.Dispatch(fn)` for background goroutines, in-place view patching (7 fixed Objective-C callbacks total)
+- **Zero-bloat template engine:** lightweight built-in `{{.Field}}`, `{{if [not] .Cond}}...{{else if ...}}...{{else}}...{{end}}`, `{{if eq/ne .A .B}}`, and `{{range .Slice}}...{{end}}` with automatic XML escaping (no `html/template`, `net/url`, or `encoding/json`)
+- **Native integration:** menubar status-bar popovers (`app.Menubar(icon, title)` + `app.SetMenubarTitle`), frosted-glass vibrancy (`app.Vibrancy(true)` via `NSVisualEffectView`), live window resize re-layout, automatic dark mode (`effectiveAppearance` + `windowDidBecomeKey:`), Tailwind-styled primary buttons via `CALayer`, scrollable `NSTextView` `textarea`, styled `overflow-y-auto` containers, native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, window shortcuts (`app.OnKey` / `app.OnKeyWhen`), `NSOpenPanel` / `NSSavePanel` (`app.PickFolder` / `app.PickFile` / `app.SaveFile`), race-free `app.Dispatch(fn)` for background goroutines, in-place view patching (8 fixed Objective-C callbacks total)
 
 ## What This Is NOT
 
@@ -101,12 +101,13 @@ app.Run(ui, s)
 
 **Done**
 - Pure Go (`CGO_ENABLED=0`) AppKit driver via `purego`, zero WebView / zero helper processes
+- Decoupled `platformDriver` / `hostController` backend boundary
 - Focused HTML + Tailwind subset with live dark mode, `grid-cols-*`, menubar popovers, and `NSVisualEffectView` vibrancy
-- Race-free `app.Dispatch`, `//go:embed ui.html` support, and `--watch` / `app.RunFile` live hot reload
+- Race-free `app.Dispatch`, `//go:embed ui.html` support, `--watch` / `app.RunFile` live hot reload, and `eq`/`ne`/`else if` templates
+- `NSSavePanel` (`SaveFile`), `OnKey`/`OnKeyWhen`, scrollable `NSTextView` `textarea`, and `.app` bundler (`cmd/tailnative-bundle`)
 
 **Next (driven by real issues & use cases)**
-- `.app` bundler helper (`Info.plist`, icon, ad-hoc codesign)
-- Drag & drop, `NSSavePanel`, global hotkeys, and virtualized lists (`NSTableView`)
+- Drag & drop, global hotkeys, and virtualized lists (`NSTableView`)
 - Multi-window & native menu bar declarations
 - 10-second demo GIF comparing TailNative vs WKWebView launch & memory
 

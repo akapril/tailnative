@@ -320,3 +320,49 @@ func TestHostControllerContract(t *testing.T) {
 		t.Fatal("expected attachCallbacks wake callback to fire on Dispatch")
 	}
 }
+
+func TestTemplateEqNeElseIfAndRangeDot(t *testing.T) {
+	data := struct {
+		Tab   string
+		Count int
+		Tags  []string
+		Note  string
+	}{
+		Tab:   "study",
+		Count: 3,
+		Tags:  []string{"go", "appkit"},
+		Note:  `a "b"`,
+	}
+	tpl := `{{if eq .Tab "decks"}}D{{else if eq .Tab "study"}}S{{else}}O{{end}}` +
+		`{{if ne .Count 0}}!{{end}}` +
+		`{{if eq .Count 3}}3{{end}}` +
+		`{{if not eq .Tab "decks"}}N{{end}}` +
+		`{{if eq .Note "a \"b\""}}Q{{end}}` +
+		`{{range .Tags}}[{{.}}]{{end}}`
+	got, err := renderTemplate(tpl, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `S!3NQ[go][appkit]`
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if _, err := renderTemplate(`{{if eq .Tab}}x{{end}}`, data); err == nil {
+		t.Fatal("expected error for wrong arity in eq")
+	}
+	// Nested if inside else-if must not confuse outer branch splitting.
+	nested := `{{if eq .Tab "decks"}}{{if .Count}}A{{else}}B{{end}}{{else if eq .Tab "study"}}{{if eq .Count 3}}OK{{else}}NO{{end}}{{else}}X{{end}}`
+	got, err = renderTemplate(nested, data)
+	if err != nil || got != "OK" {
+		t.Fatalf("nested else-if got %q err=%v", got, err)
+	}
+	// Extended palette colors.
+	s := ParseStyle("bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-sky-100", false)
+	if !s.Bg.Set || !s.TextColor.Set {
+		t.Fatalf("expected indigo colors to resolve: %+v", s)
+	}
+	sd := ParseStyle("bg-indigo-100 dark:bg-indigo-950 dark:text-sky-100", true)
+	if sd.Bg.R > 0.2 || !sd.TextColor.Set {
+		t.Fatalf("expected dark indigo/sky colors to resolve: %+v", sd)
+	}
+}
