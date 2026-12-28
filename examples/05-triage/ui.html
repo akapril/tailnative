@@ -1,0 +1,135 @@
+<div class="flex flex-col bg-[#f2f4f8] dark:bg-slate-950">
+  <div class="h-17 flex-row items-center px-6 gap-3 bg-white dark:bg-slate-900">
+    <span class="w-9 h-9 font-bold text-xl text-white bg-indigo-600 rounded-xl">T</span>
+    <h1 class="text-xl font-bold text-slate-900 dark:text-white">Triage</h1>
+    <span class="text-xs font-medium text-slate-500 dark:text-slate-300">{{if .Demo}}演示空间  /  仅本次运行{{else}}本地工作台{{end}}</span>
+    <div class="flex-1"></div>
+    {{if .Batch}}
+    <button id="cancel" on:click="cancel" class="w-24 h-9 text-sm font-medium rounded-lg bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">取消</button>
+    <button id="apply" on:click="apply" class="w-38 h-9 rounded-lg font-semibold bg-indigo-600 text-white">确认应用 {{.Batch}} 项</button>
+    {{else}}
+    <button id="undo" on:click="undo" disabled="{{if .CanUndo}}false{{else}}true{{end}}" class="w-17 h-9 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-100">撤销</button>
+    <button id="redo" on:click="redo" disabled="{{if .CanRedo}}false{{else}}true{{end}}" class="w-17 h-9 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-100">重做</button>
+    <button id="plan" on:click="plan" class="w-25 h-9 text-sm rounded-lg font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-900 dark:text-indigo-100">导入计划</button>
+    <button id="new" on:click="new" class="w-29 h-9 text-sm rounded-lg font-semibold bg-indigo-600 text-white">＋ 新建任务</button>
+    {{end}}
+  </div>
+  {{if .Batch}}
+  <div key="review" class="flex-1 flex-col gap-4 p-6">
+    <div class="flex-row h-12 items-center gap-4">
+      <h1 class="text-xl font-bold text-slate-900 dark:text-white">确认变更</h1>
+      <span class="text-base font-medium text-slate-600 dark:text-slate-300">{{.Summary}}</span>
+      <div class="flex-1"></div>
+      <button id="earlier" on:click="earlier" disabled="{{if .HasEarlier}}false{{else}}true{{end}}" class="w-21 h-9 rounded-lg text-sm font-medium bg-white text-slate-700 dark:bg-slate-800 dark:text-slate-100">上一条</button>
+      <span class="text-base text-slate-600 dark:text-slate-300">{{.Index}} / {{.Changes}}</span>
+      <button id="later" on:click="later" disabled="{{if .HasLater}}false{{else}}true{{end}}" class="w-21 h-9 rounded-lg text-sm font-medium bg-white text-slate-700 dark:bg-slate-800 dark:text-slate-100">下一条</button>
+    </div>
+    <div key="diff-{{.Index}}" class="flex-1 flex-col p-6 gap-4 bg-white rounded-xl dark:bg-slate-900">
+      <h2 class="text-lg font-semibold text-slate-900 dark:text-white">{{.Review}}</h2>
+      <div class="flex-1 flex-row gap-5">
+        <div class="flex-1 h-full flex-col gap-3">
+          <span class="font-medium text-sm text-slate-600 dark:text-slate-300">当前内容</span>
+          <textarea id="before" class="flex-1 bg-slate-50 text-slate-700 dark:bg-slate-800 dark:text-slate-200 rounded-lg border border-slate-200 dark:border-slate-700 text-base" disabled="true" value="{{.Before}}"></textarea>
+        </div>
+        <div class="flex-1 h-full flex-col gap-3">
+          <span class="font-medium text-sm text-indigo-600 dark:text-indigo-300">应用后</span>
+          <textarea id="after" class="flex-1 bg-indigo-50 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-100 rounded-lg border border-indigo-200 dark:border-indigo-800 text-base" disabled="true" value="{{.After}}"></textarea>
+        </div>
+      </div>
+      <p class="text-sm text-slate-500 dark:text-slate-300">确认后将一次性应用所有变更。取消会保留原始内容。</p>
+    </div>
+  </div>
+  {{else}}
+  <div key="board" class="flex-1 flex-row p-5 gap-5">
+    <div class="flex-1 h-full flex-col gap-3 p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+      <div class="flex-row h-9 items-center gap-2">
+        <h1 class="text-lg font-bold text-slate-900 dark:text-white">任务清单</h1>
+        <div class="flex-1"></div>
+        <input id="query" class="w-53 h-8 text-sm" placeholder="搜索标题或备注" value="{{.Query}}" on:change="query" on:submit="search" />
+        <button id="search" on:click="search" class="w-15 h-8 text-sm rounded-md bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-100">搜索</button>
+        <button id="clear" on:click="clear" class="w-15 h-8 text-sm rounded-md bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-100">重置</button>
+      </div>
+      <div class="flex-row items-center gap-1.5 h-9">
+        <button id="filter-all" value="" on:click="filter" class="w-19 h-8 rounded-lg text-sm font-semibold {{if .Filter}}bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300{{else}}bg-indigo-50 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-100{{end}}">全部  {{.Total}}</button>
+        <button id="filter-inbox" value="inbox" on:click="filter" class="w-22 h-8 rounded-lg text-sm font-semibold {{if eq .Filter 'inbox'}}bg-indigo-50 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-100{{else}}bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300{{end}}">待处理  {{.Inbox}}</button>
+        <button id="filter-doing" value="doing" on:click="filter" class="w-22 h-8 rounded-lg text-sm font-semibold {{if eq .Filter 'doing'}}bg-indigo-50 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-100{{else}}bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300{{end}}">进行中  {{.Doing}}</button>
+        <button id="filter-done" value="done" on:click="filter" class="w-22 h-8 rounded-lg text-sm font-semibold {{if eq .Filter 'done'}}bg-indigo-50 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-100{{else}}bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300{{end}}">已完成  {{.Done}}</button>
+        <div class="flex-1"></div>
+        <select id="sort" options="最近添加|优先级" value="{{.Sort}}" on:change="sort" class="w-28 h-8 text-sm"/>
+      </div>
+      <div class="flex-1 flex-col gap-1.5">
+        {{if .Count}}
+        {{range .Rows}}
+        <div key="row-{{.ID}}" class="h-13 flex-row items-center px-3 gap-2 rounded-lg {{if .Active}}bg-[#eff1ff] border border-[#c9cefc] dark:bg-indigo-950 dark:border-indigo-600{{else}}bg-[#f8f9fb] dark:bg-slate-800{{end}}">
+          <button id="mark-{{.ID}}" value="{{.ID}}" on:click="mark" class="w-5 h-5 rounded-md border font-bold text-sm {{if .Marked}}bg-indigo-600 border-indigo-600 text-white{{else}}bg-white border-slate-300 dark:bg-slate-900 dark:border-slate-500 text-slate-500{{end}}">{{if .Marked}}✓{{end}}</button>
+          <span class="w-9 text-xs font-mono text-slate-500 dark:text-slate-400">#{{.ID}}</span>
+          <span class="flex-1 truncate text-base font-medium {{if .Active}}text-indigo-700 dark:text-indigo-100{{else}}text-slate-800 dark:text-slate-100{{end}}">{{.Title}}</span>
+          <span class="w-10 font-medium text-sm {{.PriorityStyle}}">● {{.Priority}}</span>
+          <span class="w-16 h-6 rounded-full font-medium text-xs {{.StatusStyle}}">{{.Status}}</span>
+          <button id="open-{{.ID}}" value="{{.ID}}" on:click="open" class="w-12 h-7 text-sm font-medium rounded-md {{if .Active}}bg-indigo-100 text-indigo-700 dark:bg-indigo-900 dark:text-indigo-100{{else}}bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-200{{end}}">编辑</button>
+        </div>
+        {{end}}
+        {{else}}
+        <div class="flex-1 flex-col items-center justify-center gap-3 bg-slate-50 dark:bg-slate-800 rounded-lg">
+          {{if .Total}}
+          <h2 class="font-semibold text-lg text-slate-800 dark:text-white">没有匹配的任务</h2>
+          <p class="text-sm text-slate-500 dark:text-slate-300">试试其他关键词，或重置筛选条件。</p>
+          {{else}}
+          <h2 class="font-semibold text-lg text-slate-800 dark:text-white">从第一条任务开始</h2>
+          <p class="text-sm text-slate-500 dark:text-slate-300">在右侧新建，或先预览一组示例任务。</p>
+          <button id="samples" on:click="samples" class="w-32 h-9 rounded-lg text-sm font-semibold bg-indigo-100 text-indigo-700">预览示例任务</button>
+          {{end}}
+        </div>
+        {{end}}
+      </div>
+      <div class="flex-row items-center gap-2 h-9">
+        <button id="page" on:click="page" disabled="{{if .Count}}false{{else}}true{{end}}" class="w-22 h-8 rounded-md bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-sm">{{if .AllMarked}}取消全选{{else}}全选本页{{end}}</button>
+        <button id="finish" on:click="finish" disabled="{{if .Marked}}false{{else}}true{{end}}" class="w-28 h-8 rounded-md bg-indigo-50 text-indigo-700 dark:bg-indigo-900 dark:text-indigo-100 font-semibold text-sm">批量完成  {{.Marked}}</button>
+        <div class="flex-1"></div>
+        <span class="text-sm text-slate-500 dark:text-slate-300">{{.Page}} / {{.Pages}} 页</span>
+        <button id="prev" on:click="prev" disabled="{{if .HasPrev}}false{{else}}true{{end}}" class="w-9 h-8 text-lg font-semibold rounded-md bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100">‹</button>
+        <button id="next" on:click="next" disabled="{{if .HasNext}}false{{else}}true{{end}}" class="w-9 h-8 text-lg font-semibold rounded-md bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100">›</button>
+      </div>
+    </div>
+    <div class="w-88 h-full flex-col gap-4">
+      <div class="flex-col rounded-xl h-28 p-5 gap-3 bg-[#26284f] dark:bg-indigo-950">
+        <div class="flex-row items-center gap-2 h-8">
+          <h2 class="text-white text-lg font-semibold flex-1">完成进度</h2>
+          <span class="text-white text-xl font-bold">{{.Done}} / {{.Total}}</span>
+        </div>
+        <progress class="h-2 bg-[#464b73] text-[#83e3c3] rounded-full" progress="{{.Percent}}"/>
+        <span class="text-xs text-indigo-100">{{.Doing}} 项进行中  ·  {{.Inbox}} 项待处理</span>
+      </div>
+      <div key="editor-{{.Revision}}" class="flex-1 flex-col p-5 gap-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+        <div class="flex-row h-8 items-center justify-between">
+          <h2 class="text-lg font-bold text-slate-900 dark:text-white">{{if .Draft.ID}}任务详情{{else}}新建任务{{end}}</h2>
+          <span class="text-sm font-mono text-slate-500 dark:text-slate-300">{{if .Dirty}}未保存  ·  {{end}}{{if .Draft.ID}}#{{.Draft.ID}}{{else}}NEW{{end}}</span>
+        </div>
+        <span class="text-sm font-medium text-slate-600 dark:text-slate-300">标题</span>
+        <input id="title" class="h-9 text-base" value="{{.Draft.Title}}" placeholder="需要完成什么？" on:change="title" on:submit="save"/>
+        <div class="flex-row h-15 gap-4">
+          <div class="flex-1 flex-col gap-2">
+            <span class="text-sm font-medium text-slate-600 dark:text-slate-300">状态</span>
+            <select id="status" on:change="status" options="待处理|进行中|已完成" value="{{.Status}}" class="h-8 text-sm"/>
+          </div>
+          <div class="flex-1 flex-col gap-2">
+            <span class="text-sm font-medium text-slate-600 dark:text-slate-300">优先级</span>
+            <select id="priority" on:change="priority" options="高|中|低" value="{{.Priority}}" class="h-8 text-sm"/>
+          </div>
+        </div>
+        <span class="text-sm font-medium text-slate-600 dark:text-slate-300">备注</span>
+        <textarea id="notes" class="flex-1 text-base rounded-lg border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100" value="{{.Draft.Notes}}" on:change="notes"></textarea>
+        <div class="flex-row h-10 gap-3">
+          <button id="remove" on:click="remove" disabled="{{if .Draft.ID}}false{{else}}true{{end}}" class="w-20 rounded-lg h-10 text-sm font-semibold text-rose-600 bg-rose-50 dark:text-rose-100 dark:bg-rose-950">删除</button>
+          <button id="save" on:click="save" class="flex-1 rounded-lg h-10 font-semibold bg-indigo-600 text-white">{{if .Draft.ID}}保存修改{{else}}创建任务{{end}}</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  {{end}}
+  <div class="h-10 flex-row items-center px-6 gap-2 bg-white dark:bg-slate-900">
+    <span class="flex-1 truncate text-sm {{if .Failed}}text-rose-600 dark:text-rose-400{{else}}text-slate-500 dark:text-slate-300{{end}}">{{if .Message}}{{.Message}}{{else if .Demo}}演示数据不会写入本地文件{{else}}离线可用  ·  修改后请点击保存{{end}}</span>
+    <button id="copy" disabled="{{if .Dirty}}false{{else}}true{{end}}" on:click="copy" class="w-24 h-7 rounded-md text-sm text-indigo-700 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-900">复制草稿</button>
+    {{if not .Batch}}<button id="reload" on:click="reload" class="w-24 h-7 rounded-md text-sm text-slate-600 dark:text-slate-200 bg-slate-100 dark:bg-slate-800">{{if .Demo}}重置演示{{else}}重新加载{{end}}</button>{{end}}
+  </div>
+</div>
