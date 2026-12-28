@@ -20,6 +20,10 @@ type Headless struct {
 // Headless renders the first frame using a dedicated App before Run. It uses
 // the app's dimensions, handlers and dispatch queue without installing a host.
 func (a *App) Headless(tpl string, data any, dark bool) (*Headless, error) {
+	tpl, err := a.compile(tpl)
+	if err != nil {
+		return nil, err
+	}
 	h := &Headless{app: a, tpl: tpl, data: data, dark: dark}
 	if err := h.Render(); err != nil {
 		return nil, err

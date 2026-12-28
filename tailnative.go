@@ -94,6 +94,7 @@ type App struct {
 	dropHandler func(paths []string)
 	menus       []Menu
 	tpl         string
+	compiler    func(string) (string, error)
 	data       any
 	darkMode   string // "auto", "dark", "light"
 	menubar    bool
@@ -304,8 +305,15 @@ func (a *App) Alert(title, message string) {
 
 // OpenWindow opens a secondary native window with its own template and state.
 // Event handlers are shared with the parent App. Calling OpenWindow before Run
-// queues it to open at launch; calling it after Run opens immediately on the UI thread.
+// queues it to open at launch. Calling it after Run opens it on the UI thread.
+// If a registered template compiler fails, OpenWindow reports the error to
+// stderr and returns nil without opening or queueing a window.
 func (a *App) OpenWindow(title string, width, height float64, tpl string, data any) *Window {
+	tpl, err := a.compile(tpl)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[tailnative] cannot open %q: %v\n", title, err)
+		return nil
+	}
 	w := &Window{app: a}
 	spec := &subWindowSpec{
 		title:  title,
@@ -456,6 +464,10 @@ func (a *App) takePendingTpl() (string, bool) {
 }
 
 func (a *App) tryReloadTemplate(next string, dark bool) (*Node, error) {
+	next, err := a.compile(next)
+	if err != nil {
+		return nil, err
+	}
 	rendered, err := renderTemplate(next, a.data)
 	if err != nil {
 		return nil, err
@@ -520,6 +532,10 @@ func (a *App) Run(tpl string, data any) error {
 		tpl = string(b)
 	}
 
+	tpl, err := a.compile(tpl)
+	if err != nil {
+		return err
+	}
 	a.tpl = tpl
 	a.data = data
 	return newPlatformDriver().run(a)
