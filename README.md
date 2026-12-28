@@ -102,7 +102,7 @@ app.Run(ui, s)
 ## What This Is NOT
 
 - **Not a browser.** Arbitrary HTML, CSS Grid spanning, keyframes, pseudo-elements, and JavaScript are intentionally out of scope.
-- **Not cross-platform yet?** Desktop backends now exist for **macOS `darwin/arm64` (AppKit)**, **Windows (Win32, pure `syscall`)**, and **Linux (GTK3 via `purego.Dlopen`)**, plus an optional offline `-tags tailnative_web` backend. **macOS `darwin/arm64`** is benchmarked and screenshot-verified on real Apple Silicon hardware; Windows and Linux are cross-compiled and smoke-tested via GitHub Actions CI (`windows-latest`, `ubuntu-latest` + `xvfb`).
+- **Not cross-platform yet?** Desktop backends now exist for **macOS `darwin/arm64` (AppKit)**, **Windows (Win32, pure `syscall`, DWM dark title bar)**, and **Linux (GTK3 via `purego.Dlopen`)**, plus an **iOS `arm64` (UIKit)** driver (`CGO_ENABLED=1`) and an optional offline `-tags tailnative_web` backend. **macOS `darwin/arm64`** is benchmarked and screenshot-verified on Apple Silicon hardware; **Windows** and **Linux** pass full unit tests and headless `--bench` smoke launches on GitHub Actions CI (`windows-latest`, `ubuntu-latest` + `xvfb`). iOS `c-archive` compiles cleanly with Xcode SDK (`iPhoneOS18.5.sdk`) but has not been run on a simulator/device yet.
 - **Not a replacement for Wails/Tauri/MyGo** if you need full web ecosystems or mature 3-OS production apps today.
 
 ## Roadmap

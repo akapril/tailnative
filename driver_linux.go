@@ -296,7 +296,7 @@ func (gtkDriver) run(host hostController) error {
 	h := &gtkHost{
 		host:        host,
 		cfg:         cfg,
-		dark:        cfg.darkMode == "dark",
+		dark:        detectGtkDark(cfg.darkMode),
 		width:       cfg.width,
 		height:      cfg.height,
 		nextRef:     1,
@@ -376,6 +376,19 @@ func (gtkDriver) run(host hostController) error {
 
 	gtk.main()
 	return nil
+}
+
+func detectGtkDark(mode string) bool {
+	switch mode {
+	case "dark":
+		return true
+	case "light":
+		return false
+	}
+	if env := strings.ToLower(os.Getenv("GTK_THEME")); strings.Contains(env, "dark") {
+		return true
+	}
+	return false
 }
 
 func (h *gtkHost) initCallbacks() {

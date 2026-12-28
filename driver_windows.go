@@ -20,6 +20,7 @@ var (
 	modComctl32 = syscall.NewLazyDLL("comctl32.dll")
 	modComdlg32 = syscall.NewLazyDLL("comdlg32.dll")
 	modShell32  = syscall.NewLazyDLL("shell32.dll")
+	modDwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 
 	procRegisterClassExW      = modUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW       = modUser32.NewProc("CreateWindowExW")
@@ -83,6 +84,7 @@ var (
 	procDragAcceptFiles       = modShell32.NewProc("DragAcceptFiles")
 	procDragQueryFileW        = modShell32.NewProc("DragQueryFileW")
 	procDragFinish            = modShell32.NewProc("DragFinish")
+	procDwmSetWindowAttribute = modDwmapi.NewProc("DwmSetWindowAttribute")
 )
 
 const (
@@ -126,6 +128,12 @@ const (
 	esPassword    = 0x0020
 	esWantReturn  = 0x1000
 	emSetCue      = 0x1501
+	emSetMargins  = 0x00D3
+	ecLeftMargin  = 0x0001
+	ecRightMargin = 0x0002
+
+	dwmwaUseImmersiveDarkMode   = 20
+	dwmwaUseImmersiveDarkMode19 = 19
 
 	ssLeft         = 0x0000
 	ssCenter       = 0x0001
@@ -420,6 +428,7 @@ func (winDriver) run(host hostController) error {
 		return fmt.Errorf("CreateWindowExW failed: %w", err)
 	}
 	h.mainHwnd = hwnd
+	h.applyDarkTitleBar(hwnd)
 	if len(cfg.menus) > 0 {
 		h.installMenu(hwnd, cfg.menus)
 	}
@@ -708,6 +717,7 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, dst *[]*w
 		if n.Placeholder != "" {
 			procSendMessageW.Call(hwnd, emSetCue, 1, uintptr(unsafe.Pointer(u16(n.Placeholder))))
 		}
+		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
 	case "textarea":
 		hwnd, _, _ = procCreateWindowExW.Call(wsExClientEdge, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
 			wsChild|wsVisible|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
@@ -934,6 +944,17 @@ func (h *winHost) saveFile(title, defaultName string) string {
 	return syscall.UTF16ToString(buf)
 }
 
+func (h *winHost) applyDarkTitleBar(hwnd uintptr) {
+	if !h.dark || hwnd == 0 {
+		return
+	}
+	var val int32 = 1
+	r, _, _ := procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	if r != 0 {
+		procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode19, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	}
+}
+
 func (h *winHost) openSubWindow(spec *subWindowSpec) {
 	if spec == nil || spec.width <= 0 || spec.height <= 0 {
 		return
@@ -947,6 +968,7 @@ func (h *winHost) openSubWindow(spec *subWindowSpec) {
 	if hwnd == 0 {
 		return
 	}
+	h.applyDarkTitleBar(hwnd)
 	sw := &winSubWindow{handle: spec.handle, hwnd: hwnd, width: spec.width, height: spec.height, tpl: spec.tpl, data: spec.data}
 	h.subWins = append(h.subWins, sw)
 	h.renderSubWindow(sw)
@@ -1198,7 +1220,21 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if c.bgBrush != 0 {
 				return c.bgBrush
 			}
+			if h.dark {
+				return h.getBrush(Color{0.059, 0.090, 0.165, 1, true})
+			}
 			return h.getBrush(Color{1, 1, 1, 1, true})
+		}
+	case wmCtlColorEdit:
+		if c, ok := h.byHwnd[lParam]; ok {
+			procSetTextColor.Call(wParam, c.textRGB)
+			if c.bgBrush != 0 {
+				return c.bgBrush
+			}
+			if h.dark {
+				procSetBkMode.Call(wParam, 2) // OPAQUE
+				return h.getBrush(Color{0.118, 0.161, 0.231, 1, true})
+			}
 		}
 	case wmDropFiles:
 		if h.host.hasDropHandler() {

@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build cross-platform binaries
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p release
+          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-darwin-arm64 ./examples/01-hello
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-windows-amd64.exe ./examples/01-hello
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-linux-amd64 ./examples/01-hello
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o release/tailnative-hello-linux-arm64 ./examples/01-hello
+          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o release/tailnative-bundle-darwin-arm64 ./cmd/tailnative-bundle
+          (cd release && sha256sum tailnative-* > checksums.txt && cat checksums.txt)
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
+            && gh release upload "${GITHUB_REF_NAME}" release/* --clobber \
+            || gh release create "${GITHUB_REF_NAME}" release/* --title "TailNative ${GITHUB_REF_NAME}" --generate-notes
