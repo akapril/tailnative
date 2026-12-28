@@ -41,9 +41,12 @@ var (
 	procSetWindowPos          = modUser32.NewProc("SetWindowPos")
 	procGetClientRect         = modUser32.NewProc("GetClientRect")
 	procInvalidateRect        = modUser32.NewProc("InvalidateRect")
+	procRedrawWindow          = modUser32.NewProc("RedrawWindow")
 	procBeginPaint            = modUser32.NewProc("BeginPaint")
 	procEndPaint              = modUser32.NewProc("EndPaint")
 	procFillRect              = modUser32.NewProc("FillRect")
+	procDrawTextW             = modUser32.NewProc("DrawTextW")
+	procAdjustWindowRectEx    = modUser32.NewProc("AdjustWindowRectEx")
 	procMessageBoxW           = modUser32.NewProc("MessageBoxW")
 	procSetProcessDPIAware    = modUser32.NewProc("SetProcessDPIAware")
 	procCreateMenu            = modUser32.NewProc("CreateMenu")
@@ -70,6 +73,7 @@ var (
 	procDeleteObject          = modGdi32.NewProc("DeleteObject")
 	procRoundRect             = modGdi32.NewProc("RoundRect")
 	procSetBkMode             = modGdi32.NewProc("SetBkMode")
+	procSetBkColor            = modGdi32.NewProc("SetBkColor")
 	procSetTextColor          = modGdi32.NewProc("SetTextColor")
 	procGetDeviceCaps         = modGdi32.NewProc("GetDeviceCaps")
 	procGetModuleHandleW      = modKernel32.NewProc("GetModuleHandleW")
@@ -95,8 +99,10 @@ const (
 	wmSize           = 0x0005
 	wmPaint          = 0x000F
 	wmClose          = 0x0010
+	wmEraseBkgnd     = 0x0014
 	wmSetFont        = 0x0030
 	wmGetMinMaxInfo  = 0x0024
+	wmDrawItem       = 0x002B
 	wmCommand        = 0x0111
 	wmVScroll        = 0x0115
 	wmMouseWheel     = 0x020A
@@ -118,6 +124,16 @@ const (
 
 	bsPushButton   = 0x00000000
 	bsAutoCheckbox = 0x00000003
+	bsOwnerDraw    = 0x0000000B
+	odsSelected    = 0x0001
+	odsDisabled    = 0x0004
+	dtLeft         = 0x0000
+	dtCenter       = 0x0001
+	dtRight        = 0x0002
+	dtVCenter      = 0x0004
+	dtSingleLine   = 0x0020
+	dtWordBreak    = 0x0010
+	dtEndEllipsis  = 0x8000
 	bmGetCheck     = 0x00F0
 	bmSetCheck     = 0x00F1
 	bstChecked     = 1
@@ -295,6 +311,18 @@ type winFontKey struct {
 	mono   bool
 }
 
+type drawItemStruct struct {
+	ctlType    uint32
+	ctlID      uint32
+	itemID     uint32
+	itemAction uint32
+	itemState  uint32
+	hwndItem   uintptr
+	hDC        uintptr
+	rcItem     winRect
+	itemData   uintptr
+}
+
 type winControl struct {
 	hwnd     uintptr
 	id       uint16
@@ -303,6 +331,9 @@ type winControl struct {
 	scrollY  int32
 	docH     int32
 	boxStyle Style
+	parentBg Color
+	isBadge  bool
+	isOwner  bool
 	textRGB  uintptr
 	bgBrush  uintptr
 	subWin   *winSubWindow
@@ -414,8 +445,14 @@ func (winDriver) run(host hostController) error {
 		return err
 	}
 
-	w := int32(h.scale(h.width))
-	ht := int32(h.scale(h.height))
+	wr := winRect{left: 0, top: 0, right: int32(h.scale(h.width)), bottom: int32(h.scale(h.height))}
+	hasMenu := uintptr(0)
+	if len(cfg.menus) > 0 {
+		hasMenu = 1
+	}
+	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&wr)), wsOverlappedWindow|wsClipChildren, hasMenu, 0)
+	w := wr.right - wr.left
+	ht := wr.bottom - wr.top
 	hwnd, _, err := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(u16(winClassName))),
@@ -504,12 +541,16 @@ func (h *winHost) scale(pt float64) float64 {
 func (h *winHost) registerClasses() error {
 	cur, _, _ := procLoadCursorW.Call(0, idcArrow)
 	for _, name := range []string{winClassName, winBoxClassName} {
+		bg := uintptr(0)
+		if name == winClassName {
+			bg = colorWindow + 1
+		}
 		wc := wndClassExW{
 			cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 			lpfnWndProc:   h.wndProcCB,
 			hInstance:     h.hInst,
 			hCursor:       cur,
-			hbrBackground: colorWindow + 1,
+			hbrBackground: bg,
 			lpszClassName: u16(name),
 		}
 		atom, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
@@ -634,6 +675,13 @@ func (h *winHost) clearControls(list []*winControl) {
 	}
 }
 
+func (h *winHost) defaultBg() Color {
+	if h.dark {
+		return Color{0.059, 0.090, 0.165, 1, true}
+	}
+	return Color{0.973, 0.980, 0.988, 1, true}
+}
+
 func (h *winHost) rerender() error {
 	root, err := h.host.renderTree(h.dark)
 	if err != nil {
@@ -644,8 +692,13 @@ func (h *winHost) rerender() error {
 		h.root = root
 		h.clearControls(h.ctrls)
 		h.ctrls = nil
-		h.mountTree(h.mainHwnd, nil, root, &h.ctrls)
-		procInvalidateRect.Call(h.mainHwnd, 0, 1)
+		baseBg := h.defaultBg()
+		if root.Style.Bg.Set && root.Style.Bg.A > 0.5 {
+			baseBg = root.Style.Bg
+		}
+		h.mountTree(h.mainHwnd, nil, root, baseBg, &h.ctrls)
+		// RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
+		procRedrawWindow.Call(h.mainHwnd, 0, 0, 0x0185)
 	}
 	for _, sw := range h.subWins {
 		h.renderSubWindow(sw)
@@ -653,7 +706,7 @@ func (h *winHost) rerender() error {
 	return nil
 }
 
-func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, dst *[]*winControl) {
+func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg Color, dst *[]*winControl) {
 	if n == nil || n.Style.Hidden {
 		return
 	}
@@ -664,7 +717,7 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, dst *[]*w
 	cid := h.allocID()
 
 	var hwnd uintptr
-	ctrl := &winControl{id: cid, node: n, events: n.Events, subWin: sw, boxStyle: n.Style}
+	ctrl := &winControl{id: cid, node: n, events: n.Events, subWin: sw, boxStyle: n.Style, parentBg: parentBg}
 	if n.Style.TextColor.Set {
 		ctrl.textRGB = rgbRef(n.Style.TextColor)
 	} else if h.dark {
@@ -672,12 +725,27 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, dst *[]*w
 	} else {
 		ctrl.textRGB = rgbRef(Color{0.059, 0.090, 0.165, 1, true})
 	}
-	if n.Style.Bg.Set {
+	if n.Style.Bg.Set && n.Style.Bg.A > 0.01 {
 		ctrl.bgBrush = h.getBrush(n.Style.Bg)
+	}
+
+	childBg := parentBg
+	if n.Style.Bg.Set && n.Style.Bg.A > 0.5 {
+		childBg = n.Style.Bg
 	}
 
 	switch n.Tag {
 	case "h1", "h2", "h3", "p", "span", "label":
+		if n.Style.Bg.Set || n.Style.Radius > 0 || n.Style.BorderWidth > 0 {
+			ctrl.isBadge = true
+			hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winBoxClassName))), uintptr(unsafe.Pointer(u16(n.Text))),
+				wsChild|wsVisible, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+			ctrl.hwnd = hwnd
+			*dst = append(*dst, ctrl)
+			h.byHwnd[hwnd] = ctrl
+			h.byID[cid] = ctrl
+			return
+		}
 		style := uintptr(wsChild | wsVisible)
 		switch n.Style.Align {
 		case 1:
@@ -693,8 +761,13 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, dst *[]*w
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), uintptr(unsafe.Pointer(u16(n.Text))),
 			style, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 	case "button":
+		style := uintptr(wsChild | wsVisible | wsTabStop | bsPushButton)
+		if n.Style.Bg.Set {
+			style = wsChild | wsVisible | wsTabStop | bsOwnerDraw
+			ctrl.isOwner = true
+		}
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16(n.Text))),
-			wsChild|wsVisible|wsTabStop|bsPushButton, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+			style, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		if n.Disabled {
 			procEnableWindow.Call(hwnd, 0)
 		}
@@ -712,14 +785,20 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, dst *[]*w
 		if n.Type == "password" {
 			style |= esPassword
 		}
-		hwnd, _, _ = procCreateWindowExW.Call(wsExClientEdge, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
 			style, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		if n.Placeholder != "" {
 			procSendMessageW.Call(hwnd, emSetCue, 1, uintptr(unsafe.Pointer(u16(n.Placeholder))))
 		}
 		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
+	case "img":
+		if strings.HasPrefix(n.Src, "sf:") {
+			// Skip empty white box for macOS-only SF Symbols on Windows.
+			return
+		}
+		return
 	case "textarea":
-		hwnd, _, _ = procCreateWindowExW.Call(wsExClientEdge, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
+		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(n.Value))),
 			wsChild|wsVisible|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
 			uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 	case "select":
@@ -756,7 +835,7 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, dst *[]*w
 			if end := c.Y + c.H; end > docH {
 				docH = end
 			}
-			h.mountTree(hwnd, sw, c, dst)
+			h.mountTree(hwnd, sw, c, childBg, dst)
 		}
 		if n.Style.ScrollY {
 			ctrl.docH = int32(h.scale(docH + n.Style.PadBottom))
@@ -988,8 +1067,12 @@ func (h *winHost) renderSubWindow(sw *winSubWindow) {
 	sw.root = root
 	h.clearControls(sw.ctrls)
 	sw.ctrls = nil
-	h.mountTree(sw.hwnd, sw, root, &sw.ctrls)
-	procInvalidateRect.Call(sw.hwnd, 0, 1)
+	baseBg := h.defaultBg()
+	if root.Style.Bg.Set && root.Style.Bg.A > 0.5 {
+		baseBg = root.Style.Bg
+	}
+	h.mountTree(sw.hwnd, sw, root, baseBg, &sw.ctrls)
+	procRedrawWindow.Call(sw.hwnd, 0, 0, 0x0185)
 }
 
 func (h *winHost) findSubByHwnd(hwnd uintptr) *winSubWindow {
@@ -1175,19 +1258,88 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 		}
 		return 0
+	case wmEraseBkgnd:
+		if hwnd == h.mainHwnd || h.findSubByHwnd(hwnd) != nil {
+			var rc winRect
+			procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+			bg := h.defaultBg()
+			if hwnd == h.mainHwnd && h.root != nil && h.root.Style.Bg.Set && h.root.Style.Bg.A > 0.5 {
+				bg = h.root.Style.Bg
+			}
+			procFillRect.Call(wParam, uintptr(unsafe.Pointer(&rc)), h.getBrush(bg))
+			return 1
+		}
+		if _, ok := h.byHwnd[hwnd]; ok {
+			return 1
+		}
+	case wmDrawItem:
+		var dis drawItemStruct
+		procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&dis)), lParam, unsafe.Sizeof(dis))
+		if c, ok := h.byHwnd[dis.hwndItem]; ok && c.isOwner {
+			// Fill parent background behind rounded button corners.
+			procFillRect.Call(dis.hDC, uintptr(unsafe.Pointer(&dis.rcItem)), h.getBrush(c.parentBg))
+			s := c.boxStyle
+			bg := s.Bg
+			if dis.itemState&odsSelected != 0 {
+				bg.R *= 0.85
+				bg.G *= 0.85
+				bg.B *= 0.85
+			} else if dis.itemState&odsDisabled != 0 {
+				bg.R = bg.R*0.6 + c.parentBg.R*0.4
+				bg.G = bg.G*0.6 + c.parentBg.G*0.4
+				bg.B = bg.B*0.6 + c.parentBg.B*0.4
+			}
+			brush := h.getBrush(bg)
+			var pen uintptr
+			if s.BorderWidth > 0 {
+				bc := s.BorderColor
+				if !bc.Set {
+					bc = Color{0.886, 0.910, 0.941, 1, true}
+				}
+				pen, _, _ = procCreatePen.Call(psSolid, uintptr(int32(max(1, h.scale(s.BorderWidth)))), rgbRef(bc))
+			} else {
+				pen, _, _ = procCreatePen.Call(psNull, 0, 0)
+			}
+			oldB, _, _ := procSelectObject.Call(dis.hDC, brush)
+			oldP, _, _ := procSelectObject.Call(dis.hDC, pen)
+			r := s.Radius
+			if r == 0 {
+				r = 6
+			}
+			rad := uintptr(int32(h.scale(r) * 2))
+			procRoundRect.Call(dis.hDC, uintptr(dis.rcItem.left), uintptr(dis.rcItem.top), uintptr(dis.rcItem.right), uintptr(dis.rcItem.bottom), rad, rad)
+			procSelectObject.Call(dis.hDC, oldB)
+			procSelectObject.Call(dis.hDC, oldP)
+			procDeleteObject.Call(pen)
+
+			fg := s.TextColor
+			if !fg.Set {
+				fg = Color{1, 1, 1, 1, true}
+			}
+			font := h.getFont(s.FontSize, s.FontWeight, s.Mono)
+			oldF, _, _ := procSelectObject.Call(dis.hDC, font)
+			procSetBkMode.Call(dis.hDC, transparentMode)
+			procSetTextColor.Call(dis.hDC, rgbRef(fg))
+			procDrawTextW.Call(dis.hDC, uintptr(unsafe.Pointer(u16(c.node.Text))), ^uintptr(0),
+				uintptr(unsafe.Pointer(&dis.rcItem)), dtCenter|dtVCenter|dtSingleLine)
+			procSelectObject.Call(dis.hDC, oldF)
+			return 1
+		}
 	case wmPaint:
 		if c, ok := h.byHwnd[hwnd]; ok {
 			var ps paintStruct
 			hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 			var rc winRect
 			procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+			// Always fill parent background first so rounded corners blend cleanly.
+			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), h.getBrush(c.parentBg))
 			s := c.boxStyle
 			if s.Bg.Set || s.BorderWidth > 0 {
 				var brush, pen uintptr
-				if s.Bg.Set {
+				if s.Bg.Set && s.Bg.A > 0.01 {
 					brush = h.getBrush(s.Bg)
 				} else {
-					brush = h.getBrush(Color{1, 1, 1, 0, true})
+					brush = h.getBrush(c.parentBg)
 				}
 				if s.BorderWidth > 0 {
 					bc := s.BorderColor
@@ -1201,7 +1353,12 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				oldB, _, _ := procSelectObject.Call(hdc, brush)
 				oldP, _, _ := procSelectObject.Call(hdc, pen)
 				if s.Radius > 0 {
-					rad := uintptr(int32(h.scale(s.Radius) * 2))
+					r := s.Radius
+					maxR := float64(rc.bottom-rc.top) / 2
+					if h.scale(r) > maxR {
+						r = maxR * 96.0 / float64(h.dpi)
+					}
+					rad := uintptr(int32(h.scale(r) * 2))
 					procRoundRect.Call(hdc, uintptr(rc.left), uintptr(rc.top), uintptr(rc.right), uintptr(rc.bottom), rad, rad)
 				} else {
 					procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), brush)
@@ -1210,6 +1367,15 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				procSelectObject.Call(hdc, oldP)
 				procDeleteObject.Call(pen)
 			}
+			if c.isBadge && c.node.Text != "" {
+				font := h.getFont(s.FontSize, s.FontWeight, s.Mono)
+				oldF, _, _ := procSelectObject.Call(hdc, font)
+				procSetBkMode.Call(hdc, transparentMode)
+				procSetTextColor.Call(hdc, c.textRGB)
+				procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16(c.node.Text))), ^uintptr(0),
+					uintptr(unsafe.Pointer(&rc)), dtCenter|dtVCenter|dtSingleLine)
+				procSelectObject.Call(hdc, oldF)
+			}
 			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 			return 0
 		}
@@ -1217,23 +1383,24 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if c, ok := h.byHwnd[lParam]; ok {
 			procSetTextColor.Call(wParam, c.textRGB)
 			procSetBkMode.Call(wParam, transparentMode)
-			if c.bgBrush != 0 {
+			if c.bgBrush != 0 && c.boxStyle.Bg.Set {
+				procSetBkColor.Call(wParam, rgbRef(c.boxStyle.Bg))
 				return c.bgBrush
 			}
-			if h.dark {
-				return h.getBrush(Color{0.059, 0.090, 0.165, 1, true})
-			}
-			return h.getBrush(Color{1, 1, 1, 1, true})
+			procSetBkColor.Call(wParam, rgbRef(c.parentBg))
+			return h.getBrush(c.parentBg)
 		}
 	case wmCtlColorEdit:
 		if c, ok := h.byHwnd[lParam]; ok {
 			procSetTextColor.Call(wParam, c.textRGB)
-			if c.bgBrush != 0 {
+			if c.bgBrush != 0 && c.boxStyle.Bg.Set {
+				procSetBkColor.Call(wParam, rgbRef(c.boxStyle.Bg))
 				return c.bgBrush
 			}
 			if h.dark {
-				procSetBkMode.Call(wParam, 2) // OPAQUE
-				return h.getBrush(Color{0.118, 0.161, 0.231, 1, true})
+				bg := Color{0.118, 0.161, 0.231, 1, true}
+				procSetBkColor.Call(wParam, rgbRef(bg))
+				return h.getBrush(bg)
 			}
 		}
 	case wmDropFiles:
