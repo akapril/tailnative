@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"unsafe"
@@ -107,6 +108,8 @@ type gtkLib struct {
 	widgetGetParent        func(w uintptr) uintptr
 	scrolledWindowNew      func(hadj, vadj uintptr) uintptr
 	scrolledSetPolicy      func(sw uintptr, hpol, vpol int32)
+	scrolledVAdjustment    func(sw uintptr) uintptr
+	adjustmentValue        func(adj uintptr) float64
 	labelNew               func(text string) uintptr
 	labelSetXAlign         func(lbl uintptr, xalign float32)
 	labelSetJustify        func(lbl uintptr, j int32)
@@ -251,6 +254,8 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.widgetGetParent, gtkH, "gtk_widget_get_parent")
 		purego.RegisterLibFunc(&g.scrolledWindowNew, gtkH, "gtk_scrolled_window_new")
 		purego.RegisterLibFunc(&g.scrolledSetPolicy, gtkH, "gtk_scrolled_window_set_policy")
+		purego.RegisterLibFunc(&g.scrolledVAdjustment, gtkH, "gtk_scrolled_window_get_vadjustment")
+		purego.RegisterLibFunc(&g.adjustmentValue, gtkH, "gtk_adjustment_get_value")
 		purego.RegisterLibFunc(&g.labelNew, gtkH, "gtk_label_new")
 		purego.RegisterLibFunc(&g.labelSetText, gtkH, "gtk_label_set_text")
 		purego.RegisterLibFunc(&g.labelSetXAlign, gtkH, "gtk_label_set_xalign")
@@ -359,6 +364,9 @@ type gtkWidgetRef struct {
 	drawFixed bool
 	hasPress  bool
 	hasKeys   bool
+	scrollAdj uintptr
+	scrollJob bool
+	scrollTop int
 	nodeID    uint32
 	widget    uintptr
 	container uintptr
@@ -423,6 +431,9 @@ type gtkHost struct {
 	cbDrop      uintptr
 	cbResize    uintptr
 	cbDraw      uintptr
+
+	cbScroll     uintptr
+	cbScrollIdle uintptr
 }
 
 var activeGtkHost *gtkHost
@@ -741,6 +752,17 @@ func (h *gtkHost) initCallbacks() {
 	h.cbQuit = purego.NewCallback(func(widget, data uintptr) {
 		gtk.mainQuit()
 	})
+	h.cbScroll = purego.NewCallback(func(adj, rid uintptr) {
+		if activeGtkHost != nil {
+			activeGtkHost.queueScroll(rid)
+		}
+	})
+	h.cbScrollIdle = purego.NewCallback(func(rid uintptr) int32 {
+		if activeGtkHost != nil {
+			activeGtkHost.deliverScroll(rid)
+		}
+		return 0
+	})
 	h.cbWake = purego.NewCallback(func(data uintptr) int32 {
 		if activeGtkHost != nil {
 			activeGtkHost.processPending()
@@ -1025,6 +1047,39 @@ func hexVal(c byte) int {
 	return -1
 }
 
+// Adjustment signals can arrive while GTK is allocating a new scroll range.
+// Wait for the pending layout to settle and sample the final offset once.
+func (h *gtkHost) queueScroll(rid uintptr) {
+	ref := h.refs[rid]
+	if ref == nil || ref.scrollJob || ref.node.Disabled || ref.events["scroll"] == "" {
+		return
+	}
+	ref.scrollJob = true
+	gtk.idleAdd(h.cbScrollIdle, rid)
+}
+
+func (h *gtkHost) deliverScroll(rid uintptr) {
+	ref := h.refs[rid]
+	if ref == nil || !ref.scrollJob {
+		return // The list was replaced before the idle callback ran.
+	}
+	ref.scrollJob = false
+	name := ref.events["scroll"]
+	if name == "" || ref.node.Disabled || h.inAction {
+		return
+	}
+	top := int(max(0, gtk.adjustmentValue(ref.scrollAdj)))
+	if top == ref.scrollTop {
+		return
+	}
+	ref.scrollTop = top
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	if h.host.emitEvent(name, Event{Name: name, Value: strconv.Itoa(top)}) {
+		_ = h.rerender()
+	}
+}
+
 func (h *gtkHost) wake() {
 	gtk.idleAdd(h.cbWake, 0)
 }
@@ -1192,6 +1247,10 @@ func findGtkReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
 
 func (h *gtkHost) configureWidget(ref *gtkWidgetRef) {
 	n := ref.node
+	if n.Style.ScrollY && ref.container != 0 && ref.scrollAdj == 0 && ref.events["scroll"] != "" {
+		ref.scrollAdj = gtk.scrolledVAdjustment(ref.widget)
+		gtk.signalConnectData(ref.scrollAdj, "value-changed", h.cbScroll, ref.rid, 0, 0)
+	}
 	if n.Tag == "input" && !ref.hasKeys && (n.Events["up"] != "" || n.Events["down"] != "" || n.Events["escape"] != "") {
 		gtk.signalConnectData(ref.widget, "key-press-event", h.cbKey, ref.rid, 0, 0)
 		ref.hasKeys = true
@@ -1215,6 +1274,14 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 	ref.node = n
 	ref.events = n.Events
 
+	if n.Style.ScrollY && ref.container != 0 && old.Disabled != n.Disabled {
+		if n.Disabled {
+			gtk.widgetSetSensitive(ref.widget, 0)
+		} else {
+			gtk.widgetSetSensitive(ref.widget, 1)
+			h.queueScroll(ref.rid)
+		}
+	}
 	if old.X != n.X || old.Y != n.Y {
 		if parent := gtk.widgetGetParent(ref.widget); parent != 0 {
 			gtk.fixedMove(parent, ref.widget, int32(n.X), int32(n.Y))
@@ -1666,6 +1733,9 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 				}
 			}
 			gtk.containerAdd(sw, inner)
+			if n.Disabled {
+				gtk.widgetSetSensitive(sw, 0)
+			}
 			w = sw
 		} else {
 			f := gtk.fixedNew()

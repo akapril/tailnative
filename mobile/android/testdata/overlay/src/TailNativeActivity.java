@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.ScrollView;
 import dev.tailnative.TailNativeView;
 
 // Real button gestures, frame hit testing and handler replacement on Android.
@@ -23,6 +24,12 @@ public final class TailNativeActivity extends Activity implements TailNativeView
     public String render(float w, float h, boolean dark) { return frame; }
     public String event(String name, String value, boolean checked, float w, float h, boolean dark) {
         events += name + "/" + value + " ";
+        if ("move".equals(name)) {
+            // Replace the first row with a spacer and mount one more at the end.
+            return "[{op:r,id:10,pid:9},{op:c,id:90,pid:9,n:{id:90,w:180,h:40}},"
+                + "{op:c,id:36,pid:9,n:{id:36,y:1040,w:180,h:40}},"
+                + "{op:u,id:80,n:{id:80,y:1080,w:180,h:920}}]";
+        }
         return "";
     }
 
@@ -124,10 +131,82 @@ public final class TailNativeActivity extends Activity implements TailNativeView
             show("[" + input + "}}]", () -> {
                 if (view.findViewWithTag(6) != field || !field.hasFocus() || field.length() != 0
                         || field.getSelectionStart() != 0) events += "failed-clear ";
-                Log.i("OverlayCheck", "hold/A tap/A open/B changed/C pick/p dialog/d edit/ab accept/ab ".equals(events)
-                    ? "PASS long press, rebind, modal disable, four overlay hit tests, picker, editor" : "FAIL " + events);
-                finish();
+                testScroll();
             });
         });
+    }
+
+    private String list(String attrs) {
+        StringBuilder rows = new StringBuilder();
+        for (int i = 0; i < 26; i++) {
+            rows.append("{id:").append(10+i).append(",y:").append(40*i).append(",w:180,h:40},");
+        }
+        return "{id:1,w:360,h:500,ch:[{id:9,sy:true,w:180,h:120," + attrs
+            + "ch:[" + rows + "{id:80,y:1040,w:180,h:960}]}]}";
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void changeScroll(String attrs, Runnable check) {
+        show("[{op:u,id:9,n:{id:9,sy:true,w:180,h:120," + attrs + "}}]", check);
+    }
+
+    private void testScroll() {
+        show(list("ev:{scroll:move},"), () -> {
+            ScrollView sv = (ScrollView) view.findViewWithTag(9);
+            // Go already windowed these rows, so the renderer must keep all 26.
+            if (view.findViewWithTag(35) == null) events += "double-window ";
+            sv.scrollTo(0, dp(12));
+            sv.scrollTo(0, dp(60));
+            sv.scrollTo(0, dp(140));
+            if (events.contains("move/")) events += "synchronous ";
+            view.postDelayed(() -> {
+                if (sv != view.findViewWithTag(9) || sv.getScrollY() != dp(140)
+                        || view.findViewWithTag(10) != null || view.findViewWithTag(36) == null
+                        || sv.getChildAt(0).getHeight() != dp(2000)) events += "lost-window ";
+                sv.scrollTo(0, dp(500));
+                changeScroll("ev:{scroll:latest}", () -> {
+                    sv.scrollTo(0, dp(600));
+                    view.postDelayed(() -> testScrollRemoval(sv), 100);
+                });
+            }, 120);
+        });
+    }
+
+    private void testScrollRemoval(ScrollView sv) {
+        sv.scrollTo(0, dp(700));
+        changeScroll("ev:{scroll:latest},dis:true", () -> {
+            sv.scrollTo(0, dp(800));
+            view.postDelayed(() -> changeScroll("ev:{scroll:restored}", () -> {
+                sv.scrollTo(0, 0);
+                view.postDelayed(() -> {
+                    sv.scrollTo(0, dp(90));
+                    changeScroll("bg:0", () -> {
+                        sv.scrollTo(0, dp(200));
+                        view.postDelayed(() -> changeScroll("ev:{scroll:removed}", () -> {
+                            sv.scrollTo(0, dp(400));
+                            show("[{op:r,id:9,pid:1}]", () -> show(list(""), this::testLegacyScroll));
+                        }), 100);
+                    });
+                }, 100);
+            }), 100);
+        });
+    }
+
+    private void testLegacyScroll() {
+        ScrollView sv = (ScrollView) view.findViewWithTag(9);
+        if (view.findViewWithTag(35) != null) events += "legacy-window ";
+        sv.scrollTo(0, dp(960));
+        view.postDelayed(() -> {
+            if (sv.getScrollY() != dp(960) || view.findViewWithTag(35) == null
+                    || view.findViewWithTag(10) != null) events += "legacy-scroll ";
+            String expected = "hold/A tap/A open/B changed/C pick/p dialog/d edit/ab accept/ab "
+                + "move/140 latest/600 restored/0 ";
+            Log.i("OverlayCheck", expected.equals(events)
+                ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll" : "FAIL " + events);
+            finish();
+        }, 100);
     }
 }

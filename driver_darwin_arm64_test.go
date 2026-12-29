@@ -274,3 +274,18 @@ func TestDarwinInputCommands(t *testing.T) {
 		t.Fatal("multiline action")
 	}
 }
+
+func TestManagedScrollPatchesAcrossThreshold(t *testing.T) {
+	small := &Node{Tag: "div", Style: Style{ScrollY: true}, Events: map[string]string{"scroll": "window"}}
+	large := *small
+	large.Children = make([]*Node, virtualScrollThreshold+1)
+	b := &widgetBinding{node: small, events: small.Events}
+	if !canPatch(b, &large) {
+		t.Fatal("managed list must retain the clip when its row count crosses the threshold")
+	}
+	plain := *small
+	plain.Events = nil
+	if canPatch(b, &plain) {
+		t.Fatal("removing the observer requires replacing its container")
+	}
+}

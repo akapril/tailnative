@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -44,6 +45,7 @@ type widgetBinding struct {
 	extra         id   // progress fill layer, badge label, textarea NSTextView, or scroll NSScrollView
 	doc           id   // document view for ScrollY containers
 	virtual       bool
+	lastScroll    int
 	dark          bool
 	vFirst, vLast int
 	node          *Node
@@ -89,6 +91,7 @@ type darwinHost struct {
 	byClip        map[id]*widgetBinding
 	subWins       []*subWindow
 	inAction      bool
+	scrollPending bool
 	closed        bool
 	menuActions   []func()
 	host          hostController
@@ -841,7 +844,26 @@ func (h *darwinHost) emitShortcut(chars string) bool {
 }
 
 func (h *darwinHost) processPending() {
-	dirty := h.host.drainQueue()
+	dirty := false
+	if h.scrollPending {
+		h.scrollPending = false
+		for clip, b := range h.byClip {
+			if b.virtual || b.node.Disabled || b.node.Style.Hidden {
+				continue
+			}
+			bounds := objc.Send[rect](clip, selector("bounds"))
+			top := int(max(0, bounds.y))
+			if top == b.lastScroll {
+				continue
+			}
+			b.lastScroll = top
+			name := b.events["scroll"]
+			if name != "" && h.host.emitEvent(name, Event{Name: name, Value: strconv.Itoa(top)}) {
+				dirty = true
+			}
+		}
+	}
+	dirty = h.host.drainQueue() || dirty
 	nextTpl, reload := h.host.takePendingTpl()
 	if (dirty || reload || h.themePending) && h.syncTheme() {
 		dirty = true
@@ -1216,7 +1238,8 @@ func canPatch(b *widgetBinding, n *Node) bool {
 		if prevStyled != nextStyled {
 			return false
 		}
-		if b.virtual != (len(n.Children) > virtualScrollThreshold) {
+		managed := n.Events["scroll"] != ""
+		if managed != (b.events["scroll"] != "") || b.virtual != (!managed && len(n.Children) > virtualScrollThreshold) {
 			return false
 		}
 	}
@@ -1449,6 +1472,9 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			patchLayer(b.view, prev.Style, n.Style, n.H)
 		}
 		if n.Style.ScrollY {
+			if prev.Disabled && !n.Disabled && b.events["scroll"] != "" {
+				h.scrollPending = true
+			}
 			sv := b.view
 			if b.extra != 0 {
 				sv = b.extra
@@ -1538,14 +1564,12 @@ func (h *darwinHost) unmountBinding(b *widgetBinding) {
 	for _, k := range b.kids {
 		h.unmountBinding(k)
 	}
-	if b.virtual && b.extra != 0 {
-		if clip := send(b.extra, "contentView"); clip != 0 {
-			nc := send(class("NSNotificationCenter"), "defaultCenter")
-			send(nc, "removeObserver:name:object:", h.target, ns("NSViewBoundsDidChangeNotification"), clip)
-			delete(h.byClip, clip)
+	if b.doc != 0 && (b.virtual || b.events["scroll"] != "") {
+		sv := b.view
+		if b.extra != 0 {
+			sv = b.extra
 		}
-	} else if b.virtual && b.view != 0 {
-		if clip := send(b.view, "contentView"); clip != 0 {
+		if clip := send(sv, "contentView"); clip != 0 {
 			nc := send(class("NSNotificationCenter"), "defaultCenter")
 			send(nc, "removeObserver:name:object:", h.target, ns("NSViewBoundsDidChangeNotification"), clip)
 			delete(h.byClip, clip)
@@ -1610,7 +1634,13 @@ func (h *darwinHost) syncVirtualRows(b *widgetBinding, n *Node, sv id, patchExis
 
 func (h *darwinHost) handleScrollBounds(clip id) {
 	b, ok := h.byClip[clip]
-	if !ok || b == nil || !b.virtual || b.node == nil {
+	if !ok || b == nil || b.node == nil {
+		return
+	}
+	if !b.virtual {
+		// Bounds notifications also arrive during patches. Coalesce them and
+		// read only surviving clips after the current AppKit event returns.
+		h.scrollPending = true
 		return
 	}
 	sv := b.view
@@ -1889,7 +1919,9 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 			send(sv, "setDocumentView:", doc)
 			release(doc)
 			b.doc = doc
-			if len(n.Children) > virtualScrollThreshold {
+			// A list managed by the app already contains just its visible window.
+			// Reconcile those children by key even if their count crosses 24.
+			if n.Events["scroll"] == "" && len(n.Children) > virtualScrollThreshold {
 				b.virtual = true
 				b.kids = make([]*widgetBinding, len(n.Children))
 				first, last := visibleRange(n.Children, 0, n.H, virtualScrollOverscan)
@@ -1897,15 +1929,17 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 				for i := first; i < last; i++ {
 					b.kids[i] = h.mount(doc, n.Children[i])
 				}
+			} else {
+				for _, c := range n.Children {
+					b.kids = append(b.kids, h.mount(doc, c))
+				}
+			}
+			if b.virtual || n.Events["scroll"] != "" {
 				if clip := send(sv, "contentView"); clip != 0 {
 					send(clip, "setPostsBoundsChangedNotifications:", true)
 					nc := send(class("NSNotificationCenter"), "defaultCenter")
 					send(nc, "addObserver:selector:name:object:", h.target, selector("onScrollBounds:"), ns("NSViewBoundsDidChangeNotification"), clip)
 					h.byClip[clip] = b
-				}
-			} else {
-				for _, c := range n.Children {
-					b.kids = append(b.kids, h.mount(doc, c))
 				}
 			}
 			if styled {

@@ -402,7 +402,8 @@ public class TailNativeView extends FrameLayout {
     // A remove patch names only its root. Walk the mounted hierarchy, including
     // untagged ScrollView content wrappers, without scanning unrelated IDs.
     private void unregisterSubtree(View view) {
-        if (view instanceof ScrollView) {
+        if (view instanceof ScrollContainer) {
+            ((ScrollContainer) view).setHandlerName("");
             view.setOnScrollChangeListener(null);
         }
         if (view instanceof ViewGroup) {
@@ -429,6 +430,9 @@ public class TailNativeView extends FrameLayout {
         JSONObject ev = n.optJSONObject("ev");
         JSONObject prev = old == null ? null : old.optJSONObject("ev");
         String overlay = n.optString("ov");
+        if (v instanceof ScrollContainer) {
+            ((ScrollContainer) v).setHandlerName(ev == null || disabled ? "" : ev.optString("scroll"));
+        }
         if (!button && ev == null && prev == null && overlay.isEmpty()) return;
         String value = n.optString("v");
         String click = ev == null || disabled ? "" : ev.optString("click");
@@ -753,6 +757,52 @@ public class TailNativeView extends FrameLayout {
         return bm;
     }
 
+    // The bridge may synchronously replace rows. Emit the latest logical
+    // offset once per frame, outside the ScrollView's traversal and layout.
+    private final class ScrollContainer extends ScrollView implements Runnable {
+        private String handler = "";
+        private int last;
+        private boolean pending;
+
+        ScrollContainer(Context ctx) {
+            super(ctx);
+        }
+
+        void setHandlerName(String name) {
+            if (name.equals(handler)) return;
+            if (pending) removeCallbacks(this);
+            pending = false;
+            handler = name;
+            last = offset();
+        }
+
+        private int offset() {
+            return Math.max(0, Math.round(getScrollY() / density));
+        }
+
+        @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
+            super.onScrollChanged(x, y, oldX, oldY);
+            if (!pending && y != oldY && !handler.isEmpty()) {
+                pending = true;
+                postOnAnimation(this);
+            }
+        }
+
+        @Override public void run() {
+            pending = false;
+            if (!isAttachedToWindow() || handler.isEmpty() || offset() == last) return;
+            // Another scroll event or control may have scheduled a patch
+            // earlier in this frame. Retain the latest position until it ends.
+            if (suppressEvents) {
+                pending = true;
+                postOnAnimation(this);
+                return;
+            }
+            last = offset();
+            dispatchEvent(handler, Integer.toString(last), false);
+        }
+    }
+
     private static final class VirtualRows {
         final JSONArray children;
         final SparseIntArray positions = new SparseIntArray();
@@ -1024,7 +1074,9 @@ public class TailNativeView extends FrameLayout {
                 boolean scrollY = n.optBoolean("sy", false);
                 FrameLayout box = new FrameLayout(ctx);
                 JSONArray ch = n.optJSONArray("ch");
-                VirtualRows rows = scrollY && ch != null && ch.length() > 24 ? new VirtualRows(ch) : null;
+                // A bound list already has a Go-managed window with spacers.
+                boolean bound = ev != null && !ev.optString("scroll").isEmpty();
+                VirtualRows rows = scrollY && !bound && ch != null && ch.length() > 24 ? new VirtualRows(ch) : null;
                 double viewHVal = n.optDouble("h", 0);
                 double maxChildEnd = 0;
                 double padBottom = n.optDouble("pb", 0);
@@ -1041,13 +1093,16 @@ public class TailNativeView extends FrameLayout {
                 }
                 double docH = Math.max(viewHVal, maxChildEnd + padBottom);
                 if (rows != null) {
-                    ScrollView sv = new ScrollView(ctx);
+                    ScrollView sv = new ScrollContainer(ctx);
                     sv.setBackground(makeBg(n, Color.TRANSPARENT));
                     int viewH = Math.max(1, dp(n.optDouble("h", 0)));
                     sv.addView(box, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         Math.max(viewH, dp(docH))
                     ));
+                    // ScrollView measures an unbounded child. Keep the full
+                    // range even when only the first few rows are mounted.
+                    box.setMinimumHeight(dp(docH));
                     box.setTag(rows);
                     syncVirtualChildren(box, rows, 0, viewH);
                     sv.setOnScrollChangeListener((view, scrollX, curY, oldX, oldY) ->
@@ -1072,7 +1127,7 @@ public class TailNativeView extends FrameLayout {
                         }
                     }
                     if (scrollY) {
-                        ScrollView sv = new ScrollView(ctx);
+                        ScrollView sv = new ScrollContainer(ctx);
                         sv.setBackground(makeBg(n, Color.TRANSPARENT));
                         sv.addView(box, new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,

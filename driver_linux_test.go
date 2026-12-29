@@ -443,3 +443,100 @@ func TestGTKSingleLineNavigation(t *testing.T) {
 		t.Fatal("intercepted multiline")
 	}
 }
+
+func TestGTKScrollCoalescesAndIgnoresDetachedView(t *testing.T) {
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	var top float64
+	var connected, queued int
+	gtk = &gtkLib{
+		scrolledVAdjustment: func(sw uintptr) uintptr {
+			if sw != 9 {
+				t.Fatalf("not the scrolled window: %d", sw)
+			}
+			return 7
+		},
+		adjustmentValue: func(adj uintptr) float64 {
+			if adj != 7 {
+				t.Fatalf("wrong adjustment: %d", adj)
+			}
+			return top
+		},
+		signalConnectData: func(adj uintptr, signal string, handler, data, _ uintptr, _ uint32) uint64 {
+			if signal != "value-changed" || adj != 7 || handler != 4 || data != 5 {
+				t.Fatal("bad scroll binding")
+			}
+			connected++
+			return 1
+		},
+		idleAdd: func(fn, data uintptr) uint32 {
+			if fn != 3 || data != 5 {
+				t.Fatal("bad idle callback")
+			}
+			queued++
+			return 1
+		},
+	}
+	var values string
+	app := New("test", 360, 360).On("list", func(e Event) {
+		if e.Name != "list" {
+			t.Fatal(e.Name)
+		}
+		values += e.Value + " "
+	})
+	n := &Node{Tag: "div", Style: Style{ScrollY: true}}
+	ref := &gtkWidgetRef{node: n, rid: 5, widget: 9, container: 10}
+	h := gtkHost{host: app, refs: map[uintptr]*gtkWidgetRef{5: ref}, cbScroll: 4, cbScrollIdle: 3}
+	h.configureWidget(ref)
+	if connected != 0 {
+		t.Fatal("unbound scroll signal")
+	}
+	ref.events = map[string]string{"scroll": "list"}
+	h.configureWidget(ref)
+	h.configureWidget(ref)
+	if connected != 1 {
+		t.Fatal("duplicate or missing scroll signal")
+	}
+	top = 10
+	h.queueScroll(5)
+	top = 189.9
+	h.queueScroll(5)
+	if queued != 1 || values != "" {
+		t.Fatal("synchronous or redundant dispatch")
+	}
+	h.deliverScroll(5)
+	top = 189.1
+	h.queueScroll(5)
+	h.deliverScroll(5)
+	top = -8
+	h.queueScroll(5)
+	h.deliverScroll(5)
+	top = 50
+	h.queueScroll(5)
+	n.Disabled = true
+	h.deliverScroll(5)
+	n.Disabled = false
+	h.queueScroll(5)
+	delete(h.refs, 5)
+	h.deliverScroll(5)
+	if values != "189 0 " {
+		t.Fatalf("got %q", values)
+	}
+}
+
+func TestGTKScrollDisabledBinding(t *testing.T) {
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	var enabled []int32
+	gtk = &gtkLib{
+		widgetSetSensitive: func(_ uintptr, yes int32) { enabled = append(enabled, yes) },
+	}
+	h := &gtkHost{}
+	ref := &gtkWidgetRef{widget: 7, container: 8, scrollAdj: 9, node: &Node{Tag: "div", Style: Style{ScrollY: true}}}
+	for _, disabled := range []bool{true, false} {
+		h.patchGtkRef(ref, &Node{Tag: "div", Style: Style{ScrollY: true}, Disabled: disabled, Events: map[string]string{"scroll": "move"}})
+	}
+	if len(enabled) != 2 || enabled[0] != 0 || enabled[1] != 1 {
+		t.Fatalf("disabled scroll sensitivity: %v", enabled)
+	}
+}

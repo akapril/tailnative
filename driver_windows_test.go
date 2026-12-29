@@ -292,3 +292,71 @@ func TestWinInputKeyBindings(t *testing.T) {
 		t.Fatal("textarea cursor or newline stolen")
 	}
 }
+
+func TestWinScrollGeometryAndEvents(t *testing.T) {
+	var values string
+	app := New("test", 400, 360).On("list", func(e Event) {
+		if e.Name != "list" {
+			t.Fatal(e.Name)
+		}
+		values += e.Value + " "
+	})
+	list := &winControl{hwnd: 1, node: &Node{Style: Style{ScrollY: true}}, events: map[string]string{"scroll": "list"}, scrollY: 151}
+	row := &winControl{hwnd: 2, parent: list, node: &Node{Tag: "div"}}
+	button := &winControl{hwnd: 3, parent: row, node: &Node{Tag: "button"}}
+	h := &winHost{host: app, dpi: 144, byHwnd: map[uintptr]*winControl{1: list, 2: row, 3: button}}
+	if h.scrollAncestor(3) != list || h.scrollAncestor(4) != nil {
+		t.Fatal("wheel over child did not find list")
+	}
+	if h.childY(list, 120) != 29 || h.childY(row, 8) != 12 || h.childY(nil, 6) != 9 {
+		t.Fatal("apply the scroll offset once on mount and patch, in device pixels")
+	}
+	list.scrollPending = true
+	h.deliverScroll(1)
+	list.scrollPending = true
+	h.deliverScroll(1)
+	list.scrollY, list.scrollPending = 0, true
+	h.deliverScroll(1)
+	list.node.Disabled, list.scrollY, list.scrollPending = true, 180, true
+	h.deliverScroll(1)
+	list.node.Disabled, list.scrollPending = false, true
+	delete(h.byHwnd, 1)
+	h.deliverScroll(1)
+	if values != "100 0 " {
+		t.Fatalf("got %q", values)
+	}
+}
+
+func TestWinScrollRangeAfterChildOnlyPatch(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0, wsVScroll, 0, 0, 320, 360, 0, 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(hwnd)
+	h := &winHost{dpi: 96, byNodeID: map[uint32]*winControl{}}
+	page := func(total float64) *Node {
+		return &Node{Tag: "div", H: 360, Style: Style{ScrollY: true}, Children: []*Node{{Tag: "div", H: total}}}
+	}
+	_, initial := h.rec.Reconcile(page(20000))
+	c := &winControl{hwnd: hwnd, node: initial.Node}
+	h.byNodeID[initial.ID] = c
+	h.setScrollRange(c, initial.Node)
+	h.handleVScroll(c, 0, -120)
+	if c.scrollY != 60 {
+		t.Fatalf("wheel offset %d", c.scrollY)
+	}
+	h.handleVScroll(c, sbBottom, 0)
+	if c.scrollY != 19640 {
+		t.Fatalf("bottom offset %d", c.scrollY)
+	}
+	// The container has no update op when only the last spacer shrinks.
+	ops, next := h.rec.Reconcile(page(440))
+	h.applyWinOps(ops, next)
+	si := scrollInfo{cbSize: uint32(unsafe.Sizeof(scrollInfo{})), fMask: sifAll}
+	procGetScrollInfo.Call(hwnd, sbVert, uintptr(unsafe.Pointer(&si)))
+	if si.nMax != 439 || si.nPage != 360 || si.nPos != 80 || c.scrollY != si.nPos || c.scrollPending {
+		t.Fatalf("offset or range mismatch after shrink: %+v", si)
+	}
+}

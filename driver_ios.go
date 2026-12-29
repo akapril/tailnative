@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"unsafe"
@@ -21,6 +22,7 @@ type iosID = objc.ID
 type iosSEL = objc.SEL
 type iosRect struct{ x, y, w, h float64 }
 type iosSize struct{ w, h float64 }
+type iosPoint struct{ x, y float64 }
 type iosInsets struct{ top, left, bottom, right float64 }
 
 var iosSel = objc.RegisterName
@@ -51,11 +53,12 @@ const (
 )
 
 type iosBinding struct {
-	nodeID    uint32
-	longPress iosID // retained by the button
-	view      iosID
-	node      *Node
-	events    map[string]string
+	nodeID     uint32
+	lastScroll int
+	longPress  iosID // retained by the button
+	view       iosID
+	node       *Node
+	events     map[string]string
 }
 
 type iosHost struct {
@@ -171,6 +174,11 @@ func (h *iosHost) registerClasses() error {
 			{Cmd: iosSel("onValueChanged:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
 				if activeIOSHost != nil {
 					activeIOSHost.handleValueChange(sender)
+				}
+			}},
+			{Cmd: iosSel("scrollViewDidScroll:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
+				if activeIOSHost != nil {
+					activeIOSHost.handleScroll(sender)
 				}
 			}},
 			{Cmd: iosSel("textViewDidChange:"), Fn: func(self iosID, cmd iosSEL, tv iosID) {
@@ -422,6 +430,26 @@ func (h *iosHost) handleValueChange(sender iosID) {
 	h.inAction = false
 }
 
+func (h *iosHost) handleScroll(sender iosID) {
+	b := h.byView[sender]
+	// UITextView uses the same delegate and also sends scroll callbacks.
+	if b == nil || h.inAction || b.node.Disabled || !b.node.Style.ScrollY || b.events["scroll"] == "" {
+		return
+	}
+	offset := objc.Send[iosPoint](sender, iosSel("contentOffset"))
+	top := int(max(0, offset.y))
+	if top == b.lastScroll {
+		return
+	}
+	b.lastScroll = top
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	name := b.events["scroll"]
+	if h.host.emitEvent(name, Event{Name: name, Value: strconv.Itoa(top)}) {
+		_ = h.rerender()
+	}
+}
+
 func (h *iosHost) handleTextViewChange(tv iosID) {
 	b, ok := h.byView[tv]
 	if !ok || b.node.Disabled {
@@ -536,6 +564,13 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 			}
 		}
 	default:
+		if n.Style.ScrollY && (n.Events["scroll"] != "") != (old.Events["scroll"] != "") {
+			var delegate iosID
+			if n.Events["scroll"] != "" {
+				delegate = h.target
+			}
+			iosSend(b.view, "setDelegate:", delegate)
+		}
 		patchIOSLayer(b.view, old.Style, n.Style, n.H)
 	}
 
@@ -800,6 +835,9 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 					}
 					h.mountNode(sv, c, nil)
 				}
+			}
+			if n.Events["scroll"] != "" {
+				iosSend(sv, "setDelegate:", h.target)
 			}
 			iosSend(sv, "setContentSize:", iosSize{n.W, max(n.H, docH+n.Style.PadBottom)})
 			v = sv

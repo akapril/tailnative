@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -73,6 +74,7 @@ var (
 	procReleaseDC             = modUser32.NewProc("ReleaseDC")
 	procSetScrollInfo         = modUser32.NewProc("SetScrollInfo")
 	procGetScrollInfo         = modUser32.NewProc("GetScrollInfo")
+	procWindowFromPoint       = modUser32.NewProc("WindowFromPoint")
 	procScrollWindow          = modUser32.NewProc("ScrollWindow")
 	procGetKeyState           = modUser32.NewProc("GetKeyState")
 	procCreateSolidBrush      = modGdi32.NewProc("CreateSolidBrush")
@@ -139,6 +141,7 @@ const (
 	wmCtlColorStatic = 0x0138
 	wmDropFiles      = 0x0233
 	wmWake           = 0x8001 // WM_APP + 1
+	wmScrollEvent    = 0x8002
 
 	wsOverlappedWindow = 0x00CF0000
 	wsChild            = 0x40000000
@@ -247,6 +250,8 @@ const (
 	sbPageDown      = 3
 	sbThumbPosition = 4
 	sbThumbTrack    = 5
+	sbTop           = 6
+	sbBottom        = 7
 	sbVert          = 1
 	sifRange        = 0x0001
 	sifPage         = 0x0002
@@ -383,8 +388,10 @@ type winControl struct {
 	nodeID     uint32
 	node       *Node
 	events     map[string]string
-	scrollY    int32
+	parent     *winControl
+	scrollY    int32 // device pixels
 	docH       int32
+	pageH      int32
 	boxStyle   Style
 	parentBg   Color
 	isBadge    bool
@@ -396,6 +403,9 @@ type winControl struct {
 	textRGB    uintptr
 	bgBrush    uintptr
 	subWin     *winSubWindow
+
+	scrollTop     int // last emitted logical offset
+	scrollPending bool
 }
 
 type winSubWindow struct {
@@ -956,7 +966,7 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 
 	if old.X != n.X || old.Y != n.Y || old.W != n.W || old.H != n.H {
 		x := int32(h.scale(n.X))
-		y := int32(h.scale(n.Y))
+		y := h.childY(c.parent, n.Y)
 		w := int32(max(1, h.scale(n.W)))
 		ht := int32(max(1, h.scale(n.H)))
 		procSetWindowPos.Call(c.hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), swpNoZOrder|swpNoActivate)
@@ -1068,8 +1078,11 @@ func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
 	for _, hwnd := range h.detachRemoved(ops, rn) {
 		procDestroyWindow.Call(hwnd)
 	}
-	refreshColors, restack := false, false
+	refreshColors, restack, scrollRanges := false, false, false
 	for _, op := range ops {
+		if parent := h.byNodeID[op.ParentID]; parent != nil && parent.node.Style.ScrollY || op.Node != nil && op.Node.Style.ScrollY {
+			scrollRanges = true
+		}
 		switch op.Op {
 		case PatchMove:
 			restack = restack || op.ParentID == rn.ID
@@ -1096,6 +1109,9 @@ func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
 			h.mountReconciled(parent.hwnd, nil, sub, pbg, &h.ctrls)
 			restack = restack || sub.Node.Overlay != ""
 		}
+	}
+	if scrollRanges {
+		h.refreshScrollRanges(rn)
 	}
 	if restack {
 		h.stackWinOverlays(rn)
@@ -1247,7 +1263,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		return
 	}
 	x := int32(h.scale(n.X))
-	y := int32(h.scale(n.Y))
+	y := h.childY(h.byHwnd[parent], n.Y)
 	w := int32(max(1, h.scale(n.W)))
 	ht := int32(max(1, h.scale(n.H)))
 	cid := h.allocID()
@@ -1256,7 +1272,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 	}
 
 	var hwnd uintptr
-	ctrl := &winControl{id: cid, node: n, events: n.Events, subWin: sw, boxStyle: n.Style, parentBg: parentBg}
+	ctrl := &winControl{id: cid, node: n, events: n.Events, subWin: sw, boxStyle: n.Style, parentBg: parentBg, parent: h.byHwnd[parent]}
 	if rn != nil && sw == nil {
 		ctrl.nodeID = rn.ID
 	}
@@ -1401,29 +1417,17 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		if sw != nil && n.Overlay != "" {
 			raiseWinOverlay(hwnd)
 		}
-		docH := 0.0
 		if rn != nil {
 			for _, rc := range rn.Children {
-				if rc == nil || rc.Node == nil {
-					continue
-				}
-				if end := rc.Node.Y + rc.Node.H; end > docH {
-					docH = end
-				}
 				h.mountReconciled(hwnd, sw, rc, childBg, dst)
 			}
 		} else {
-			for _, c := range n.Children {
-				if end := c.Y + c.H; end > docH {
-					docH = end
-				}
-				h.mountTree(hwnd, sw, c, childBg, dst)
+			for _, child := range n.Children {
+				h.mountTree(hwnd, sw, child, childBg, dst)
 			}
 		}
 		if n.Style.ScrollY {
-			ctrl.docH = int32(h.scale(docH + n.Style.PadBottom))
-			si := scrollInfo{cbSize: uint32(unsafe.Sizeof(scrollInfo{})), fMask: sifRange | sifPage | sifPos, nMin: 0, nMax: max(0, ctrl.docH-1), nPage: uint32(ht), nPos: 0}
-			procSetScrollInfo.Call(hwnd, sbVert, uintptr(unsafe.Pointer(&si)), 1)
+			h.setScrollRange(ctrl, n)
 		}
 		return
 	}
@@ -1821,42 +1825,133 @@ func (h *winHost) handleCommand(wParam, lParam uintptr) {
 	}
 }
 
-func (h *winHost) handleVScroll(hwnd uintptr, code uint16, wheelDelta int16) {
-	c, ok := h.byHwnd[hwnd]
-	if !ok || c.node.Disabled || !c.node.Style.ScrollY {
+// ScrollWindow moves existing child HWNDs. New and repositioned children
+// still receive document coordinates from layout, so apply the same offset.
+func (h *winHost) childY(parent *winControl, y float64) int32 {
+	py := int32(h.scale(y))
+	if parent != nil {
+		py -= parent.scrollY
+	}
+	return py
+}
+
+func (h *winHost) scrollAncestor(hwnd uintptr) *winControl {
+	for c := h.byHwnd[hwnd]; c != nil; c = c.parent {
+		if c.node.Style.ScrollY {
+			return c
+		}
+	}
+	return nil
+}
+
+// Wheel messages may go to the focused window or bubble up from a child.
+// WindowFromPoint takes a POINT by value, with signed screen coordinates.
+func winWheelTarget(lParam uintptr) uintptr {
+	x, y := uint32(int16(lParam)), uint32(int16(lParam>>16))
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		hwnd, _, _ := procWindowFromPoint.Call(uintptr(x), uintptr(y))
+		return hwnd
+	}
+	hwnd, _, _ := procWindowFromPoint.Call(uintptr(uint64(x) | uint64(y)<<32))
+	return hwnd
+}
+
+// A child can resize without the scroll container receiving a patch.
+func (h *winHost) refreshScrollRanges(rn *ReconciledNode) {
+	if rn.Node.Style.ScrollY {
+		if c := h.byNodeID[rn.ID]; c != nil {
+			h.setScrollRange(c, rn.Node)
+		}
+	}
+	for _, child := range rn.Children {
+		h.refreshScrollRanges(child)
+	}
+}
+
+func (h *winHost) setScrollRange(c *winControl, n *Node) {
+	var end float64
+	for _, child := range n.Children {
+		if child != nil && !child.Style.Hidden {
+			end = max(end, child.Y+child.H)
+		}
+	}
+	docH, pageH := int32(h.scale(end+n.Style.PadBottom)), max(1, int32(h.scale(n.H)))
+	if docH == c.docH && pageH == c.pageH {
+		return
+	}
+	c.docH, c.pageH = docH, pageH
+	si := scrollInfo{fMask: sifRange | sifPage | sifPos, nMax: max(0, docH-1), nPage: uint32(pageH), nPos: c.scrollY}
+	h.applyScroll(c, si)
+}
+
+func (h *winHost) handleVScroll(c *winControl, code uint16, wheelDelta int16) {
+	if c == nil || c.node.Disabled || !c.node.Style.ScrollY {
 		return
 	}
 	si := scrollInfo{cbSize: uint32(unsafe.Sizeof(scrollInfo{})), fMask: sifAll}
-	procGetScrollInfo.Call(hwnd, sbVert, uintptr(unsafe.Pointer(&si)))
-	pos := si.nPos
+	procGetScrollInfo.Call(c.hwnd, sbVert, uintptr(unsafe.Pointer(&si)))
 	if wheelDelta != 0 {
-		pos -= int32(wheelDelta) / 2
+		si.nPos -= int32(wheelDelta) / 2
 	} else {
 		switch code {
 		case sbLineUp:
-			pos -= 30
+			si.nPos -= 30
 		case sbLineDown:
-			pos += 30
+			si.nPos += 30
 		case sbPageUp:
-			pos -= int32(si.nPage)
+			si.nPos -= int32(si.nPage)
 		case sbPageDown:
-			pos += int32(si.nPage)
+			si.nPos += int32(si.nPage)
 		case sbThumbPosition, sbThumbTrack:
-			pos = si.nTrackPos
+			si.nPos = si.nTrackPos
+		case sbTop:
+			si.nPos = 0
+		case sbBottom:
+			si.nPos = si.nMax
+		default:
+			return
 		}
 	}
-	maxPos := max(0, si.nMax-int32(si.nPage)+1)
-	if pos < 0 {
-		pos = 0
-	} else if pos > maxPos {
-		pos = maxPos
+	si.fMask = sifPos
+	h.applyScroll(c, si)
+}
+
+func (h *winHost) applyScroll(c *winControl, si scrollInfo) {
+	si.cbSize = uint32(unsafe.Sizeof(si))
+	si.nPos = max(0, min(si.nPos, si.nMax-int32(si.nPage)+1))
+	procSetScrollInfo.Call(c.hwnd, sbVert, uintptr(unsafe.Pointer(&si)), 1)
+	dy := c.scrollY - si.nPos
+	if dy == 0 {
+		return
 	}
-	dy := si.nPos - pos
-	if dy != 0 {
-		si.fMask = sifPos
-		si.nPos = pos
-		procSetScrollInfo.Call(hwnd, sbVert, uintptr(unsafe.Pointer(&si)), 1)
-		procScrollWindow.Call(hwnd, 0, uintptr(int64(dy)), 0, 0)
+	c.scrollY = si.nPos
+	procScrollWindow.Call(c.hwnd, 0, uintptr(int64(dy)), 0, 0)
+	if c.events["scroll"] != "" && !c.scrollPending {
+		// Defer the event until the native scroll or range update completes.
+		ok, _, _ := procPostMessageW.Call(c.hwnd, wmScrollEvent, 0, 0)
+		c.scrollPending = ok != 0
+	}
+}
+
+func (h *winHost) deliverScroll(hwnd uintptr) {
+	c := h.byHwnd[hwnd]
+	if c == nil || !c.scrollPending {
+		return
+	}
+	c.scrollPending = false
+	name := c.events["scroll"]
+	if name == "" || c.node.Disabled || h.inAction {
+		return
+	}
+	top := int(int64(c.scrollY) * 96 / int64(h.dpi))
+	if c.scrollTop == top {
+		return
+	}
+	c.scrollTop = top
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	if h.host.emitEvent(name, Event{Name: name, Value: strconv.Itoa(top)}) {
+		_ = h.rerender()
 	}
 }
 
@@ -1902,11 +1997,17 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		h.handleCommand(wParam, lParam)
 		return 0
 	case wmVScroll:
-		h.handleVScroll(hwnd, uint16(wParam&0xFFFF), 0)
+		if lParam == 0 {
+			h.handleVScroll(h.byHwnd[hwnd], uint16(wParam), 0)
+		}
 		return 0
 	case wmMouseWheel:
-		delta := int16((wParam >> 16) & 0xFFFF)
-		h.handleVScroll(hwnd, 0, delta)
+		if delta := int16(wParam >> 16); delta != 0 {
+			h.handleVScroll(h.scrollAncestor(winWheelTarget(lParam)), 0, delta)
+		}
+		return 0
+	case wmScrollEvent:
+		h.deliverScroll(hwnd)
 		return 0
 	case wmGetMinMaxInfo:
 		if hwnd == h.mainHwnd && (h.cfg.minWidth > 0 || h.cfg.minHeight > 0) {

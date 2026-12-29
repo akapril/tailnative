@@ -113,6 +113,11 @@ func (h *Headless) Send(id, event string, ev Event) error {
 	switch event {
 	case "click", "contextmenu":
 		payload.Value = node.Value
+	case "scroll":
+		if !node.Style.ScrollY {
+			return fmt.Errorf("headless: scroll requires overflow-y-auto")
+		}
+		payload.Value = ev.Value
 	case "up", "down", "escape":
 		if node.Tag != "input" {
 			return fmt.Errorf("headless: %s requires an input", event)
