@@ -1151,6 +1151,7 @@ func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
 				pbg = parent.boxStyle.Bg
 			}
 			h.mountReconciled(parent.hwnd, nil, sub, pbg, &h.ctrls)
+			lowerWinStageCanvas(parent, h.ctrls)
 			restack = restack || sub.Node.Overlay != ""
 		}
 	}
@@ -1269,6 +1270,21 @@ func (h *winHost) stackWinOverlays(root *ReconciledNode) {
 			if c := h.byNodeID[child.ID]; c != nil {
 				raiseWinOverlay(c.hwnd)
 			}
+		}
+	}
+}
+
+// Child HWNDs start below older siblings. After mounting the stage or
+// appending a new control, lower only the stage's own drawing surface.
+func lowerWinStageCanvas(parent *winControl, controls []*winControl) {
+	if !parent.node.isStage() || parent.node.backdrop() == nil {
+		return
+	}
+	for _, c := range controls {
+		if c.parent == parent && c.node.Tag == "canvas" && c.hwnd != 0 {
+			const hwndBottom = 1
+			procSetWindowPos.Call(c.hwnd, hwndBottom, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+			return
 		}
 	}
 }
@@ -1484,6 +1500,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 				h.mountTree(hwnd, sw, child, childBg, dst)
 			}
 		}
+		lowerWinStageCanvas(ctrl, *dst)
 		if n.Style.ScrollY {
 			h.setScrollRange(ctrl, n)
 		}

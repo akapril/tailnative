@@ -1375,7 +1375,7 @@ func canPatch(b *widgetBinding, n *Node) bool {
 	if b == nil {
 		return false
 	}
-	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Overlay != n.Overlay || b.node.Style.ScrollY != n.Style.ScrollY || !sameGrip(b.node, n) {
+	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Overlay != n.Overlay || b.node.Style.ScrollY != n.Style.ScrollY || !sameMountKind(b.node, n) {
 		return false
 	}
 	// These styles change the native control or its wrapper.

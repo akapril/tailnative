@@ -46,6 +46,16 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 				}
 				name := strings.ToLower(a.Name.Local)
 				switch {
+				case (name == "x" || name == "y") && len(stack) > 0 && stack[len(stack)-1].isStage():
+					pos, err := strconv.Atoi(a.Value)
+					if err != nil || pos < 0 || pos > 8192 {
+						return nil, fmt.Errorf("stage %s must be an integer between 0 and 8192", name)
+					}
+					if name == "x" {
+						n.StageX = pos
+					} else {
+						n.StageY = pos
+					}
 				case name == "class":
 					n.Class = a.Value
 				case name == "id":
@@ -113,6 +123,9 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 				root = n
 			default:
 				p := stack[len(stack)-1]
+				if p.isStage() && n.Tag == "canvas" && len(p.Children) > 0 {
+					return nil, fmt.Errorf("stage canvas must be the first child")
+				}
 				p.Children = append(p.Children, n)
 			}
 			stack = append(stack, n)

@@ -305,6 +305,10 @@ func layoutNode(n *Node, x, y, w, h float64) {
 	if s.Hidden || len(n.Children) == 0 {
 		return
 	}
+	if n.isStage() {
+		layoutStage(n, w, h)
+		return
+	}
 	if layoutSplit(n, w, h) {
 		return
 	}

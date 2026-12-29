@@ -22,6 +22,10 @@ type Node struct {
 	Events      map[string]string // event name ("click", "contextmenu", "change", "submit", "toggle") -> handler name
 	Children    []*Node
 
+	// Local logical offsets for direct children of a stage. Keep these
+	// separate from the output rectangle across repeated layout passes.
+	StageX, StageY int
+
 	// Computed style & geometry (logical points, top-left origin).
 	Style Style
 	X, Y  float64

@@ -63,7 +63,7 @@ func (r *Reconciler) Reconcile(next *Node) ([]PatchOp, *ReconciledNode) {
 		return []PatchOp{{Op: PatchRemove, ID: oldID}}, nil
 	}
 	if r.prev == nil || r.prev.Node.Tag != next.Tag || r.prev.Node.Key != next.Key ||
-		r.prev.Node.Style.ScrollY != next.Style.ScrollY || !sameGrip(r.prev.Node, next) {
+		r.prev.Node.Style.ScrollY != next.Style.ScrollY || !sameMountKind(r.prev.Node, next) {
 		rn := r.buildTree(next)
 		r.prev = rn
 		return []PatchOp{{Op: PatchReplace, ID: rn.ID, Node: next}}, rn
@@ -102,6 +102,23 @@ func visibleChildren(n *Node) []*Node {
 	return out
 }
 
+// sameMountKind distinguishes native views whose setup cannot be patched.
+// Stage backdrops mount before their controls. Recreate this local container
+// if the backing view changes so it can never cover existing controls.
+func sameMountKind(a, b *Node) bool {
+	if splitHandle(a) != splitHandle(b) || dragSource(a) != dragSource(b) || a.isStage() != b.isStage() {
+		return false
+	}
+	if !a.isStage() {
+		return true
+	}
+	left, right := a.backdrop(), b.backdrop()
+	if left == nil || right == nil {
+		return left == right
+	}
+	return left.Key == right.Key && left.ID == right.ID
+}
+
 // matchChildren maps each new child to its previous index or -1. AppKit
 // keeps its own native bindings but shares this identity policy.
 func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int, []bool) {
@@ -126,7 +143,7 @@ func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int
 			continue
 		}
 		if oi, ok := keyedOld[nk.Tag+"\x00"+nk.Key]; ok && !usedOld[oi] {
-			if old := oldAt(oi); old.Style.ScrollY == nk.Style.ScrollY && old.Overlay == nk.Overlay && sameGrip(old, nk) {
+			if old := oldAt(oi); old.Style.ScrollY == nk.Style.ScrollY && old.Overlay == nk.Overlay && sameMountKind(old, nk) {
 				matchedOld[i] = oi
 				usedOld[oi] = true
 			}
@@ -139,7 +156,7 @@ func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int
 			continue
 		}
 		ok := oldAt(i)
-		if ok.Key == "" && ok.Tag == nk.Tag && ok.Overlay == nk.Overlay && ok.Style.ScrollY == nk.Style.ScrollY && sameGrip(ok, nk) {
+		if ok.Key == "" && ok.Tag == nk.Tag && ok.Overlay == nk.Overlay && ok.Style.ScrollY == nk.Style.ScrollY && sameMountKind(ok, nk) {
 			matchedOld[i] = i
 			usedOld[i] = true
 		}

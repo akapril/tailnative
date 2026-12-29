@@ -547,3 +547,69 @@ func TestWinCanvasPaintFitAndPatches(t *testing.T) {
 		t.Fatal("stale drawing after invalid patch")
 	}
 }
+
+func TestWinStageCanvasStaysBehindReplacedControl(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	state := struct {
+		Key    string
+		X      int
+		Dialog bool
+	}{Key: "first", X: 50}
+	app := New("test", 320, 180)
+	app.data = &state
+	app.tpl = `<div><div type="stage" class="w-[300px] h-[160px]">
+  <canvas key="back" value="C1 300 160"/>
+  <button key="{{.Key}}" x="{{.X}}" y="40" class="w-24 h-10">Open</button>
+ </div>{{if .Dialog}}<div key="dialog" overlay="dialog" class="w-48 h-28 bg-white">Busy</div>{{end}}</div>`
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	h := &winHost{
+		host: app, hInst: inst, dpi: 96, width: 320, height: 180,
+		wndProcCB: syscall.NewCallback(winWndProc),
+		byID:      map[uint16]*winControl{}, byNodeID: map[uint32]*winControl{}, byHwnd: map[uintptr]*winControl{},
+		fontCache: map[winFontKey]uintptr{}, brushCache: map[uint32]uintptr{},
+	}
+	prev := activeWinHost
+	activeWinHost = h
+	defer func() { activeWinHost = prev }()
+	defer h.cleanupGDI()
+	if err := h.registerClasses(); err != nil {
+		t.Fatal(err)
+	}
+	parent, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0, 0, 0, 0, 320, 180, 0, 0, inst, 0)
+	if parent == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(parent)
+	h.mainHwnd = parent
+	getTop := modUser32.NewProc("GetTopWindow")
+	var retained *winControl
+	check := func() {
+		t.Helper()
+		if err := h.rerender(); err != nil {
+			t.Fatal(err)
+		}
+		root := h.rec.Prev()
+		stage := root.Children[0]
+		layer := h.byNodeID[stage.Children[0].ID]
+		if layer == nil || layer.scene == nil || retained != nil && layer != retained {
+			t.Fatal("lost backdrop")
+		}
+		retained = layer
+		if top, _, _ := getTop.Call(h.byNodeID[stage.ID].hwnd); top != h.byNodeID[stage.Children[1].ID].hwnd {
+			t.Fatalf("canvas over %s", state.Key)
+		}
+		if top, _, _ := getTop.Call(h.byNodeID[root.ID].hwnd); top != h.byNodeID[root.Children[len(root.Children)-1].ID].hwnd {
+			t.Fatal("stage disturbed an outer overlay")
+		}
+	}
+	check()
+	state.X = 85
+	check()
+	state.Dialog = true
+	check()
+	state.Key = "second"
+	check()
+	state.Dialog = false
+	check()
+}

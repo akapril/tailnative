@@ -108,7 +108,3 @@ func dropHit(n *Node, x, y float64, handler, target string) (string, bool) {
 	}
 	return target, true
 }
-
-func sameGrip(a, b *Node) bool {
-	return splitHandle(a) == splitHandle(b) && dragSource(a) == dragSource(b)
-}

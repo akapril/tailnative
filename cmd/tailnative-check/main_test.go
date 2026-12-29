@@ -240,3 +240,28 @@ func TestDocumentAndCanvasBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestStageCoordinates(t *testing.T) {
+	handlers := map[string]bool{"pick": true}
+	for _, src := range []string{
+		`<div type="stage"><button x="{{.X}}" y='{{ .Y }}' on:click="pick"/></div>`,
+		`<div type="stage"><button x = '{{.Left}}' y = "8192"/></div>`,
+		`<ui-graph id="map" on:select="pick"/>`,
+		`<ui-diagram id="flow" on:select="pick"/>`,
+	} {
+		if got := checkTemplate("app.html", src, handlers); len(got) > 0 {
+			t.Errorf("%s: %v", src, got)
+		}
+	}
+	for _, attr := range []string{`x="-1"`, `y="8193"`, `x="1.5"`, `y="NaN"`, `x=""`, `x=" "`, `x="{{.X}}px"`, `x="{{.X}}" y="bad"`} {
+		src := `<div type="stage"><button ` + attr + `/></div>`
+		if got := checkTemplate("app.html", src, handlers); len(got) != 1 || !strings.Contains(got[0].msg, "stage ") {
+			t.Errorf("%s: %v", attr, got)
+		}
+	}
+	for _, src := range []string{`<ui-graph id="bad" on:select="unknown"/>`, `<div type="stage"><button x="{{.X}}" on:click=""/></div>`} {
+		if got := checkTemplate("app.html", src, handlers); len(got) != 1 || !strings.Contains(got[0].msg, "handler") {
+			t.Error("lost handler check", got)
+		}
+	}
+}

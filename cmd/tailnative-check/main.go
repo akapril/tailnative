@@ -35,6 +35,7 @@ var allowedTags = map[string]bool{
 
 var (
 	tplExprRe       = regexp.MustCompile(`\{\{[^}]*\}\}`)
+	stageCoordRe    = regexp.MustCompile(`(?i)(\s[xy]\s*=\s*)(?:"\{\{[^}]*\}\}"|'\{\{[^}]*\}\}')`)
 	fmtAttrRe       = regexp.MustCompile(`\s+%[sdvq]([\s>])`)
 	frameworkModule = regexp.MustCompile(`(?m)^[ \t]*module[ \t]+github\.com/akapril/tailnative[ \t]*(//.*)?\r?$`)
 )
@@ -243,7 +244,10 @@ func checkTemplate(file, src string, handlers map[string]bool, defs ...component
 	}
 
 	// 2. Replace template expressions and standalone fmt attribute placeholders before parsing HTML.
-	sanitized := tplExprRe.ReplaceAllString(src, " ")
+	// Only a fully dynamic x or y attribute needs a numeric placeholder.
+	// Keep literal values and suffixes intact for ParseHTML's range checks.
+	sanitized := stageCoordRe.ReplaceAllString(src, `$1"0"`)
+	sanitized = tplExprRe.ReplaceAllString(sanitized, " ")
 	sanitized = fmtAttrRe.ReplaceAllString(sanitized, " $1")
 	root, err := tailnative.ParseHTML(sanitized, false)
 	if err != nil {
