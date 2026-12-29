@@ -26,6 +26,12 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Window layout and navigation
+
+[AppShell](shell.md) arranges a flexible main area, header, sidebar, footer and overlays. Bind [Sidebar and Breadcrumb](sidebar.md) to one `sidebar.View` and pass destination IDs to `Model.Select`. [Toolbar](shell.md) sends action IDs to `Bar.Invoke`. Refresh the view after changing either model.
+
+[SplitPane](splitpane.md) uses `on:drag` on the divider. Pass `Event.Value` to `Pane.Action` as an absolute decimal position in logical units from the left or top edge. Update the bound snapshot. For a split with `id="work"`, use `Headless.Send("work-divider", "drag", Event{Value: "320"})`. Use the main window for dragging. Provide step buttons and keep draft data in Go because collapsing a pane removes its controls.
+
 ### Large lists and hierarchical filters
 
 [VirtualList](virtuallist.md) uses fixed row and viewport heights. Bind `on:scroll` on `ui-virtual-list` or a vertical scroll container. The handler receives the nonnegative vertical offset in logical units as a decimal string in `Event.Value`. Pass it to `list.Scroll` and update the bound view. Use `Headless.Send(id, "scroll", Event{Value: "480"})` for a simulated offset.
@@ -117,6 +123,9 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [AppShell, Toolbar](shell.md), [Sidebar, Breadcrumb](sidebar.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Go protocol tests | UIKit build |
+| [SplitPane](splitpane.md) and `on:drag` | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test with sample frames | UIKit build |
+| [Proof](../examples/11-proof/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [TreeSelect, Cascader](hierarchy.md) and [Pagination](pagination.md) models | Go | Go | Go | Go | Go |
 | [VirtualList](virtuallist.md) and `on:scroll` | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test with sample frames | UIKit build |
 | [Folio](../examples/10-folio/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |

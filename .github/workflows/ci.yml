@@ -39,7 +39,8 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/inbox ./examples/08-inbox
           go build -trimpath -ldflags="-s -w" -o /tmp/planner ./examples/09-planner
           go build -trimpath -ldflags="-s -w" -o /tmp/folio ./examples/10-folio
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio
+          go build -trimpath -ldflags="-s -w" -o /tmp/proof ./examples/11-proof
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof
           SIZE=$(stat -f%z /tmp/hello)
           echo "macos hello size: ${SIZE}B"
           test "$SIZE" -le 3145728
@@ -60,16 +61,17 @@ jobs:
           printf "quit\n" | /tmp/inbox --bench | grep "READY pid="
           printf "quit\n" | PLANNER_FILE="$work/planner.json" /tmp/planner --bench | grep "READY pid="
           printf "quit\n" | FOLIO_FILE="$work/folio.json" /tmp/folio --bench | grep "READY pid="
+          printf "quit\n" | PROOF_FILE="$work/covers.json" /tmp/proof --bench | grep "READY pid="
       - name: Compile iOS host and tests (arm64)
         run: |
           bash examples/ios-hello/build.sh
           export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
           export CGO_CFLAGS="-isysroot $(xcrun --sdk iphoneos --show-sdk-path) -miphoneos-version-min=15.0"
           export CGO_LDFLAGS="$CGO_CFLAGS"
-          go vet . ./examples/ios-hello ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination
+          go vet . ./examples/ios-hello ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar
           go test -c -o "$RUNNER_TEMP/ios.test" .
           mkdir -p "$RUNNER_TEMP/ios-components"
-          go test -c -o "$RUNNER_TEMP/ios-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./mobile
+          go test -c -o "$RUNNER_TEMP/ios-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./mobile
 
   linux:
     runs-on: ubuntu-latest
@@ -108,7 +110,8 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/inbox ./examples/08-inbox
           go build -trimpath -ldflags="-s -w" -o /tmp/planner ./examples/09-planner
           go build -trimpath -ldflags="-s -w" -o /tmp/folio ./examples/10-folio
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio
+          go build -trimpath -ldflags="-s -w" -o /tmp/proof ./examples/11-proof
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof
           SIZE=$(stat -c%s /tmp/hello)
           echo "linux hello size: ${SIZE}B"
           test "$SIZE" -le 2800000
@@ -118,6 +121,7 @@ jobs:
           printf "quit\n" | timeout 15 xvfb-run -a /tmp/inbox --bench | grep "READY pid="
           printf "quit\n" | PLANNER_FILE="$RUNNER_TEMP/planner.json" timeout 15 xvfb-run -a /tmp/planner --bench | grep "READY pid="
           printf "quit\n" | FOLIO_FILE="$RUNNER_TEMP/folio.json" timeout 15 xvfb-run -a /tmp/folio --bench | grep "READY pid="
+          printf "quit\n" | PROOF_FILE="$RUNNER_TEMP/covers.json" timeout 15 xvfb-run -a /tmp/proof --bench | grep "READY pid="
           OUT=$(printf "quit\n" | timeout 15 xvfb-run -a /tmp/hello --bench)
           echo "$OUT"
           echo "$OUT" | grep -q "READY pid="
@@ -153,17 +157,19 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\inbox.exe" ./examples/08-inbox
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\planner.exe" ./examples/09-planner
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\folio.exe" ./examples/10-folio
-          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe","$env:TEMP\inventory.exe","$env:TEMP\workbench.exe","$env:TEMP\inbox.exe","$env:TEMP\planner.exe","$env:TEMP\folio.exe" | Select-Object Name,Length
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\proof.exe" ./examples/11-proof
+          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe","$env:TEMP\inventory.exe","$env:TEMP\workbench.exe","$env:TEMP\inbox.exe","$env:TEMP\planner.exe","$env:TEMP\folio.exe","$env:TEMP\proof.exe" | Select-Object Name,Length
           $sz = (Get-Item "$env:TEMP\hello.exe").Length
           Write-Host "windows hello size: ${sz}B"
           if ($sz -gt 2800000) { throw "hello.exe exceeds budget: $sz" }
-          foreach ($exe in @("hello.exe","triage.exe","inventory.exe","workbench.exe","inbox.exe","planner.exe","folio.exe")) {
+          foreach ($exe in @("hello.exe","triage.exe","inventory.exe","workbench.exe","inbox.exe","planner.exe","folio.exe","proof.exe")) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = "$env:TEMP\$exe"
             $psi.Environment["TRIAGE_DEMO"] = "1"
             $psi.Environment["WORKBENCH_DIR"] = "$env:RUNNER_TEMP\workbench-notes"
             $psi.Environment["PLANNER_FILE"] = "$env:RUNNER_TEMP\planner.json"
             $psi.Environment["FOLIO_FILE"] = "$env:RUNNER_TEMP\folio.json"
+            $psi.Environment["PROOF_FILE"] = "$env:RUNNER_TEMP\covers.json"
             $psi.Arguments = "--bench"
             $psi.RedirectStandardInput = $true
             $psi.RedirectStandardOutput = $true
@@ -201,9 +207,9 @@ jobs:
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export GOOS=android GOARCH=arm64 CGO_ENABLED=1
           export CC="$SDK/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
-          go vet ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination
+          go vet ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar
           mkdir -p "$RUNNER_TEMP/android-components"
-          go test -c -o "$RUNNER_TEMP/android-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./mobile
+          go test -c -o "$RUNNER_TEMP/android-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./mobile
       - name: Build Android Hello APK (arm64-v8a)
         run: |
           bash examples/android-hello/build.sh

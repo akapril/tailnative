@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="violet" x1="0" y1="0" x2="0.5" y2="1">
+      <stop stop-color="#7567dc"/>
+      <stop offset="1" stop-color="#393079"/>
+    </linearGradient>
+    <linearGradient id="cover" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#293867"/>
+      <stop offset="1" stop-color="#15254b"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="110" width="824" height="824" rx="188" fill="#2a245f"/>
+  <rect x="100" y="90" width="824" height="824" rx="188" fill="url(#violet)"/>
+  <path d="M359 264l434 50-60 526-434-50z" fill="#251a59" opacity=".35"/>
+  <path d="M351 236l433 50-60 526-433-50z" fill="#c4baff"/>
+  <rect x="258" y="207" width="445" height="576" rx="18" fill="url(#cover)"/>
+  <path d="M306 259h348v58H306z" fill="#ffbf89"/>
+  <path d="M306 346h246v39H306z" fill="#fff9ec"/>
+  <circle cx="424" cy="570" r="93" fill="#ffb879"/>
+  <path d="M258 587h445v178q0 18-18 18H276q-18 0-18-18z" fill="url(#cover)"/>
+  <path d="M306 587h348M306 646h348M306 705h348" stroke-width="27" stroke-linecap="round" fill="none" stroke="#91d6ed"/>
+  <path d="M306 646h348M306 705h348" stroke-width="27" stroke-linecap="round" fill="none" stroke="#559bcc"/>
+  <path d="M306 705h348" stroke-width="27" stroke-linecap="round" fill="none" stroke="#386896"/>
+</svg>

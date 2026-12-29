@@ -1,0 +1,107 @@
+<ui-app-shell id="studio" class="bg-[#f3f2ef] dark:bg-[#151822]" main-class="p-5">
+  <slot name="header">
+    <ui-toolbar id="tools" on:action="tool" class="h-17 flex-row items-center gap-2 px-5 bg-white dark:bg-[#202431]"
+      active-class="bg-[#5147af] text-white dark:bg-[#7562e3]" item-class="bg-[#eeedf6] text-[#403875] dark:bg-[#30354a] dark:text-[#e2e2ff]">
+      <slot name="left">
+        <div class="w-9 h-9 bg-[#5147af] rounded-lg p-2 gap-1">
+          <div class="h-1 bg-[#ffca93]"></div>
+          <div class="h-1 bg-white"></div>
+          <div class="h-1 w-3 bg-white"></div>
+        </div>
+        <span class="text-2xl font-bold text-[#26263e] dark:text-white">Proof</span>
+        <span class="text-sm w-24 text-center font-medium text-slate-500 dark:text-slate-300">杂志编辑室</span>
+        <div class="w-[1px] h-6 bg-slate-200 dark:bg-slate-600"></div>
+        <ui-breadcrumb id="crumb" on:select="go" class="flex-1 h-10 flex-row items-center gap-2 px-3" item-class="w-21 h-8 text-sm font-medium text-[#5147af] bg-white dark:bg-[#202431] dark:text-[#c6c0ff]"/>
+      </slot>
+    </ui-toolbar>
+  </slot>
+  <slot name="sidebar">
+    <ui-sidebar id="nav" title="稿件目录" on:select="go" on:toggle="toggle"
+       class="w-52 h-full p-4 gap-3 bg-[#24273e]" collapsed-class="w-18 h-full px-1 py-4 gap-3 bg-[#24273e]"
+       title-class="text-sm font-semibold text-[#b7bdd9]" toggle-class="w-9 h-8 rounded-lg text-xl text-[#eceeff] bg-[#363b55]"
+       item-class="bg-[#24273e] text-[#c3c9e2]" active-class="bg-[#5852b2] text-white">
+      {{if not .Nav.Collapsed}}
+      <div class="h-20 rounded-xl p-3 bg-[#30354d] gap-2">
+        <span class="text-sm text-[#d8dbf2] font-semibold">本地项目</span>
+        <span class="text-xs text-[#b3b9d7]">3 个专题   /   9 份文稿</span>
+      </div>
+      {{end}}
+    </ui-sidebar>
+  </slot>
+  <ui-split-pane id="work" on:drag="resize" first-class="bg-white rounded-2xl p-6 dark:bg-[#222633]" second-class="bg-[#e5e4e9] dark:bg-[#2b3042] rounded-2xl p-5" grip-class="bg-[#b1aec3] dark:bg-[#666588]">
+    <slot name="first">
+      <div class="h-10 flex-row items-center">
+        <h1 class="flex-1 text-xl font-bold text-[#23243a] dark:text-white">编辑文稿</h1>
+        <span class="text-sm font-mono text-[#817993] dark:text-[#bbbfdf]">NO. {{.Number}}</span>
+      </div>
+      <div class="h-6"></div>
+      <div class="h-6 flex-row items-center">
+        <span class="flex-1 text-sm text-slate-600 dark:text-slate-300 font-semibold">主标题</span>
+        <span class="text-xs text-slate-500 dark:text-slate-400">{{.Length}} / 12</span>
+      </div>
+      <div class="h-2"></div>
+      <input id="headline" on:change="title" value="{{.Doc.Title}}" class="h-12 text-lg font-bold rounded-lg border border-slate-200 text-slate-900 bg-slate-50 dark:bg-slate-800 dark:border-slate-600 dark:text-white"/>
+      <div class="h-6"></div>
+      <span class="h-6 text-sm text-slate-600 dark:text-slate-300 font-semibold">引言   ·   最多 42 字</span>
+      <div class="h-2"></div>
+      <input id="caption" on:change="caption" value="{{.Doc.Caption}}" class="h-11 text-sm rounded-lg border border-slate-200 text-slate-800 bg-slate-50 dark:bg-slate-800 dark:border-slate-600 dark:text-white"/>
+      <div class="h-6"></div>
+      <span class="h-6 text-sm text-slate-600 dark:text-slate-300 font-semibold">作者署名</span>
+      <div class="h-2"></div>
+      <input id="byline" on:change="byline" value="{{.Doc.Byline}}" class="h-11 rounded-lg text-sm border border-slate-200 text-slate-800 bg-slate-50 dark:bg-slate-800 dark:border-slate-600 dark:text-white"/>
+      <div class="flex-1"></div>
+      <div class="rounded-xl p-4 gap-2 bg-[#f5f3ff] dark:bg-[#35334d] h-24">
+        <span class="text-sm font-semibold text-[#5a4cb4] dark:text-[#dcd4ff]">编辑提示</span>
+        <p class="text-sm whitespace-pre-wrap text-[#655d80] dark:text-[#c9c5df]">切换稿件会保留草稿。关闭窗口前，请保存全部修改。</p>
+      </div>
+    </slot>
+    <slot name="second">
+      <div class="h-7 flex-row items-center">
+        <span class="flex-1 text-sm font-semibold text-[#625f75] dark:text-[#c0c4da]">封面预览</span>
+        <span class="text-xs font-mono text-[#716c85] dark:text-[#c0c4da]">COVER   /   {{.Number}}</span>
+      </div>
+      <div class="h-3"></div>
+      <div class="flex-1 items-center">
+        <div class="flex-1 max-w-[450px] {{if .Green}}bg-[#244b42]{{else if .City}}bg-[#6e3c40]{{else}}bg-[#19395c]{{end}} p-6">
+          <div class="h-7 flex-row items-center">
+            <span class="flex-1 text-white text-xl font-bold">远岸</span>
+            <span class="text-white text-xs font-semibold">FAR SHORE     /     {{.Number}}</span>
+          </div>
+          <div class="h-4"></div>
+          <div class="h-[1px] bg-[#c9d7d6]"></div>
+          <div class="h-6"></div>
+          <h1 id="cover" class="h-11 text-3xl font-bold text-white truncate">{{.Title}}</h1>
+          <div class="h-2"></div>
+          <p id="sub" class="h-16 text-sm whitespace-pre-wrap text-[#e2eef1]">{{.Caption}}</p>
+          <div class="flex-1"></div>
+          <div class="h-22 flex-row items-end">
+            <div class="w-6"></div>
+            <div class="w-22 h-22 rounded-full bg-[#ffb985]"></div>
+            <div class="flex-1"></div>
+            <span class="text-[#f5d6bc] font-mono text-xs">2027   /   VOL. 1</span>
+          </div>
+          <div class="h-3"></div>
+          <div class="h-4 rounded-full {{if .Green}}bg-[#9fc28f]{{else if .City}}bg-[#e2a19c]{{else}}bg-[#77b6d8]{{end}}"></div>
+          <div class="h-2"></div>
+          <div class="h-4 rounded-full {{if .Green}}bg-[#648d79]{{else if .City}}bg-[#af7373]{{else}}bg-[#4284af]{{end}}"></div>
+          <div class="h-2"></div>
+          <div class="h-4 rounded-full {{if .Green}}bg-[#3a7061]{{else if .City}}bg-[#975058]{{else}}bg-[#2d618f]{{end}}"></div>
+          <div class="h-6"></div>
+          <span id="author" class="text-sm truncate text-white">撰文    {{.Byline}}</span>
+        </div>
+      </div>
+    </slot>
+  </ui-split-pane>
+  <slot name="footer">
+    <div class="h-14 flex-row items-center gap-2 px-5 bg-white dark:bg-[#202431]">
+      <span class="w-42 text-sm text-[#534e73] dark:text-slate-300">{{if .Changed}}{{.Changed}} 份文稿未保存{{else if .LayoutChanged}}布局更改未保存{{else}}暂无更改{{end}}</span>
+      <span id="status" class="flex-1 text-sm truncate {{if .Warning}}text-rose-600 dark:text-rose-300{{else if .Failed}}text-rose-600 dark:text-rose-300{{else}}text-slate-500 dark:text-slate-300{{end}}">{{if .Warning}}{{.Warning}}{{else if .Status}}{{.Status}}{{else}}切换专题，查看不同封面配色。{{end}}</span>
+      {{if .SideBySide}}
+      <span class="text-sm text-slate-500 dark:text-slate-300">编辑区</span>
+      <button id="smaller" value="smaller" on:click="resize" class="w-9 h-8 rounded-lg text-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-white">−</button>
+      <button id="larger" value="larger" on:click="resize" class="w-9 h-8 rounded-lg text-lg bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-white">＋</button>
+      <button id="defaults" value="reset" on:click="resize" class="w-20 h-8 rounded-lg text-sm bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-white">复位</button>
+      {{end}}
+    </div>
+  </slot>
+</ui-app-shell>

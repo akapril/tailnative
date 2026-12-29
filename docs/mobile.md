@@ -26,6 +26,12 @@ Key `RenderNode` fields:
 
 Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
 
+### Split layouts
+
+[AppShell and Toolbar](shell.md) and [Sidebar and Breadcrumb](sidebar.md) expand into existing views. Pick compact widths or collapse the sidebar when space is limited. [SplitPane](splitpane.md) adds a divider with type `split-x` or `split-y` and an `ev.drag` binding. Pass the decimal position to `Pane.Action`, refresh the snapshot and return a patch. Provide buttons to adjust the split without dragging.
+
+The [session tests](../mobile/shell_test.go) exercise the five components at 360 × 740. The Android renderer coalesces touch moves and clears pending updates when a drag is cancelled. The Pixel 6a checks use isolated sample frames. The UIKit pan gesture has build coverage only. Proof is a desktop example.
+
 ### Windowed lists
 
 [VirtualList](virtuallist.md) sends a normal `sy` container with `ev.scroll` and a small set of rows between optional spacers. Each scroll event carries a decimal vertical offset in logical units. Keep the bound handler in place while a list is mounted. On the Android bridge, pass its value to `list.Scroll`, update the bound view and return a session patch. Call `Reset` after replacing the source so the native container starts at the top.

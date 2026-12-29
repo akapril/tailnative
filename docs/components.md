@@ -51,6 +51,11 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | `widgets.Field` · `ui-field` | `label` | Place an input, select or other control in the default slot. The caller owns its ID and events. |
 | `widgets.Search` · `ui-search` | `on:change`, `on:submit`, `on:clear` | Bind `value` to the query. Return and the search button use the same submit handler. Read the current query from the model. |
 | `widgets.Pager` · `ui-pager` | `label`, `on:prev`, `on:next` | Set `prev-disabled` and `next-disabled` at page boundaries. The default slot precedes the page label. |
+| [`widgets.AppShell()`](shell.md) · `ui-app-shell` | None | The default slot fills the main area. Add `header`, `sidebar`, `footer` and `overlays` slots as needed. |
+| [`widgets.Sidebar()`](sidebar.md) · `ui-sidebar` | `id`, `on:select`, `on:toggle` | Bind `.Nav`. Collapse the hierarchy to a compact list of shortcuts. |
+| [`widgets.Breadcrumb()`](sidebar.md) · `ui-breadcrumb` | `id`, `on:select` | Share `.Nav` with Sidebar. Select an ancestor by ID. |
+| [`widgets.Toolbar()`](shell.md) · `ui-toolbar` | `id`, `on:action` | Bind `.Toolbar`. Add controls around grouped buttons with the `left` and `right` slots. |
+| [`widgets.SplitPane()`](splitpane.md) · `ui-split-pane` | `id`, `on:drag` | Bind `.Split`. Supply `first` and `second` slots. The divider sends the preferred size in logical units. |
 | [`widgets.VirtualList()`](virtuallist.md) · `ui-virtual-list` | `id`, `on:scroll` | Bind `.List`. The row slot receives `.Index`, `.Height` and `.Data`. Reset on a change of data source or order. |
 | [`widgets.TreeSelect()`](hierarchy.md) · `ui-tree-select` | `id`, `on:action`, `on:select`, `on:toggle`, `on:query`, input keys | Bind `.TreeSelect`. Search and expand the tree independently from committing a node ID. |
 | [`widgets.Cascader()`](hierarchy.md) · `ui-cascader` | `id`, `on:action`, `on:select` | Bind `.Cascader`. Navigate groups and commit a leaf with its path. |

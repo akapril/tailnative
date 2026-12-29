@@ -52,6 +52,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Use [TreeView and Tabs](navigation.md) in [Workbench](../examples/07-workbench/) with live filtering, independent drafts and per-document file conflict checks.
 - [x] Add [Dialog, Toast, Popover and ContextMenu](overlays.md) with shared placement, guarded actions and a [desktop inbox](../examples/08-inbox/).
 - [x] Deliver [DatePicker](datepicker.md), [ComboBox, AutoComplete and MultiSelect](choice.md) in [Planner](../examples/09-planner/) with paged results, desktop input bindings and local validation.
+- [x] Build [Proof](../examples/11-proof/) with [AppShell and Toolbar](shell.md), [Sidebar and Breadcrumb](sidebar.md) and [SplitPane](splitpane.md). Preserve drafts across navigation and persist the layout with the document.
+- [ ] Verify divider capture on Windows at multiple display scales and on iOS hardware. Exercise a compact mobile editor with the keyboard open.
 - [x] Combine [TreeSelect and Cascader](hierarchy.md), [Pagination](pagination.md) and a fixed-height window in [Folio](../examples/10-folio/). Verify the full search and reading list flow on macOS and Linux arm64.
 - [ ] Check windowed scrolling on Windows at multiple display scales, secondary desktop windows and physical iOS devices. Exercise dynamic type and screen readers.
 - [ ] Verify Planner on Windows with IME composition. Run the full picker workflow on Android and iOS, including keyboard insets and compact windows.
