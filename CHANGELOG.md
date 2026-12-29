@@ -5,6 +5,8 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [TreeView and Tabs](docs/navigation.md) with ancestor-aware filtering, paged navigation, bounded tab display and protection for modified tabs.
+- [Workbench](examples/07-workbench/), a native desktop example with independent drafts and conflict-aware local saves.
 - [Component libraries](docs/components.md) with attributes, slots and event forwarding. `App.TemplateCompiler` expands templates at load time and on reload.
 - [Data tables](docs/datatable.md) with typed sorting, conditional cell styles, stable selection and page navigation. [Form validation](docs/form.md) supports cross-field rules and editable drafts.
 - [Inventory](examples/06-inventory/) combines `ui-data-table` and `ui-form-field` in a desktop editor for 10,000 simulated products.
@@ -19,6 +21,8 @@ All notable changes to TailNative are recorded here.
 - **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- AppKit reuses compatible sibling views during structural changes and updates the focused search field when its value is cleared.
+- GTK frees each owned text buffer result after copying the full UTF-8 string.
 - GTK paints styled container backgrounds and honors compact button and entry widths under system themes.
 - Win32 preserves centered and right-aligned truncated text, refreshes inherited row backgrounds and checks sender handles when control IDs wrap.
 - Windows, GTK, iOS and Android discard descendant event bindings when a subtree is removed. Android also unregisters virtual rows when they leave the viewport.

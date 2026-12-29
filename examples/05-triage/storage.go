@@ -7,7 +7,7 @@ import (
 	"io"
 	"unicode/utf8"
 
-	"github.com/akapril/tailnative/examples/05-triage/internal/localfile"
+	"github.com/akapril/tailnative/examples/internal/localfile"
 )
 
 const boardVersion = 1

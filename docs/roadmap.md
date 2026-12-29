@@ -48,6 +48,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [ ] Run the same native workflow on Windows. Test long notes, IME composition and scaled desktop displays across systems.
 - [x] Use [form validation](form.md), draft protection and desktop keyboard navigation in [Inventory](../examples/06-inventory/).
 - [x] Exercise [data tables](datatable.md) with 10,000 in-memory rows, stable selection across pages, sortable columns and ten rows per view.
+- [x] Use [TreeView and Tabs](navigation.md) in [Workbench](../examples/07-workbench/) with live filtering, independent drafts and per-document file conflict checks.
+- [ ] Check screen-reader announcements for selected tabs, tree depth and disclosure changes. Verify touch interaction on compact devices.
 - [ ] Verify table and form accessibility with screen readers, including sort state, selection and validation messages. Check compact layouts and touch interaction on devices.
 
 ## Non-Goals

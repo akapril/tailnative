@@ -26,6 +26,10 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Tree views and tabs
+
+[TreeView and Tabs](navigation.md) are optional Go models and component definitions. `treeview.New(nodes, pageSize)` validates parent links and provides a paged view of visible rows. `tabs.New(items, limit)` tracks the active item, guards modified tabs against closing and keeps the visible strip bounded. Both use string IDs for action values. [Workbench](../examples/07-workbench/) connects the models to a local document editor.
+
 ### Data tables and forms
 
 [`datatable.Table[T]`](datatable.md) manages a typed dataset, stable IDs, filtering, ordered pages, selection and an active row. Bind `table.View()` to `ui-data-table` and refresh the view after mutations. The widget uses native buttons and labels on the current page. Desktop apps can connect `App.OnKey` to `Move`.
@@ -97,6 +101,8 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [Tree and tab models](navigation.md) | Go | Go | Go | Go | Go |
+| [Workbench](../examples/07-workbench/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [Data table](datatable.md) and [form](form.md) models | Go | Go | Go | Go | Go |
 | [Inventory](../examples/06-inventory/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | `action.Session` | Go | Go | Go | Go | Go |

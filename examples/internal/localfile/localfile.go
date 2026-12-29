@@ -101,7 +101,7 @@ func (f *File) Save(data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".triage-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".tailnative-*.tmp")
 	if err != nil {
 		return err
 	}

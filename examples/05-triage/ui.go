@@ -11,7 +11,7 @@ import (
 
 	tn "github.com/akapril/tailnative"
 	"github.com/akapril/tailnative/component"
-	"github.com/akapril/tailnative/examples/05-triage/internal/localfile"
+	"github.com/akapril/tailnative/examples/internal/localfile"
 	"github.com/akapril/tailnative/widgets"
 )
 

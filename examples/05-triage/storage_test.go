@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akapril/tailnative/examples/05-triage/internal/localfile"
+	"github.com/akapril/tailnative/examples/internal/localfile"
 )
 
 func TestBoardFileRoundTrip(t *testing.T) {

@@ -37,6 +37,19 @@ CGO_ENABLED=0 go run ./examples/06-inventory
   <img src="docs/screenshots/inventory-light.png" alt="An inventory table and product editor on macOS">
 </picture>
 
+## Browse and edit local documents
+
+[Workbench](examples/07-workbench/) combines a [searchable tree and tab strip](docs/navigation.md). Search titles, edit several drafts, then [save or discard each one](docs/screenshots/workbench-drafts.png). Changes are written to local UTF-8 files on explicit save. Save drafts before quitting the app.
+
+```sh
+CGO_ENABLED=0 go run ./examples/07-workbench
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/workbench-dark.png">
+  <img src="docs/screenshots/workbench-light.png" alt="Workbench showing a document tree, open tabs and the active editor">
+</picture>
+
 ## Reuse native components
 
 [Triage](examples/05-triage/ui.html) uses five optional widgets for search, paging, field labels, badges and empty states. Supply a [Go component library](docs/components.md) to the app to add your own tags, attributes and slots. Definitions expand into ordinary templates when loaded. A state update only needs the usual render pass.

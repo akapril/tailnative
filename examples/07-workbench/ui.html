@@ -1,0 +1,72 @@
+<div class="flex-col bg-[#f1f2f8] dark:bg-slate-950">
+  <div class="flex-row h-17 px-6 gap-3 items-center bg-[#292847] dark:bg-[#1c1d39]">
+    <div class="w-9 h-9 rounded-lg bg-[#c5bcff] flex-row gap-1 p-2 items-center">
+      <div class="w-1.5 h-5 rounded-sm bg-[#35315c]"></div>
+      <div class="flex-1 gap-1">
+        <div class="h-2 rounded-sm bg-[#35315c]"></div>
+        <div class="h-2 rounded-sm bg-[#6854bd]"></div>
+      </div>
+    </div>
+    <h1 class="text-xl font-bold text-white">文档工作台</h1>
+    <span class="font-medium text-sm text-[#b2b2d1]">WORKBENCH</span>
+    <div class="flex-1"></div>
+    <span class="text-sm text-[#dbd9fb]">已打开  {{.Open}}</span>
+    <div class="h-5 w-[1px] bg-[#545475]"></div>
+    <span class="text-sm font-medium {{if .Unsaved}}text-[#ffd39e]{{else}}text-[#9ae5d1]{{end}}">{{if .Unsaved}}{{.Unsaved}} 份草稿未保存{{else}}没有未保存的修改{{end}}</span>
+  </div>
+
+  <div class="flex-1 flex-row gap-4 p-4">
+    <div class="w-74 h-full flex-col gap-3 p-4 rounded-xl bg-white dark:bg-slate-900">
+      <div class="h-9 flex-row items-center gap-2">
+        <h2 class="flex-1 text-lg font-bold text-slate-900 dark:text-slate-100">文档目录</h2>
+        <button id="expand" on:click="expand" disabled="{{.Tree.Filtering}}" class="w-14 h-7 rounded-md bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-sm">展开</button>
+        <button id="collapse" on:click="collapse" disabled="{{.Tree.Filtering}}" class="w-14 h-7 rounded-md bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-sm">收起</button>
+      </div>
+      <div class="flex-row h-8 items-center gap-2">
+        <input id="query" class="h-8 flex-1 text-sm" placeholder="搜索文档标题" value="{{.Query}}" on:change="query"/>
+        <button id="clear" class="w-14 h-8 rounded-md bg-violet-50 text-violet-700 dark:bg-violet-950 dark:text-violet-100 text-sm" on:click="clear">清空</button>
+      </div>
+      <ui-tree-view id="nav" label-width="w-26" on:toggle="toggle" on:select="open" on:prev="back" on:next="more" empty-label="没有匹配的文档">
+        <span class="text-xs text-slate-500 dark:text-slate-300">{{.Tree.Count}} 个条目</span>
+      </ui-tree-view>
+    </div>
+
+    <div class="flex-1 h-full flex-col gap-3">
+      <ui-tabs id="docs" on:change="open" on:close="close" on:prev="left" on:next="right" empty-label="没有打开的文档"
+               class="flex-row h-11 p-1 gap-1 items-center rounded-xl bg-[#e4e6f1] dark:bg-slate-800"
+               item-class="bg-[#e4e6f1] text-slate-600 dark:bg-slate-800 dark:text-slate-200"/>
+      {{if .ID}}
+      <div key="editor-{{.ID}}" class="flex-1 flex-col gap-3 p-6 rounded-xl bg-white dark:bg-slate-900">
+        <div class="flex-row h-8 items-center gap-3">
+          <span class="flex-1 truncate font-mono text-sm text-slate-500 dark:text-slate-300">{{.Path}}</span>
+          <button id="reveal" on:click="reveal" class="w-20 h-8 rounded-lg bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-sm">定位目录</button>
+          <button id="copy" on:click="copy" class="w-20 h-8 rounded-lg bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 text-sm">复制正文</button>
+          <button id="save" on:click="save" class="w-20 h-8 rounded-lg bg-[#6249ce] text-white font-semibold text-sm">保存</button>
+        </div>
+        <div class="flex-row h-12 gap-3 items-center">
+          <h1 id="title" class="text-2xl font-bold text-slate-900 dark:text-white">{{.Title}}</h1>
+          <span class="text-xs font-medium text-amber-700 dark:text-amber-400">{{if .Dirty}}●  未保存{{end}}</span>
+        </div>
+        <textarea id="body" key="body" value="{{.Body}}" on:change="edit" class="flex-1 text-base rounded-lg bg-[#fafafe] border border-[#e6e7ef] text-slate-800 dark:bg-[#151e30] dark:text-slate-100 dark:border-slate-700"></textarea>
+        {{if .Closing}}
+        <div class="flex-row h-12 px-2 gap-2 rounded-lg items-center bg-amber-50 dark:bg-amber-950">
+          <span class="flex-1 text-sm font-medium text-amber-700 dark:text-amber-100">关闭前保存这份草稿？</span>
+          <button id="cancel" on:click="cancel" class="w-16 h-8 bg-white text-slate-700 text-sm rounded-md">取消</button>
+          <button id="discard" on:click="discard" class="w-20 h-8 bg-rose-50 text-rose-600 text-sm rounded-md">放弃修改</button>
+          <button id="save-close" on:click="saveClose" class="w-26 h-8 bg-[#6249ce] text-white font-semibold text-sm rounded-md">保存并关闭</button>
+        </div>
+        {{else}}
+        <span class="text-xs text-slate-500 dark:text-slate-300">纯文本编辑  ·  点击保存写入本地文件，退出前请保存草稿。</span>
+        {{end}}
+      </div>
+      {{else}}
+      <ui-empty-state title="选择一份文档" description="点击左侧目录中的标题，即可打开新的标签页。"/>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="flex-row h-10 px-5 items-center gap-3 bg-white dark:bg-slate-900">
+    <span id="message" class="flex-1 truncate text-sm {{if .Failed}}text-rose-600 dark:text-rose-400{{else}}text-slate-500 dark:text-slate-300{{end}}">{{if .Message}}{{.Message}}{{else}}本地工作区  ·  可离线编辑{{end}}</span>
+    <span class="text-sm text-slate-500 dark:text-slate-300">J / K 浏览目录     H / L 切换标签</span>
+  </div>
+</div>
