@@ -7,7 +7,8 @@ on:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    # Match the Apple Silicon host used for the local AppKit checks.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -253,3 +254,26 @@ jobs:
         run: |
           go run ./cmd/tailnative-android -pkg ./examples/android-notes -out dist/android/tailnotes.apk
           test -s dist/android/tailnotes.apk
+
+  windows-native:
+    needs: [macos, linux, windows, android]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      GOWORK: "off"
+      CGO_ENABLED: "0"
+      TN_WINDOWS_NATIVE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Exercise Win32 focus, secure fields and secondary windows
+        shell: pwsh
+        run: |
+          $result = go test -count=1 -timeout=60s -v -run '^TestWindowsNativeUI$' .
+          $status = $LASTEXITCODE
+          $result | Write-Output
+          if ($status -ne 0 -or -not ($result -match '^--- PASS: TestWindowsNativeUI ')) {
+            throw "Win32 UI verification failed or was skipped"
+          }
