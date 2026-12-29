@@ -92,7 +92,7 @@ func indexHeadless(nodes map[string]*Node, n *Node) {
 	}
 }
 
-// Send dispatches one named binding (click, change, submit or toggle), then
+// Send dispatches one named binding (click, contextmenu, change, submit or toggle), then
 // renders the result. The template selects the handler and the click value.
 func (h *Headless) Send(id, event string, ev Event) error {
 	if err := h.checkDetached(); err != nil {
@@ -111,7 +111,7 @@ func (h *Headless) Send(id, event string, ev Event) error {
 	}
 	payload := Event{Name: name}
 	switch event {
-	case "click":
+	case "click", "contextmenu":
 		payload.Value = node.Value
 	case "change", "submit":
 		payload.Value = ev.Value

@@ -3,6 +3,7 @@ package tailnative
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -47,6 +48,13 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 					n.ID = a.Value
 				case name == "key":
 					n.Key = a.Value
+				case name == "overlay":
+					if len(stack) != 1 || tag != "div" || (a.Value != "dialog" && a.Value != "menu" && a.Value != "popover" && a.Value != "toast") {
+						return nil, fmt.Errorf("overlay %q requires a direct child div and kind dialog, menu, popover or toast", a.Value)
+					}
+					n.Overlay = a.Value
+				case name == "anchor":
+					n.Anchor = a.Value
 				case name == "placeholder":
 					n.Placeholder = a.Value
 				case name == "value":

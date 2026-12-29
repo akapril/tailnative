@@ -14,6 +14,7 @@ import (
 type RenderNode struct {
 	ID          uint32            `json:"id,omitempty"`
 	Tag         string            `json:"t"`
+	Overlay     string            `json:"ov,omitempty"`
 	Text        string            `json:"tx,omitempty"`
 	Value       string            `json:"v,omitempty"`
 	Placeholder string            `json:"ph,omitempty"`
@@ -97,6 +98,7 @@ func nodeToRenderNode(n *tailnative.Node, id uint32) RenderNode {
 	return RenderNode{
 		ID:          id,
 		Tag:         n.Tag,
+		Overlay:     n.Overlay,
 		Text:        n.Text,
 		Value:       n.Value,
 		Placeholder: n.Placeholder,

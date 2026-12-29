@@ -4,6 +4,7 @@ package tailnative
 
 import (
 	"runtime"
+	"syscall"
 	"testing"
 	"unsafe"
 )
@@ -147,5 +148,122 @@ func TestWinThemeRefreshInheritedColors(t *testing.T) {
 	h.refreshWinColors(root, h.defaultBg())
 	if h.byNodeID[2].textRGB == light || h.byNodeID[3].textRGB != rgbRef(fg) || h.byNodeID[2].parentBg != bg {
 		t.Fatal("theme refresh missed inherited colors or replaced explicit colors")
+	}
+}
+
+// A dialog may disable a button while pending notifications are in flight.
+func TestWinDisabledButtonDoesNotEmitQueuedCommand(t *testing.T) {
+	app := New("test", 120, 80).On("edit", func(Event) { t.Error("disabled click escaped the dialog") })
+	c := &winControl{id: 7, hwnd: 91, node: &Node{Tag: "button", Disabled: true}, events: map[string]string{"click": "edit"}}
+	h := &winHost{host: app, byHwnd: map[uintptr]*winControl{c.hwnd: c}}
+	h.handleCommand(uintptr(c.id), c.hwnd)
+}
+
+func TestWinContextMenuDialogAndEscape(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	state := struct{ Menu, Dialog bool }{}
+	var calls []Event
+	app := New("test", 320, 180).
+		On("open", func(e Event) { calls = append(calls, e); state.Menu = true }).
+		On("choose", func(e Event) { calls = append(calls, e); state.Menu, state.Dialog = false, true }).
+		On("edit", func(e Event) { calls = append(calls, e) }).
+		OnKeyWhen("escape", func() bool { return state.Menu || state.Dialog }, func(Event) {
+			state.Menu, state.Dialog = false, false
+		})
+	app.data = &state
+	app.tpl = `<div>
+		<button key="row" value="item-7" on:click="edit" on:contextmenu="open">Record</button>
+		{{if .Dialog}}<div key="dialog" overlay="dialog" class="w-48 h-28 bg-white"><button>OK</button></div>{{end}}
+		<div key="toast" overlay="toast" class="w-72 h-12 bg-white">Saved</div>
+		{{if .Menu}}<div key="menu" overlay="menu" class="w-48 h-28 bg-white">
+			<button value="archive" on:click="choose">Archive</button>
+		</div>{{end}}
+	</div>`
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	h := &winHost{
+		host: app, hInst: hInst, dpi: 96, width: 320, height: 180,
+		wndProcCB: syscall.NewCallback(winWndProc),
+		byID:      map[uint16]*winControl{}, byNodeID: map[uint32]*winControl{}, byHwnd: map[uintptr]*winControl{},
+		fontCache: map[winFontKey]uintptr{}, brushCache: map[uint32]uintptr{},
+	}
+	prev := activeWinHost
+	activeWinHost = h
+	defer func() { activeWinHost = prev }()
+	defer h.cleanupGDI()
+	if err := h.registerClasses(); err != nil {
+		t.Fatal(err)
+	}
+	// Use a hidden parent. Its destruction must not post WM_QUIT.
+	parent, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0, 0, 0, 0, 320, 180, 0, 0, hInst, 0)
+	if parent == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(parent)
+	h.mainHwnd = parent
+	if err := h.rerender(); err != nil {
+		t.Fatal(err)
+	}
+	rn := h.rec.Prev()
+	frame := h.byNodeID[rn.ID]
+	row := h.byNodeID[rn.Children[0].ID]
+	if frame == nil || row == nil || row.hwnd == 0 {
+		t.Fatal("record not mounted")
+	}
+
+	getTop := modUser32.NewProc("GetTopWindow")
+	checkTop := func(kind string) *ReconciledNode {
+		t.Helper()
+		children := h.rec.Prev().Children
+		rn := children[len(children)-1]
+		top, _, _ := getTop.Call(frame.hwnd)
+		if panel := h.byNodeID[rn.ID]; rn.Node.Overlay != kind || panel == nil || panel.hwnd == 0 || top != panel.hwnd {
+			t.Fatalf("expected %s above its siblings", kind)
+		}
+		return rn
+	}
+	checkTop("toast")
+	// DefWindowProc forwards pointer and keyboard requests from BUTTON to the containing box.
+	for _, coords := range []uintptr{0x00200020, ^uintptr(0)} {
+		calls = nil
+		procSendMessageW.Call(row.hwnd, 0x007B, row.hwnd, coords) // WM_CONTEXTMENU
+		if len(calls) != 1 || calls[0].Name != "open" || calls[0].Value != "item-7" || row.node.Disabled {
+			t.Fatalf("context did not open a non-modal menu: %+v", calls)
+		}
+		menu := checkTop("menu")
+		item := h.byNodeID[menu.Children[0].ID]
+		procSendMessageW.Call(h.byNodeID[menu.ID].hwnd, wmCommand, uintptr(item.id), item.hwnd)
+		if len(calls) != 2 || calls[1].Name != "choose" || calls[1].Value != "archive" || !row.node.Disabled {
+			t.Fatalf("menu did not open a modal dialog: %+v", calls)
+		}
+		checkTop("dialog")
+		if h.byNodeID[item.nodeID] != nil {
+			t.Fatal("stale menu action survived the transition")
+		}
+		procSendMessageW.Call(frame.hwnd, 0x007B, row.hwnd, coords)
+		h.handleCommand(uintptr(row.id), row.hwnd)
+		if len(calls) != 2 {
+			t.Fatalf("disabled event delivered: %+v", calls)
+		}
+		esc := winMsg{message: wmKeyDown, wParam: 0x1B}
+		if !h.handleKeyMsg(&esc) || state.Dialog || row.node.Disabled || h.handleKeyMsg(&esc) {
+			t.Fatal("Escape did not dismiss exactly one open dialog")
+		}
+		checkTop("toast")
+		h.handleCommand(uintptr(row.id), row.hwnd)
+		if len(calls) != 3 || calls[2].Name != "edit" || calls[2].Value != "item-7" {
+			t.Fatalf("primary action crossed or lost: %+v", calls)
+		}
+	}
+}
+
+func TestWinMenuKeys(t *testing.T) {
+	for vk, want := range map[uintptr]string{
+		0x26: "up", 0x28: "down", 0x1B: "escape", 0x0D: "enter",
+		0x20: "space", 'A': "a", '9': "9", 0x10: "",
+	} {
+		if got := winKeyName(vk); got != want {
+			t.Errorf("virtual key %#x: got %q, want %q", vk, got, want)
+		}
 	}
 }

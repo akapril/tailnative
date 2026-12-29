@@ -162,3 +162,30 @@ func TestIOSRootSafeAreaAcrossThemeChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestIOSButtonEventsAndModalPlacement(t *testing.T) {
+	var got []string
+	a := New("Menu", 390, 844)
+	for _, k := range []string{"select", "more"} {
+		a.On(k, func(e Event) { got = append(got, e.Name+"="+e.Value) })
+	}
+	h := &iosHost{host: a, width: 390, height: 844, topInset: 47, botInset: 34}
+	b := &iosBinding{node: &Node{Tag: "button", Value: "row"}, events: map[string]string{"click": "select", "contextmenu": "more"}}
+	h.byView = map[iosID]*iosBinding{8: b}
+	h.handleButton(8, "contextmenu")
+	h.handleButton(8, "click")
+	b.node.Disabled = true
+	h.handleButton(8, "contextmenu")
+	h.handleButton(8, "click")
+	if !slices.Equal(got, []string{"more=row", "select=row"}) {
+		t.Fatalf("stale or disabled action: %v", got)
+	}
+	root, err := ParseHTML(`<div><textarea/><div overlay="dialog" class="w-80 h-40"/></div>`, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rn := h.reconcileRoot(root)
+	if rn.Node.Y != 47 || rn.Children[1].Node.Y != 301.5 || !rn.Children[0].Node.Disabled {
+		t.Fatalf("modal placement or disabled: %+v", rn.Children)
+	}
+}

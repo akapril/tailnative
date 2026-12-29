@@ -4,6 +4,8 @@ package tailnative
 type Node struct {
 	Tag         string
 	Key         string
+	Overlay     string // root-level dialog, popover, menu or toast
+	Anchor      string // target ID for popover or menu placement
 	ID          string
 	Class       string
 	Text        string
@@ -17,7 +19,7 @@ type Node struct {
 	Min         float64
 	Max         float64
 	Progress    float64
-	Events      map[string]string // event name ("click", "change", "submit", "toggle") -> handler name
+	Events      map[string]string // event name ("click", "contextmenu", "change", "submit", "toggle") -> handler name
 	Children    []*Node
 
 	// Computed style & geometry (logical points, top-left origin).

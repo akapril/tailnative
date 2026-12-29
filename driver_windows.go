@@ -121,6 +121,7 @@ const (
 	wmSetFont        = 0x0030
 	wmGetMinMaxInfo  = 0x0024
 	wmDrawItem       = 0x002B
+	wmContextMenu    = 0x007B
 	wmCommand        = 0x0111
 	wmVScroll        = 0x0115
 	wmMouseWheel     = 0x020A
@@ -138,10 +139,13 @@ const (
 	wsChild            = 0x40000000
 	wsVisible          = 0x10000000
 	wsClipChildren     = 0x02000000
-	wsVScroll          = 0x00200000
-	wsTabStop          = 0x00010000
-	wsBorder           = 0x00800000
-	wsExClientEdge     = 0x00000200
+	wsClipSiblings     = 0x04000000
+	// Keep background controls from painting across a higher overlay HWND.
+	winChildStyle  = wsChild | wsVisible | wsClipSiblings
+	wsVScroll      = 0x00200000
+	wsTabStop      = 0x00010000
+	wsBorder       = 0x00800000
+	wsExClientEdge = 0x00000200
 
 	bsPushButton   = 0x00000000
 	bsAutoCheckbox = 0x00000003
@@ -202,6 +206,7 @@ const (
 	cbnSelChange = 1
 
 	swShow          = 5
+	swpNoSize       = 0x0001
 	swpNoMove       = 0x0002
 	swpNoZOrder     = 0x0004
 	swpNoActivate   = 0x0010
@@ -222,8 +227,11 @@ const (
 	mfString        = 0x0000
 	mfPopup         = 0x0010
 	mfSeparator     = 0x0800
+	vkEscape        = 0x1B
 	vkReturn        = 0x0D
 	vkSpace         = 0x20
+	vkUp            = 0x26
+	vkDown          = 0x28
 	vkControl       = 0x11
 	vkMenu          = 0x12
 	vkShift         = 0x10
@@ -1055,9 +1063,11 @@ func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
 	for _, hwnd := range h.detachRemoved(ops, rn) {
 		procDestroyWindow.Call(hwnd)
 	}
-	refreshColors := false
+	refreshColors, restack := false, false
 	for _, op := range ops {
 		switch op.Op {
+		case PatchMove:
+			restack = restack || op.ParentID == rn.ID
 		case PatchUpdate:
 			if c, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
 				if len(op.Node.Children) != 0 && c.boxStyle.Bg != op.Node.Style.Bg {
@@ -1079,7 +1089,11 @@ func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
 				pbg = parent.boxStyle.Bg
 			}
 			h.mountReconciled(parent.hwnd, nil, sub, pbg, &h.ctrls)
+			restack = restack || sub.Node.Overlay != ""
 		}
+	}
+	if restack {
+		h.stackWinOverlays(rn)
 	}
 	if refreshColors {
 		// A row's selection can change without any cell receiving a patch.
@@ -1151,6 +1165,7 @@ func (h *winHost) rerender() error {
 					baseBg = root.Style.Bg
 				}
 				h.mountReconciled(h.mainHwnd, nil, rn, baseBg, &h.ctrls)
+				h.stackWinOverlays(rn)
 				if focusOrd > 0 {
 					for _, c := range h.ctrls {
 						if c.editOrd == focusOrd && c.hwnd != 0 {
@@ -1173,6 +1188,23 @@ func (h *winHost) rerender() error {
 	return nil
 }
 
+// Win32 inserts child HWNDs at the bottom. Restore layout order on
+// structural changes only, so keyboard navigation never shuffles the stack.
+func (h *winHost) stackWinOverlays(root *ReconciledNode) {
+	for _, child := range root.Children {
+		if child.Node.Overlay != "" {
+			if c := h.byNodeID[child.ID]; c != nil {
+				raiseWinOverlay(c.hwnd)
+			}
+		}
+	}
+}
+
+func raiseWinOverlay(hwnd uintptr) {
+	// HWND_TOP, preserving size, position and the currently active window.
+	procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+}
+
 func (h *winHost) mountReconciled(parent uintptr, sw *winSubWindow, rn *ReconciledNode, parentBg Color, dst *[]*winControl) {
 	if rn == nil || rn.Node == nil || rn.Node.Style.Hidden {
 		return
@@ -1185,7 +1217,7 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 }
 
 func winStaticStyle(n *Node) uintptr {
-	style := uintptr(wsChild | wsVisible | ssNoPrefix)
+	style := uintptr(winChildStyle | ssNoPrefix)
 	switch n.Style.Align {
 	case 1:
 		style |= ssCenter
@@ -1238,7 +1270,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		if n.Style.Bg.Set || n.Style.Radius > 0 || n.Style.BorderWidth > 0 {
 			ctrl.isBadge = true
 			hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winBoxClassName))), uintptr(unsafe.Pointer(u16(n.Text))),
-				wsChild|wsVisible, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+				winChildStyle, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 			ctrl.hwnd = hwnd
 			*dst = append(*dst, ctrl)
 			h.byHwnd[hwnd] = ctrl
@@ -1251,9 +1283,9 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), uintptr(unsafe.Pointer(u16(n.Text))),
 			winStaticStyle(n), uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 	case "button":
-		style := uintptr(wsChild | wsVisible | wsTabStop | bsPushButton)
+		style := uintptr(winChildStyle | wsTabStop | bsPushButton)
 		if n.Style.Bg.Set {
-			style = wsChild | wsVisible | wsTabStop | bsOwnerDraw
+			style = winChildStyle | wsTabStop | bsOwnerDraw
 			ctrl.isOwner = true
 		}
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16(n.Text))),
@@ -1263,7 +1295,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		}
 	case "checkbox", "toggle":
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16(n.Text))),
-			wsChild|wsVisible|wsTabStop|bsAutoCheckbox, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+			winChildStyle|wsTabStop|bsAutoCheckbox, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		if n.Checked {
 			procSendMessageW.Call(hwnd, bmSetCheck, bstChecked, 0)
 		}
@@ -1271,7 +1303,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 			procEnableWindow.Call(hwnd, 0)
 		}
 	case "input":
-		style := uintptr(wsChild | wsVisible | wsTabStop | wsBorder | esAutoHScroll)
+		style := uintptr(winChildStyle | wsTabStop | wsBorder | esAutoHScroll)
 		if n.Type == "password" {
 			style |= esPassword
 		}
@@ -1295,7 +1327,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		ctrl.isImage = true
 		ctrl.imgPath = n.Src
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winBoxClassName))), 0,
-			wsChild|wsVisible, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+			winChildStyle, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		ctrl.hwnd = hwnd
 		*dst = append(*dst, ctrl)
 		h.byHwnd[hwnd] = ctrl
@@ -1306,7 +1338,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		return
 	case "textarea":
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(winCRLF(n.Value)))),
-			wsChild|wsVisible|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
+			winChildStyle|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
 			uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
 		// A read-only multiline field must still allow scrolling and copying.
@@ -1319,7 +1351,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		}
 	case "select":
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("COMBOBOX"))), 0,
-			wsChild|wsVisible|wsTabStop|wsVScroll|cbsDropdownList,
+			winChildStyle|wsTabStop|wsVScroll|cbsDropdownList,
 			uintptr(x), uintptr(y), uintptr(w), uintptr(max(ht, 200)), parent, uintptr(cid), h.hInst, 0)
 		selIdx := -1
 		for i, opt := range splitSelectOptions(n.Options) {
@@ -1337,7 +1369,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 	case "progress":
 		ctrl.isProgress = true
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winBoxClassName))), 0,
-			wsChild|wsVisible, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+			winChildStyle, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		ctrl.hwnd = hwnd
 		*dst = append(*dst, ctrl)
 		h.byHwnd[hwnd] = ctrl
@@ -1347,7 +1379,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		}
 		return
 	default:
-		style := uintptr(wsChild | wsVisible | wsClipChildren)
+		style := uintptr(winChildStyle | wsClipChildren)
 		if n.Style.ScrollY {
 			style |= wsVScroll
 		}
@@ -1359,6 +1391,10 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		h.byID[cid] = ctrl
 		if ctrl.nodeID > 0 {
 			h.byNodeID[ctrl.nodeID] = ctrl
+		}
+		// Secondary windows use a full mount in document order.
+		if sw != nil && n.Overlay != "" {
+			raiseWinOverlay(hwnd)
 		}
 		docH := 0.0
 		if rn != nil {
@@ -1400,6 +1436,28 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 	}
 }
 
+func winKeyName(vk uintptr) string {
+	switch vk {
+	case vkUp:
+		return "up"
+	case vkDown:
+		return "down"
+	case vkEscape:
+		return "escape"
+	case vkSpace:
+		return "space"
+	case vkReturn:
+		return "enter"
+	}
+	if vk >= 'A' && vk <= 'Z' {
+		return strings.ToLower(string(rune(vk)))
+	}
+	if vk >= '0' && vk <= '9' {
+		return string(rune(vk))
+	}
+	return ""
+}
+
 func (h *winHost) handleKeyMsg(msg *winMsg) bool {
 	if msg.message != wmKeyDown && msg.message != wmSysKeyDown {
 		return false
@@ -1409,7 +1467,7 @@ func (h *winHost) handleKeyMsg(msg *winMsg) bool {
 		return false
 	}
 	focus, _, _ := procGetFocus.Call()
-	if c, ok := h.byHwnd[focus]; ok && (c.node.Tag == "input" || c.node.Tag == "textarea") {
+	if c, ok := h.byHwnd[focus]; ok && !c.node.Disabled && (c.node.Tag == "input" || c.node.Tag == "textarea") {
 		if msg.wParam == vkReturn && c.node.Tag == "input" {
 			if evName, exists := c.events["submit"]; exists {
 				if h.host.emitEvent(evName, Event{Name: evName, Value: readHwndText(focus)}) {
@@ -1420,19 +1478,7 @@ func (h *winHost) handleKeyMsg(msg *winMsg) bool {
 		}
 		return false
 	}
-	key := ""
-	switch msg.wParam {
-	case vkSpace:
-		key = "space"
-	case vkReturn:
-		key = "enter"
-	default:
-		if msg.wParam >= 'A' && msg.wParam <= 'Z' {
-			key = strings.ToLower(string(rune(msg.wParam)))
-		} else if msg.wParam >= '0' && msg.wParam <= '9' {
-			key = string(rune(msg.wParam))
-		}
-	}
+	key := winKeyName(msg.wParam)
 	if key == "" {
 		return false
 	}
@@ -1689,7 +1735,7 @@ func (h *winHost) handleCommand(wParam, lParam uintptr) {
 	}
 	// Control notifications identify their sending HWND in lParam.
 	c := h.byHwnd[lParam]
-	if c == nil || c.id != id {
+	if c == nil || c.id != id || c.node.Disabled {
 		return
 	}
 	h.inAction = true
@@ -1739,7 +1785,7 @@ func (h *winHost) handleCommand(wParam, lParam uintptr) {
 
 func (h *winHost) handleVScroll(hwnd uintptr, code uint16, wheelDelta int16) {
 	c, ok := h.byHwnd[hwnd]
-	if !ok || !c.node.Style.ScrollY {
+	if !ok || c.node.Disabled || !c.node.Style.ScrollY {
 		return
 	}
 	si := scrollInfo{cbSize: uint32(unsafe.Sizeof(scrollInfo{})), fMask: sifAll}
@@ -1798,6 +1844,22 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	case wmWake:
 		h.processPending()
 		return 0
+	case wmContextMenu:
+		// BUTTON forwards both right clicks and keyboard requests to its
+		// parent. wParam identifies the original control, not the container.
+		c := h.byHwnd[wParam]
+		if c != nil && c.node.Tag == "button" && !c.node.Disabled && !h.inAction {
+			if name := c.events["contextmenu"]; name != "" {
+				h.inAction = true
+				// Leave the previous editor so Escape can dismiss the menu.
+				procSetFocus.Call(wParam)
+				if h.host.emitEvent(name, Event{Name: name, Value: c.node.Value}) {
+					_ = h.rerender()
+				}
+				h.inAction = false
+				return 0
+			}
+		}
 	case wmCommand:
 		h.handleCommand(wParam, lParam)
 		return 0
@@ -1900,7 +1962,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return 1
 		}
 	case wmLButtonUp:
-		if c, ok := h.byHwnd[hwnd]; ok && !h.inAction {
+		if c, ok := h.byHwnd[hwnd]; ok && !c.node.Disabled && !h.inAction {
 			if name, exists := c.events["click"]; exists && name != "" {
 				h.inAction = true
 				if h.host.emitEvent(name, Event{Name: name, Value: c.node.Value}) {

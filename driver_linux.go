@@ -68,8 +68,10 @@ type gtkLib struct {
 	objectUnref       func(obj uintptr)
 
 	// GDK
-	atomIntern func(name string, onlyIfExists int32) uintptr
-	keyvalName func(keyval uint32) string
+	atomIntern     func(name string, onlyIfExists int32) uintptr
+	keyvalName     func(keyval uint32) string
+	eventGetButton func(event *gdkEvent, button *uint32) int32
+	windowRaise    func(window uintptr)
 
 	// GTK
 	initCheck              func(argc *int32, argv ***byte) int32
@@ -88,6 +90,7 @@ type gtkLib struct {
 	widgetSetName          func(w uintptr, name string)
 	widgetGrabFocus        func(w uintptr)
 	widgetAddEvents        func(w uintptr, events int32)
+	widgetGetWindow        func(w uintptr) uintptr
 	widgetShowAll          func(w uintptr)
 	widgetDestroy          func(w uintptr)
 	widgetGetStyleContext  func(w uintptr) uintptr
@@ -211,6 +214,8 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.objectUnref, gobjH, "g_object_unref")
 		purego.RegisterLibFunc(&g.atomIntern, gdkH, "gdk_atom_intern")
 		purego.RegisterLibFunc(&g.keyvalName, gdkH, "gdk_keyval_name")
+		purego.RegisterLibFunc(&g.eventGetButton, gdkH, "gdk_event_get_button")
+		purego.RegisterLibFunc(&g.windowRaise, gdkH, "gdk_window_raise")
 
 		purego.RegisterLibFunc(&g.initCheck, gtkH, "gtk_init_check")
 		purego.RegisterLibFunc(&g.main, gtkH, "gtk_main")
@@ -228,6 +233,7 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.widgetSetName, gtkH, "gtk_widget_set_name")
 		purego.RegisterLibFunc(&g.widgetGrabFocus, gtkH, "gtk_widget_grab_focus")
 		purego.RegisterLibFunc(&g.widgetAddEvents, gtkH, "gtk_widget_add_events")
+		purego.RegisterLibFunc(&g.widgetGetWindow, gtkH, "gtk_widget_get_window")
 		purego.RegisterLibFunc(&g.widgetShowAll, gtkH, "gtk_widget_show_all")
 		purego.RegisterLibFunc(&g.widgetDestroy, gtkH, "gtk_widget_destroy")
 		purego.RegisterLibFunc(&g.widgetGetStyleContext, gtkH, "gtk_widget_get_style_context")
@@ -329,6 +335,11 @@ type gtkAllocation struct {
 	x, y, width, height int32
 }
 
+// All GTK 3 GdkEvent union members have this prefix.
+type gdkEvent struct {
+	typ int32
+}
+
 type gdkEventKey struct {
 	typ       int32
 	_         int32
@@ -344,6 +355,7 @@ type gtkWidgetRef struct {
 	rid       uintptr
 	css       uintptr
 	drawFixed bool
+	hasPress  bool
 	nodeID    uint32
 	widget    uintptr
 	container uintptr
@@ -630,6 +642,35 @@ func (h *gtkHost) syncLifecycle() {
 	}
 }
 
+// GtkButton emits "clicked" on activation, so its primary press must pass
+// through. An event box has no such signal and handles that press here.
+func (h *gtkHost) press(id uintptr, button uint32) bool {
+	ref := h.refs[id]
+	if ref == nil || h.inAction || ref.node.Disabled {
+		return false
+	}
+	var name string
+	if ref.node.Tag == "button" && button == 3 {
+		name = ref.events["contextmenu"]
+	} else if ref.node.Tag != "button" && button == 1 {
+		name = ref.events["click"]
+	}
+	if name == "" {
+		return false
+	}
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	if button == 3 {
+		// Move focus off the previous editor so Escape can dismiss the menu.
+		gtk.widgetGrabFocus(ref.widget)
+	}
+	if !h.host.emitEvent(name, Event{Name: name, Value: ref.node.Value}) {
+		return false
+	}
+	_ = h.rerender()
+	return true
+}
+
 func (h *gtkHost) initCallbacks() {
 	h.cbDraw = purego.NewCallback(func(w, cr, data uintptr) int32 {
 		var a gtkAllocation
@@ -669,7 +710,7 @@ func (h *gtkHost) initCallbacks() {
 			return
 		}
 		ref, ok := activeGtkHost.refs[data]
-		if !ok {
+		if !ok || ref.node.Disabled {
 			return
 		}
 		if name := ref.events["click"]; name != "" {
@@ -776,20 +817,14 @@ func (h *gtkHost) initCallbacks() {
 			activeGtkHost.inAction = false
 		}
 	})
-	h.cbPress = purego.NewCallback(func(widget, event, data uintptr) int32 {
-		if activeGtkHost == nil || activeGtkHost.inAction {
+	h.cbPress = purego.NewCallback(func(widget uintptr, event *gdkEvent, data uintptr) int32 {
+		// GTK sends additional synthetic press events on double/triple clicks.
+		const gdkButtonPress = 4
+		if activeGtkHost == nil || event == nil || event.typ != gdkButtonPress {
 			return 0
 		}
-		ref, ok := activeGtkHost.refs[data]
-		if !ok {
-			return 0
-		}
-		if name := ref.events["click"]; name != "" {
-			activeGtkHost.inAction = true
-			if activeGtkHost.host.emitEvent(name, Event{Name: name, Value: ref.node.Value}) {
-				_ = activeGtkHost.rerender()
-			}
-			activeGtkHost.inAction = false
+		var button uint32
+		if gtk.eventGetButton(event, &button) != 0 && activeGtkHost.press(data, button) {
 			return 1
 		}
 		return 0
@@ -1113,8 +1148,13 @@ func findGtkReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
 	return nil
 }
 
-func (h *gtkHost) styleWidget(ref *gtkWidgetRef) {
+func (h *gtkHost) configureWidget(ref *gtkWidgetRef) {
 	n := ref.node
+	// An existing button may gain a context action on a later patch.
+	if n.Tag == "button" && !ref.hasPress && n.Events["contextmenu"] != "" {
+		gtk.signalConnectData(ref.widget, "button-press-event", h.cbPress, ref.rid, 0, 0)
+		ref.hasPress = true
+	}
 	// GtkFixed positions children but does not paint its own CSS box. Let GTK
 	// render it before the children, including when a patch first adds color.
 	if ref.container == ref.widget && ref.container != 0 && !ref.drawFixed && (n.Style.Bg.Set || n.Style.BorderWidth > 0) {
@@ -1254,7 +1294,7 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 		}
 	}
 
-	h.styleWidget(ref)
+	h.configureWidget(ref)
 	if n.Style.HasOpacity {
 		gtk.widgetSetOpacity(ref.widget, n.Style.Opacity)
 	} else if old.Style.HasOpacity {
@@ -1299,8 +1339,11 @@ func (h *gtkHost) applyGtkOps(ops []PatchOp, rn *ReconciledNode) {
 	for _, widget := range h.detachRemoved(ops, rn) {
 		gtk.widgetDestroy(widget)
 	}
+	restack := false
 	for _, op := range ops {
 		switch op.Op {
+		case PatchMove:
+			restack = true
 		case PatchUpdate:
 			if ref, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
 				h.patchGtkRef(ref, op.Node)
@@ -1316,6 +1359,21 @@ func (h *gtkHost) applyGtkOps(ops []PatchOp, rn *ReconciledNode) {
 			}
 			h.mountReconciled(parentRef.container, sub, &h.mainRefs)
 			gtk.widgetShowAll(parentRef.container)
+			restack = true
+		}
+	}
+	// A newly realized background button can otherwise steal input from
+	// a retained overlay. Restore the layout's sibling order for hit testing.
+	if restack && rn != nil {
+		for _, c := range rn.Children {
+			if c.Node == nil || c.Node.Overlay == "" {
+				continue
+			}
+			if ref := h.byNodeID[c.ID]; ref != nil {
+				if window := gtk.widgetGetWindow(ref.widget); window != 0 {
+					gtk.windowRaise(window)
+				}
+			}
 		}
 	}
 }
@@ -1575,7 +1633,9 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 					h.mountTree(f, c, owner)
 				}
 			}
-			if n.Events["click"] != "" {
+			// An overlay needs its own GDK window, even without an action.
+			// Otherwise clicks on its background reach the controls below.
+			if n.Overlay != "" || n.Events["click"] != "" {
 				eb := gtk.eventBoxNew()
 				gtk.containerAdd(eb, f)
 				gtk.signalConnectData(eb, "button-press-event", h.cbPress, rid, 0, 0)
@@ -1589,7 +1649,7 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 	if w != 0 {
 		ref.widget = w
 		gtk.widgetSetSizeRequest(w, int32(max(1, n.W)), int32(max(1, n.H)))
-		h.styleWidget(ref)
+		h.configureWidget(ref)
 		if n.Style.HasOpacity {
 			gtk.widgetSetOpacity(w, n.Style.Opacity)
 		}

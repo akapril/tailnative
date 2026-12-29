@@ -11,6 +11,12 @@ func Layout(root *Node, width, height float64) {
 	if root == nil {
 		return
 	}
+	for i, c := range root.Children {
+		if c.Overlay != "" {
+			layoutOverlays(root, i, width, height)
+			return
+		}
+	}
 	layoutNode(root, 0, 0, width, height)
 }
 

@@ -51,10 +51,11 @@ const (
 )
 
 type iosBinding struct {
-	nodeID uint32
-	view   iosID
-	node   *Node
-	events map[string]string
+	nodeID    uint32
+	longPress iosID // retained by the button
+	view      iosID
+	node      *Node
+	events    map[string]string
 }
 
 type iosHost struct {
@@ -148,7 +149,13 @@ func (h *iosHost) registerClasses() error {
 			}},
 			{Cmd: iosSel("onTap:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
 				if activeIOSHost != nil {
-					activeIOSHost.handleTap(sender)
+					activeIOSHost.handleButton(sender, "click")
+				}
+			}},
+			{Cmd: iosSel("onContextPress:"), Fn: func(self iosID, cmd iosSEL, recognizer iosID) {
+				const began = 1
+				if h := activeIOSHost; h != nil && objc.Send[int](recognizer, iosSel("state")) == began {
+					h.handleButton(iosSend(recognizer, "view"), "contextmenu")
 				}
 			}},
 			{Cmd: iosSel("onTextChanged:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
@@ -338,12 +345,30 @@ func (h *iosHost) showAlert(title, msg string) {
 	iosSend(h.vc, "presentViewController:animated:completion:", ac, true, iosID(0))
 }
 
-func (h *iosHost) handleTap(sender iosID) {
-	b, ok := h.byView[sender]
-	if !ok || h.inAction {
+// A recognizer belongs only to buttons that opt in. UIKit cancels the
+// normal touch when a long press begins. Rebinding must not stack recognizers.
+func (h *iosHost) bindContextPress(b *iosBinding) {
+	if b.events["contextmenu"] == "" {
+		if b.longPress != 0 {
+			iosSend(b.view, "removeGestureRecognizer:", b.longPress)
+			b.longPress = 0
+		}
 		return
 	}
-	if name := b.events["click"]; name != "" {
+	if b.longPress == 0 {
+		g := iosSend(iosSend(iosClass("UILongPressGestureRecognizer"), "alloc"), "initWithTarget:action:", h.target, iosSel("onContextPress:"))
+		iosSend(b.view, "addGestureRecognizer:", g)
+		b.longPress = g
+		iosSend(g, "release")
+	}
+}
+
+func (h *iosHost) handleButton(sender iosID, event string) {
+	b, ok := h.byView[sender]
+	if !ok || b.node.Disabled || h.inAction {
+		return
+	}
+	if name := b.events[event]; name != "" {
 		h.inAction = true
 		if h.host.emitEvent(name, Event{Name: name, Value: b.node.Value}) {
 			_ = h.rerender()
@@ -354,7 +379,7 @@ func (h *iosHost) handleTap(sender iosID) {
 
 func (h *iosHost) handleTextChange(sender iosID) {
 	b, ok := h.byView[sender]
-	if !ok {
+	if !ok || b.node.Disabled {
 		return
 	}
 	if name := b.events["change"]; name != "" {
@@ -364,7 +389,7 @@ func (h *iosHost) handleTextChange(sender iosID) {
 
 func (h *iosHost) handleSubmit(sender iosID) {
 	b, ok := h.byView[sender]
-	if !ok || h.inAction {
+	if !ok || b.node.Disabled || h.inAction {
 		return
 	}
 	if name := b.events["submit"]; name != "" {
@@ -378,7 +403,7 @@ func (h *iosHost) handleSubmit(sender iosID) {
 
 func (h *iosHost) handleValueChange(sender iosID) {
 	b, ok := h.byView[sender]
-	if !ok || h.inAction {
+	if !ok || b.node.Disabled || h.inAction {
 		return
 	}
 	checked := objc.Send[bool](sender, iosSel("isOn"))
@@ -399,7 +424,7 @@ func (h *iosHost) handleValueChange(sender iosID) {
 
 func (h *iosHost) handleTextViewChange(tv iosID) {
 	b, ok := h.byView[tv]
-	if !ok {
+	if !ok || b.node.Disabled {
 		return
 	}
 	if name := b.events["change"]; name != "" {
@@ -445,6 +470,7 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 		}
 		patchIOSLayer(b.view, old.Style, n.Style, n.H)
 	case "button":
+		h.bindContextPress(b)
 		if old.Text != n.Text {
 			iosSend(b.view, "setTitle:forState:", iosNS(n.Text), uintptr(0))
 		}
@@ -466,8 +492,15 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 				iosSend(b.view, "setTextColor:", iosLabelColor(n.Style.TextColor))
 			}
 		}
-		if n.Tag == "input" && old.Disabled != n.Disabled {
-			iosSend(b.view, "setEnabled:", !n.Disabled)
+		if old.Disabled != n.Disabled {
+			if n.Disabled {
+				iosSend(b.view, "resignFirstResponder")
+			}
+			if n.Tag == "input" {
+				iosSend(b.view, "setEnabled:", !n.Disabled)
+			} else {
+				iosSend(b.view, "setEditable:", !n.Disabled)
+			}
 		}
 	case "toggle", "checkbox":
 		cur := objc.Send[bool](b.view, iosSel("isOn"))
@@ -552,7 +585,11 @@ func (h *iosHost) applyIOSOps(ops []PatchOp, rn *ReconciledNode) {
 	defer func() { h.inAction = prev }()
 
 	h.detachRemoved(ops, rn)
+	reorder := false
 	for _, op := range ops {
+		if op.ParentID == h.rootID && (op.Op == PatchCreate || op.Op == PatchMove) {
+			reorder = true
+		}
 		switch op.Op {
 		case PatchUpdate:
 			if b, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
@@ -570,13 +607,25 @@ func (h *iosHost) applyIOSOps(ops []PatchOp, rn *ReconciledNode) {
 			h.mountReconciled(parent.view, sub)
 		}
 	}
+	if reorder && rn != nil {
+		if root := h.byNodeID[h.rootID]; root != nil {
+			for _, child := range rn.Children {
+				if child.Node != nil && child.Node.Overlay != "" {
+					if panel := h.byNodeID[child.ID]; panel != nil {
+						iosSend(root.view, "bringSubviewToFront:", panel.view)
+					}
+				}
+			}
+		}
+	}
 }
 
 // Apply the safe area exactly once, before snapshotting. Child coordinates
 // stay local to the root view on both the initial mount and later patches.
 func (h *iosHost) reconcileRoot(root *Node) ([]PatchOp, *ReconciledNode) {
 	availH := max(0, h.height-h.topInset-h.botInset)
-	layoutNode(root, 0, h.topInset, h.width, availH)
+	Layout(root, h.width, availH)
+	root.Y = h.topInset
 	return h.rec.Reconcile(root)
 }
 
@@ -668,6 +717,7 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 		tf := iosSend(iosSend(iosClass("UITextField"), "alloc"), "initWithFrame:", frame)
 		iosSend(tf, "setFont:", uiFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 		applyIOSInputStyle(tf, n, h.dark)
+		iosSend(tf, "setEnabled:", !n.Disabled)
 		if n.Value != "" {
 			iosSend(tf, "setText:", iosNS(n.Value))
 		}
@@ -686,6 +736,7 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 		if n.Value != "" {
 			iosSend(tv, "setText:", iosNS(n.Value))
 		}
+		iosSend(tv, "setEditable:", !n.Disabled)
 		iosSend(tv, "setDelegate:", h.target)
 		if n.Style.TextColor.Set {
 			iosSend(tv, "setTextColor:", uiColor(n.Style.TextColor))
@@ -774,6 +825,13 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 		}
 		iosSend(parent, "addSubview:", v)
 		b := &iosBinding{view: v, node: n, events: n.Events}
+		if n.Tag == "button" {
+			h.bindContextPress(b)
+		} else {
+			// addSubview retains each alloc/init view. UIButton is the only
+			// convenience constructor here and has no ownership to transfer.
+			iosSend(v, "release")
+		}
 		if rn != nil {
 			b.nodeID = rn.ID
 			h.byNodeID[rn.ID] = b

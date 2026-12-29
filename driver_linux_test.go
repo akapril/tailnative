@@ -266,3 +266,117 @@ func TestGTKTextBufferMissingResult(t *testing.T) {
 		t.Fatal("a missing result should leave no text to copy or free")
 	}
 }
+
+func TestGTKPressDoesNotStealPrimaryClicksOrTriggerDisabledContext(t *testing.T) {
+	app := New("Menu", 320, 240)
+	var got []Event
+	listen := func(e Event) { got = append(got, e) }
+	app.On("open", listen)
+	app.On("options", listen)
+	n := &Node{Tag: "button", Value: "folder", Events: map[string]string{"click": "open", "contextmenu": "options"}}
+	ref := &gtkWidgetRef{node: n, events: n.Events, widget: 89}
+	h := &gtkHost{host: app, refs: map[uintptr]*gtkWidgetRef{5: ref}}
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var focus uintptr
+	gtk = &gtkLib{widgetGrabFocus: func(w uintptr) { focus = w }}
+	if h.press(5, 1) || h.press(5, 2) || h.press(4, 3) || len(got) != 0 {
+		t.Fatal("button press should leave a regular click to GtkButton")
+	}
+	if !h.press(5, 3) || len(got) != 1 || got[0].Name != "options" || got[0].Value != "folder" || focus != 89 {
+		t.Fatalf("secondary press did not select the current target, got %+v, focus=%d", got, focus)
+	}
+	n.Disabled = true
+	if h.press(5, 3) || len(got) != 1 || h.inAction {
+		t.Fatal("disabled button accepted a secondary press")
+	}
+	n.Disabled = false
+	delete(n.Events, "contextmenu")
+	if h.press(5, 3) || len(got) != 1 {
+		t.Fatal("missing context menu triggered another action")
+	}
+	n.Tag = "div"
+	if !h.press(5, 1) || len(got) != 2 || got[1].Name != "open" {
+		t.Fatalf("event box failed to forward ordinary clicks: %+v", got)
+	}
+}
+
+func TestGTKOverlayUsesOwnInputWindow(t *testing.T) {
+	// A bare GtkFixed paints on top of background buttons but lets a press in
+	// its padding hit the button underneath. Keep the window separate from
+	// the fixed container used to mount and move the panel's content.
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var owner, mounted uintptr
+	gtk = &gtkLib{
+		fixedNew:    func() uintptr { return 5 },
+		eventBoxNew: func() uintptr { return 6 },
+		containerAdd: func(parent, child uintptr) {
+			if child == 5 {
+				owner = parent
+			}
+		},
+		signalConnectData:    func(uintptr, string, uintptr, uintptr, uintptr, uint32) uint64 { return 1 },
+		widgetSetSizeRequest: func(uintptr, int32, int32) {},
+		fixedPut:             func(parent, child uintptr, x, y int32) { mounted = child },
+	}
+	h := gtkHost{nextRef: 1, refs: make(map[uintptr]*gtkWidgetRef)}
+	h.mountTree(2, &Node{Tag: "div", Overlay: "menu"}, &h.mainRefs)
+	if owner != 6 || mounted != 6 || h.refs[1].container != 5 {
+		t.Fatalf("menu input can reach background controls: owner=%d mounted=%d container=%d", owner, mounted, h.refs[1].container)
+	}
+	h.mountTree(2, &Node{Tag: "div"}, &h.mainRefs)
+	if mounted != 5 {
+		t.Error("ordinary containers must stay windowless")
+	}
+}
+
+func TestGTKKeepOverlayAbovePatchedBackground(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var raised []uintptr
+	gtk = &gtkLib{
+		widgetGetWindow: func(w uintptr) uintptr { return w + 10 },
+		windowRaise:     func(w uintptr) { raised = append(raised, w) },
+	}
+	h := gtkHost{byNodeID: map[uint32]*gtkWidgetRef{
+		1: {widget: 100}, 2: {widget: 200}, 3: {widget: 300},
+	}}
+	root := &ReconciledNode{Children: []*ReconciledNode{
+		{ID: 1, Node: &Node{Tag: "button"}},
+		{ID: 3, Node: &Node{Tag: "div", Overlay: "toast"}},
+		{ID: 2, Node: &Node{Tag: "div", Overlay: "menu"}},
+	}}
+	h.applyGtkOps([]PatchOp{{Op: PatchMove, ID: 2, Index: 2}}, root)
+	if len(raised) != 2 || raised[0] != 310 || raised[1] != 210 {
+		t.Fatalf("wrong native overlay stacking order after a structural patch: %v", raised)
+	}
+}
+
+func TestGTKBindContextOnlyOnDemand(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	calls := 0
+	gtk = &gtkLib{
+		buttonNewWithLabel: func(string) uintptr { return 5 },
+		signalConnectData: func(_ uintptr, signal string, handler, data, _ uintptr, _ uint32) uint64 {
+			if signal == "button-press-event" {
+				calls++
+			}
+			return 1
+		},
+		widgetSetSizeRequest: func(uintptr, int32, int32) {},
+		fixedPut:             func(uintptr, uintptr, int32, int32) {},
+	}
+	h := gtkHost{nextRef: 1, refs: make(map[uintptr]*gtkWidgetRef)}
+	h.mountTree(2, &Node{Tag: "button"}, &h.mainRefs)
+	if calls != 0 {
+		t.Fatal("ordinary buttons must avoid the extra signal")
+	}
+	for _, name := range []string{"one", "", "two"} {
+		h.patchGtkRef(h.refs[1], &Node{Tag: "button", Events: map[string]string{"contextmenu": name}})
+	}
+	if calls != 1 {
+		t.Fatalf("expected one context handler over successive patches, got %d", calls)
+	}
+}

@@ -15,7 +15,7 @@ type Event struct {
 	Checked bool
 }
 
-// Handler handles a named template event (on:click, on:change, on:toggle, on:submit).
+// Handler handles a named template event (on:click, on:contextmenu, on:change, on:toggle, on:submit).
 type Handler func(Event)
 
 type keyBinding struct {

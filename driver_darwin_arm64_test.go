@@ -115,3 +115,126 @@ func TestDarwinKeyedBranchesReuseSurvivingBindings(t *testing.T) {
 		t.Fatal("surviving children lost their bindings")
 	}
 }
+
+func TestDarwinDisabledButtonRejectsPendingAction(t *testing.T) {
+	calls := 0
+	a := New("test", 240, 160).On("open", func(Event) { calls++ })
+	a.tpl = "<div></div>"
+	n := &Node{Tag: "button", Disabled: true, Events: map[string]string{"click": "open"}}
+	h := &darwinHost{
+		host:   a,
+		tree:   &widgetBinding{node: &Node{Tag: "div"}},
+		byView: map[id]*widgetBinding{1: {node: n, events: n.Events}},
+	}
+	h.handleAction(1, "click")
+	if calls != 0 {
+		t.Fatal("delivered action after button became disabled")
+	}
+}
+
+func TestDarwinContextBindingChangesNativeButton(t *testing.T) {
+	button := &Node{Tag: "button"}
+	withMenu := &Node{Tag: "button", Events: map[string]string{"contextmenu": "open"}}
+	renamed := &Node{Tag: "button", Events: map[string]string{"contextmenu": "more"}}
+	if canPatch(&widgetBinding{node: button}, withMenu) || canPatch(&widgetBinding{node: withMenu}, button) {
+		t.Fatal("changed the presence of a menu without replacing the button class")
+	}
+	if !canPatch(&widgetBinding{node: withMenu}, renamed) {
+		t.Fatal("rebinding a menu should reuse its button")
+	}
+}
+
+func TestDarwinContextDispatch(t *testing.T) {
+	var events []Event
+	a := New("test", 240, 160)
+	record := func(e Event) { events = append(events, e) }
+	a.On("left", record).On("right", record)
+	a.tpl = "<div></div>"
+	n := &Node{Tag: "button", Value: "file", Events: map[string]string{"click": "left", "contextmenu": "right"}}
+	h := &darwinHost{
+		host:   a,
+		tree:   &widgetBinding{node: &Node{Tag: "div"}},
+		byView: map[id]*widgetBinding{1: {node: n, events: n.Events}},
+	}
+	h.handleAction(1, "contextmenu")
+	if h.root == nil {
+		t.Fatal("menu action did not refresh")
+	}
+	h.handleAction(1, "click")
+	n.Disabled = true
+	h.handleAction(1, "contextmenu")
+	if len(events) != 2 || events[0] != (Event{Name: "right", Value: "file"}) || events[1] != (Event{Name: "left", Value: "file"}) {
+		t.Fatalf("unexpected button actions: %+v", events)
+	}
+}
+
+func TestDarwinNavigationKeys(t *testing.T) {
+	var got string
+	record := func(e Event) { got = e.Name }
+	a := New("test", 240, 160)
+	h := darwinHost{host: a}
+	a.OnKey("\uf700", record)
+	for chars, key := range map[string]string{
+		"\x1b": "escape", " ": "space", "J": "j", "\r": "enter", "\n": "enter", "\x03": "enter", "\uf700": "up", "\uf701": "down",
+	} {
+		got = ""
+		a.OnKey(key, record)
+		if !h.emitShortcut(chars) || got != key {
+			t.Fatalf("shortcut %q forwarded as %q", chars, got)
+		}
+	}
+	a.OnKeyWhen("up", func() bool { return false }, record)
+	if !h.emitShortcut("\uf700") || got != "\uf700" {
+		t.Fatal("inactive menu shadowed a previously registered raw key")
+	}
+	if h.emitShortcut("q") {
+		t.Fatal("unregistered shortcut was consumed")
+	}
+}
+
+func TestDarwinOverlayCompatibility(t *testing.T) {
+	plain := &Node{Tag: "div"}
+	menu := &Node{Tag: "div", Overlay: "menu"}
+	modal := &Node{Tag: "div", Overlay: "dialog"}
+	if canPatch(&widgetBinding{node: plain}, menu) || canPatch(&widgetBinding{node: menu}, modal) {
+		t.Fatal("changes to stacking role should remount the view")
+	}
+	if !canPatch(&widgetBinding{node: menu}, menu) {
+		t.Fatal("unchanged menu should retain its native view")
+	}
+}
+
+func TestDarwinButtonOpacityAcrossModal(t *testing.T) {
+	n := &Node{Tag: "button", Disabled: true}
+	if darwinAlpha(n) != 0.5 {
+		t.Fatal("disabled button should be dimmed")
+	}
+	n.Disabled = false
+	if darwinAlpha(n) != 1 {
+		t.Fatal("closing a dialog left its trigger dimmed")
+	}
+	n.Style = Style{HasOpacity: true, Opacity: 0}
+	n.Disabled = true
+	if darwinAlpha(n) != 0 {
+		t.Fatal("disabling a button made a transparent control visible")
+	}
+}
+
+func TestDarwinOverlayFollowsInPlaceLayout(t *testing.T) {
+	root, err := ParseHTML(`<div><div overlay="dialog" class="w-20 h-10"/></div>`, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Layout(root, 320, 180)
+	panel := root.Children[0]
+	b := &widgetBinding{node: panel, frame: rect{120, 70, 80, 40}}
+	Layout(root, 240, 140)
+	if b.frame.x != 120 || b.frame.y != 70 {
+		t.Fatal("layout discarded the mounted frame before patching")
+	}
+	h := darwinHost{}
+	h.patch(b, panel)
+	if b.frame != (rect{80, 50, 80, 40}) {
+		t.Fatalf("frame after resize: %+v", b.frame)
+	}
+}

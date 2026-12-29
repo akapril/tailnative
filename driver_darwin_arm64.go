@@ -40,8 +40,9 @@ func release(obj id) {
 
 type widgetBinding struct {
 	view          id
-	extra         id // progress fill layer, badge label, textarea NSTextView, or scroll NSScrollView
-	doc           id // document view for ScrollY containers
+	frame         rect // Last native frame. Resize lays out node in place.
+	extra         id   // progress fill layer, badge label, textarea NSTextView, or scroll NSScrollView
+	doc           id   // document view for ScrollY containers
 	virtual       bool
 	dark          bool
 	vFirst, vLast int
@@ -78,6 +79,7 @@ type darwinHost struct {
 	popover       id
 	target        id
 	flippedClass  id
+	contextButton id
 	wakeEvent     id
 	dark          bool
 	width, height float64
@@ -279,10 +281,32 @@ func (h *darwinHost) initAppKit() error {
 	}
 	h.flippedClass = id(fc)
 
+	// Use AppKit hit testing, including buttons in scroll views and secondary
+	// windows. Ordinary buttons keep their original NSButton behavior.
+	context, err := objc.RegisterClass("TailNativeContextButton", objc.GetClass("NSButton"), nil, nil, []objc.MethodDef{
+		{Cmd: selector("rightMouseDown:"), Fn: func(self id, cmd sel, ev id) {
+			if h := activeHost; h != nil {
+				h.handleAction(self, "contextmenu")
+			}
+		}},
+		{Cmd: selector("mouseDown:"), Fn: func(self id, cmd sel, ev id) {
+			const control = 1 << 18
+			if h := activeHost; h != nil && objc.Send[uintptr](ev, selector("modifierFlags"))&control != 0 {
+				h.handleAction(self, "contextmenu")
+				return
+			}
+			self.SendSuper(cmd, ev)
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	h.contextButton = id(context)
+
 	tc, err := objc.RegisterClass("TailNativeDelegate", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
 		{Cmd: selector("onAction:"), Fn: func(self id, cmd sel, sender id) {
 			if activeHost != nil {
-				activeHost.handleAction(sender)
+				activeHost.handleAction(sender, "click")
 			}
 		}},
 		{Cmd: selector("onMenuItem:"), Fn: func(self id, cmd sel, sender id) {
@@ -773,18 +797,29 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 		}
 	}
 	chars := str(send(ev, "charactersIgnoringModifiers"))
-	if chars == "" {
-		return false
-	}
-	key := strings.ToLower(chars)
-	if chars == " " {
-		key = "space"
-	}
-	if !h.host.emitKey(key) {
+	if chars == "" || !h.emitShortcut(chars) {
 		return false
 	}
 	_ = h.rerender(false)
 	return true
+}
+
+func (h *darwinHost) emitShortcut(chars string) bool {
+	var name string
+	switch chars {
+	case " ":
+		return h.host.emitKey("space")
+	case "\x1b":
+		name = "escape"
+	case "\r", "\n", "\x03": // Return, newline, keypad Enter
+		name = "enter"
+	case "\uf700": // NSUpArrowFunctionKey
+		name = "up"
+	case "\uf701": // NSDownArrowFunctionKey
+		name = "down"
+	}
+	// Keep raw AppKit shortcuts working when no named binding handles a key.
+	return name != "" && h.host.emitKey(name) || h.host.emitKey(strings.ToLower(chars))
 }
 
 func (h *darwinHost) processPending() {
@@ -883,9 +918,9 @@ func (h *darwinHost) handleResize() {
 	}
 }
 
-func (h *darwinHost) handleAction(sender id) {
+func (h *darwinHost) handleAction(sender id, buttonEvent string) {
 	b, ok := h.byView[sender]
-	if !ok || h.inAction {
+	if !ok || h.inAction || b.node.Disabled || b.node.Style.Hidden {
 		return
 	}
 	h.inAction = true
@@ -895,7 +930,7 @@ func (h *darwinHost) handleAction(sender id) {
 	triggered := false
 	switch b.node.Tag {
 	case "button":
-		if name, ok := b.events["click"]; ok {
+		if name := b.events[buttonEvent]; name != "" {
 			ev = Event{Name: name, Value: b.node.Value}
 			if h.host.emitEvent(name, ev) {
 				triggered = true
@@ -928,7 +963,7 @@ func (h *darwinHost) handleAction(sender id) {
 
 func (h *darwinHost) handleTextChange(sender id) {
 	b, ok := h.byView[sender]
-	if !ok {
+	if !ok || b.node.Disabled {
 		return
 	}
 	val := str(send(sender, "stringValue"))
@@ -939,7 +974,7 @@ func (h *darwinHost) handleTextChange(sender id) {
 
 func (h *darwinHost) handleTextViewChange(sender id) {
 	b, ok := h.byView[sender]
-	if !ok {
+	if !ok || b.node.Disabled {
 		return
 	}
 	val := str(send(sender, "string"))
@@ -950,7 +985,7 @@ func (h *darwinHost) handleTextViewChange(sender id) {
 
 func (h *darwinHost) handleSubmit(sender id) bool {
 	b, ok := h.byView[sender]
-	if !ok {
+	if !ok || b.node.Disabled {
 		return false
 	}
 	name, exists := b.events["submit"]
@@ -1139,7 +1174,7 @@ func canPatch(b *widgetBinding, n *Node) bool {
 	if b == nil {
 		return false
 	}
-	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Style.ScrollY != n.Style.ScrollY {
+	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Overlay != n.Overlay || b.node.Style.ScrollY != n.Style.ScrollY {
 		return false
 	}
 	// These styles change the native control or its wrapper.
@@ -1149,7 +1184,7 @@ func canPatch(b *widgetBinding, n *Node) bool {
 			return false
 		}
 	case "button":
-		if b.node.Style.Bg.Set != n.Style.Bg.Set {
+		if b.node.Style.Bg.Set != n.Style.Bg.Set || (b.node.Events["contextmenu"] != "") != (n.Events["contextmenu"] != "") {
 			return false
 		}
 	}
@@ -1176,23 +1211,34 @@ func hasLayerStyle(s Style) bool {
 	return s.Bg.Set || s.BorderWidth > 0 || s.Radius > 0 || s.Shadow > 0
 }
 
+// Mount and patch must agree when a modal disables, then restores, a button.
+func darwinAlpha(n *Node) float64 {
+	if n.Style.HasOpacity {
+		return n.Style.Opacity
+	}
+	if n.Disabled && n.Tag == "button" {
+		return 0.5
+	}
+	return 1
+}
+
 func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 	prev := b.node
 	themeChanged := b.dark != h.dark
 	b.dark = h.dark
 	b.node = n
 	b.events = n.Events
-	geomChanged := prev.X != n.X || prev.Y != n.Y || prev.W != n.W || prev.H != n.H
-	if geomChanged {
-		send(b.view, "setFrame:", rect{n.X, n.Y, n.W, n.H})
+	old := b.frame
+	b.frame = rect{n.X, n.Y, n.W, n.H}
+	if old != b.frame {
+		send(b.view, "setFrame:", b.frame)
 	}
+	widthChanged, heightChanged := old.w != n.W, old.h != n.H
 	if prev.Style.Hidden != n.Style.Hidden {
 		send(b.view, "setHidden:", n.Style.Hidden)
 	}
-	if n.Style.HasOpacity && (!prev.Style.HasOpacity || prev.Style.Opacity != n.Style.Opacity) {
-		send(b.view, "setAlphaValue:", n.Style.Opacity)
-	} else if !n.Style.HasOpacity && prev.Style.HasOpacity && n.Tag != "button" {
-		send(b.view, "setAlphaValue:", 1.0)
+	if alpha := darwinAlpha(n); alpha != darwinAlpha(prev) {
+		send(b.view, "setAlphaValue:", alpha)
 	}
 
 	switch n.Tag {
@@ -1201,12 +1247,12 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		isBadge := b.extra != 0
 		if isBadge {
 			tf = b.extra
-			if prev.W != n.W || prev.H != n.H || prev.Style.PadLeft != n.Style.PadLeft || prev.Style.PadRight != n.Style.PadRight || prev.Style.FontSize != n.Style.FontSize {
+			if widthChanged || heightChanged || prev.Style.PadLeft != n.Style.PadLeft || prev.Style.PadRight != n.Style.PadRight || prev.Style.FontSize != n.Style.FontSize {
 				textH := min(n.H, n.Style.FontSize*1.45)
 				ty := max(0, (n.H-textH)/2)
 				send(tf, "setFrame:", rect{n.Style.PadLeft, ty, max(0, n.W-n.Style.PadLeft-n.Style.PadRight), textH})
 			}
-			if prev.Style.Bg != n.Style.Bg || prev.Style.Radius != n.Style.Radius || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow || prev.H != n.H {
+			if prev.Style.Bg != n.Style.Bg || prev.Style.Radius != n.Style.Radius || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Shadow != n.Style.Shadow || heightChanged {
 				patchLayer(b.view, prev.Style, n.Style, n.H)
 			}
 		} else {
@@ -1233,6 +1279,9 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			setFieldColor(tf, n.Style.TextColor)
 		}
 	case "input":
+		if prev.Disabled != n.Disabled {
+			send(b.view, "setEnabled:", !n.Disabled)
+		}
 		// A focused field has a shared NSTextView editor. Preserve selection
 		// and marked text for echoed input, but honor an explicit model reset.
 		if prev.Value != n.Value {
@@ -1265,26 +1314,32 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		innerH := max(0, n.H-2*bw)
 		if tv != 0 {
 			if sv := send(tv, "enclosingScrollView"); sv != 0 {
-				if prev.W != n.W || prev.H != n.H || prev.Style.BorderWidth != n.Style.BorderWidth {
+				if widthChanged || heightChanged || prev.Style.BorderWidth != n.Style.BorderWidth {
 					send(sv, "setFrame:", rect{bw, bw, innerW, innerH})
 				}
-				if prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || prev.H != n.H {
+				if prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || heightChanged {
 					clipScrollLayer(sv, ls, n.H)
 				}
 			}
-			if prev.W != n.W || prev.H != n.H || prev.Style.BorderWidth != n.Style.BorderWidth {
+			if widthChanged || heightChanged || prev.Style.BorderWidth != n.Style.BorderWidth {
 				send(tv, "setMinSize:", struct{ w, h float64 }{innerW, innerH})
-				if prev.W != n.W || prev.Style.BorderWidth != n.Style.BorderWidth {
+				if widthChanged || prev.Style.BorderWidth != n.Style.BorderWidth {
 					cur := objc.Send[rect](tv, selector("frame"))
 					send(tv, "setFrameSize:", struct{ w, h float64 }{innerW, max(cur.h, innerH)})
 				}
 			}
-			first := send(h.win, "firstResponder")
+			window := send(tv, "window")
+			first := send(window, "firstResponder")
 			if first != tv && prev.Value != n.Value {
 				send(tv, "setString:", ns(n.Value))
 			}
 			if prev.Disabled != n.Disabled {
+				if n.Disabled && first == tv {
+					// A disabled NSTextView can still intercept the dialog's Escape.
+					send(window, "makeFirstResponder:", id(0))
+				}
 				send(tv, "setEditable:", !n.Disabled)
+				send(tv, "setSelectable:", !n.Disabled)
 			}
 			if prev.Style.FontSize != n.Style.FontSize || prev.Style.FontWeight != n.Style.FontWeight || prev.Style.Mono != n.Style.Mono {
 				send(tv, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
@@ -1307,15 +1362,6 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 					s.Radius = 6
 				}
 				patchLayer(b.view, prev.Style, s, n.H)
-			}
-			if prev.Disabled != n.Disabled || prev.Style.HasOpacity != n.Style.HasOpacity || prev.Style.Opacity != n.Style.Opacity {
-				alpha := 1.0
-				if n.Disabled {
-					alpha = 0.5
-				} else if n.Style.HasOpacity {
-					alpha = n.Style.Opacity
-				}
-				send(b.view, "setAlphaValue:", alpha)
 			}
 		} else {
 			if prev.Text != n.Text {
@@ -1340,6 +1386,9 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			send(b.view, "setEnabled:", !n.Disabled)
 		}
 	case "select":
+		if prev.Disabled != n.Disabled {
+			send(b.view, "setEnabled:", !n.Disabled)
+		}
 		if prev.Options != n.Options {
 			send(b.view, "removeAllItems")
 			for _, opt := range splitSelectOptions(n.Options) {
@@ -1365,7 +1414,7 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		}
 	case "progress":
 		if b.extra != 0 {
-			if prev.Progress != n.Progress || prev.W != n.W || prev.H != n.H {
+			if prev.Progress != n.Progress || widthChanged || heightChanged {
 				pct := max(0, min(1, n.Progress/100))
 				send(b.extra, "setFrame:", rect{0, 0, n.W * pct, n.H})
 			}
@@ -1374,17 +1423,17 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			}
 		}
 	default:
-		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Radius != n.Style.Radius || prev.Style.Shadow != n.Style.Shadow || prev.H != n.H {
+		if prev.Style.Bg != n.Style.Bg || prev.Style.BorderColor != n.Style.BorderColor || prev.Style.BorderWidth != n.Style.BorderWidth || prev.Style.Radius != n.Style.Radius || prev.Style.Shadow != n.Style.Shadow || heightChanged {
 			patchLayer(b.view, prev.Style, n.Style, n.H)
 		}
 		if n.Style.ScrollY {
 			sv := b.view
 			if b.extra != 0 {
 				sv = b.extra
-				if prev.W != n.W || prev.H != n.H {
+				if widthChanged || heightChanged {
 					send(sv, "setFrame:", rect{0, 0, n.W, n.H})
 				}
-				if prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || prev.H != n.H {
+				if prev.Style.Radius != n.Style.Radius || prev.Style.BorderWidth != n.Style.BorderWidth || heightChanged {
 					clipScrollLayer(sv, n.Style, n.H)
 				}
 			}
@@ -1451,6 +1500,11 @@ func (h *darwinHost) patchChildren(b *widgetBinding, children []*Node) {
 		}
 		next[i] = b.kids[j]
 		h.patch(next[i], children[i])
+		if children[i].Overlay != "" {
+			// New siblings were appended above this retained panel. Reestablish
+			// layout order without replacing the panel or its text editor.
+			send(parent, "addSubview:positioned:relativeTo:", next[i].view, uintptr(1), id(0))
+		}
 	}
 	b.kids = next
 }
@@ -1481,6 +1535,9 @@ func (h *darwinHost) unmountBinding(b *widgetBinding) {
 	if b.view != 0 {
 		delete(h.byView, b.view)
 		send(b.view, "removeFromSuperview")
+		// Balance mount's alloc. A button may close its own menu while
+		// AppKit is still dispatching its action, so defer the final release.
+		send(b.view, "autorelease")
 	}
 }
 
@@ -1543,7 +1600,7 @@ func (h *darwinHost) handleScrollBounds(clip id) {
 
 func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 	frame := rect{n.X, n.Y, n.W, n.H}
-	b := &widgetBinding{node: n, events: n.Events, dark: h.dark}
+	b := &widgetBinding{node: n, events: n.Events, dark: h.dark, frame: frame}
 
 	switch n.Tag {
 	case "h1", "h2", "h3", "p", "span", "label":
@@ -1566,6 +1623,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 				send(tf, "setTextColor:", nsColor(n.Style.TextColor))
 			}
 			send(box, "addSubview:", tf)
+			release(tf)
 			send(parent, "addSubview:", box)
 			b.view = box
 			b.extra = tf
@@ -1600,6 +1658,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		}
 		tf := send(send(class(cls), "alloc"), "initWithFrame:", frame)
 		send(tf, "setEditable:", true)
+		send(tf, "setEnabled:", !n.Disabled)
 		send(tf, "setBezeled:", true)
 		send(tf, "setBezelStyle:", uintptr(1)) // NSTextFieldRoundedBezel
 		send(tf, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
@@ -1633,7 +1692,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 
 		tv := send(send(class("NSTextView"), "alloc"), "initWithFrame:", rect{0, 0, innerW, innerH})
 		send(tv, "setEditable:", !n.Disabled)
-		send(tv, "setSelectable:", true)
+		send(tv, "setSelectable:", !n.Disabled)
 		send(tv, "setRichText:", false)
 		send(tv, "setAllowsUndo:", true)
 		send(tv, "setDrawsBackground:", true)
@@ -1655,14 +1714,20 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		}
 		send(tv, "setDelegate:", h.target)
 		send(sv, "setDocumentView:", tv)
+		release(tv)
 		send(outer, "addSubview:", sv)
+		release(sv)
 		send(parent, "addSubview:", outer)
 		b.view = outer
 		b.extra = tv
 		h.byView[tv] = b
 
 	case "button":
-		btn := send(send(class("NSButton"), "alloc"), "initWithFrame:", frame)
+		cls := class("NSButton")
+		if n.Events["contextmenu"] != "" {
+			cls = h.contextButton
+		}
+		btn := send(send(cls, "alloc"), "initWithFrame:", frame)
 		send(btn, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 		send(btn, "setTarget:", h.target)
 		send(btn, "setAction:", selector("onAction:"))
@@ -1682,9 +1747,6 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		} else {
 			send(btn, "setTitle:", ns(n.Text))
 			send(btn, "setBezelStyle:", uintptr(1)) // NSBezelStyleRounded
-		}
-		if n.Disabled {
-			send(btn, "setAlphaValue:", float64(0.5))
 		}
 		send(parent, "addSubview:", btn)
 		b.view = btn
@@ -1720,6 +1782,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 
 	case "select":
 		pop := send(send(class("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", frame, false)
+		send(pop, "setEnabled:", !n.Disabled)
 		send(pop, "setFont:", makeFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
 		for _, opt := range splitSelectOptions(n.Options) {
 			send(pop, "addItemWithTitle:", ns(opt))
@@ -1802,6 +1865,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 			docH = max(n.H, docH+n.Style.PadBottom)
 			doc := send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, n.W, docH})
 			send(sv, "setDocumentView:", doc)
+			release(doc)
 			b.doc = doc
 			if len(n.Children) > virtualScrollThreshold {
 				b.virtual = true
@@ -1824,6 +1888,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 			}
 			if styled {
 				send(outer, "addSubview:", sv)
+				release(sv)
 				send(parent, "addSubview:", outer)
 				b.view = outer
 				b.extra = sv
@@ -1845,8 +1910,8 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 	if n.Style.Hidden {
 		send(b.view, "setHidden:", true)
 	}
-	if n.Style.HasOpacity {
-		send(b.view, "setAlphaValue:", n.Style.Opacity)
+	if alpha := darwinAlpha(n); alpha != 1 {
+		send(b.view, "setAlphaValue:", alpha)
 	}
 	h.byView[b.view] = b
 	return b
@@ -1860,7 +1925,6 @@ type fontKey struct {
 
 var (
 	colorCache       = map[Color]id{}
-	cgColorCache     = map[Color]id{}
 	fontCache        = map[fontKey]id{}
 	attrKeyColor     id
 	attrKeyFont      id
@@ -1960,14 +2024,9 @@ func clipScrollLayer(sv id, s Style, viewH float64) {
 }
 
 func cgColor(c Color) id {
-	if cached, ok := cgColorCache[c]; ok {
-		return cached
-	}
-	cg := send(nsColor(c), "CGColor")
-	if cg != 0 {
-		cgColorCache[c] = cg
-	}
-	return cg
+	// Only the NSColor is owned by our cache. A borrowed CGColor can become
+	// invalid as soon as the last layer using it is unmounted.
+	return send(nsColor(c), "CGColor")
 }
 
 // Clear only overrides that disappeared, such as a dark-only background.

@@ -421,10 +421,44 @@ public class TailNativeView extends FrameLayout {
         }
     }
 
+    // Refresh handlers on every patch. Native controls such as CheckBox
+    // own their own clicks unless a template explicitly binds one.
+    private void bindActions(View v, JSONObject n, JSONObject old) {
+        boolean button = "button".equals(n.optString("t"));
+        boolean disabled = n.optBoolean("dis");
+        JSONObject ev = n.optJSONObject("ev");
+        JSONObject prev = old == null ? null : old.optJSONObject("ev");
+        String overlay = n.optString("ov");
+        if (!button && ev == null && prev == null && overlay.isEmpty()) return;
+        String value = n.optString("v");
+        String click = ev == null || disabled ? "" : ev.optString("click");
+        if (!click.isEmpty()) {
+            v.setOnClickListener(x -> dispatchEvent(click, value, false));
+        } else if (button || (prev != null && prev.has("click"))) {
+            v.setOnClickListener(null);
+            if (v instanceof FrameLayout || v instanceof ImageView || v.getClass() == TextView.class) {
+                v.setClickable(false);
+            }
+        }
+        if (button) {
+            String menu = ev == null || disabled ? "" : ev.optString("contextmenu");
+            v.setOnLongClickListener(menu.isEmpty() ? null : x -> {
+                dispatchEvent(menu, value, false);
+                return true; // Consume the gesture so releasing cannot also fire on:click.
+            });
+            v.setLongClickable(!menu.isEmpty());
+        }
+        if (!overlay.isEmpty()) {
+            // Background siblings can be appended after the panel by a patch.
+            // Keep the panel above them and eat taps in its padding.
+            v.setTranslationZ(dp("dialog".equals(overlay) ? 20 : 16));
+            v.setClickable(true);
+        }
+    }
+
     private void patchView(int id, View v, JSONObject old, JSONObject n) {
         String tag = n.optString("t", "div");
         boolean disabled = n.optBoolean("dis", false);
-        JSONObject ev = n.optJSONObject("ev");
 
         // Update frame only when coordinates or size changed.
         if (id == rootNodeId) {
@@ -503,9 +537,6 @@ public class TailNativeView extends FrameLayout {
                     btn.setTextColor(n.optInt("c", 0xFFFFFFFF));
                     btn.setBackground(makeButtonBg(n, 0xFF2563EB, disabled));
                 }
-                String clickEv = ev != null ? ev.optString("click", "") : "";
-                String btnVal = n.optString("v", "");
-                btn.setOnClickListener(clickEv.isEmpty() ? null : x -> dispatchEvent(clickEv, btnVal, false));
                 break;
             }
             case "input":
@@ -614,14 +645,7 @@ public class TailNativeView extends FrameLayout {
             }
         }
 
-        if (!"button".equals(tag) && ev != null) {
-            final String clickEv = ev.optString("click", "");
-            if (!clickEv.isEmpty() && !disabled) {
-                final String val = n.optString("v", "");
-                v.setClickable(true);
-                v.setOnClickListener(x -> dispatchEvent(clickEv, val, false));
-            }
-        }
+        bindActions(v, n, old);
         if (n.optBoolean("hop", false)) {
             v.setAlpha((float) n.optDouble("opac", 1.0));
         } else if (disabled && !"button".equals(tag)) {
@@ -825,11 +849,6 @@ public class TailNativeView extends FrameLayout {
                 btn.setEnabled(!disabled);
                 btn.setPadding(0, 0, 0, 0);
                 btn.setStateListAnimator(null);
-                final String clickEv = ev != null ? ev.optString("click", "") : "";
-                final String btnVal = n.optString("v", "");
-                if (!clickEv.isEmpty()) {
-                    btn.setOnClickListener(x -> dispatchEvent(clickEv, btnVal, false));
-                }
                 v = btn;
                 break;
             }
@@ -1073,14 +1092,7 @@ public class TailNativeView extends FrameLayout {
             }
         }
 
-        if (!"button".equals(tag) && ev != null) {
-            final String clickEv = ev.optString("click", "");
-            if (!clickEv.isEmpty() && !disabled) {
-                final String val = n.optString("v", "");
-                v.setClickable(true);
-                v.setOnClickListener(x -> dispatchEvent(clickEv, val, false));
-            }
-        }
+        bindActions(v, n, null);
         v.setTag(viewIdTag);
         if (nodeId > 0) {
             viewsById.put(nodeId, v);

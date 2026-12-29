@@ -126,7 +126,7 @@ func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int
 			continue
 		}
 		if oi, ok := keyedOld[nk.Tag+"\x00"+nk.Key]; ok && !usedOld[oi] {
-			if oldAt(oi).Style.ScrollY == nk.Style.ScrollY {
+			if old := oldAt(oi); old.Style.ScrollY == nk.Style.ScrollY && old.Overlay == nk.Overlay {
 				matchedOld[i] = oi
 				usedOld[oi] = true
 			}
@@ -139,7 +139,7 @@ func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int
 			continue
 		}
 		ok := oldAt(i)
-		if ok.Key == "" && ok.Tag == nk.Tag && ok.Style.ScrollY == nk.Style.ScrollY {
+		if ok.Key == "" && ok.Tag == nk.Tag && ok.Overlay == nk.Overlay && ok.Style.ScrollY == nk.Style.ScrollY {
 			matchedOld[i] = i
 			usedOld[i] = true
 		}
@@ -216,7 +216,7 @@ func (r *Reconciler) diffNode(old *ReconciledNode, next *Node, parentID uint32, 
 }
 
 func nodeEqual(a, b *Node) bool {
-	if a.Tag != b.Tag ||
+	if a.Tag != b.Tag || a.Overlay != b.Overlay ||
 		a.Text != b.Text ||
 		a.Value != b.Value ||
 		a.Placeholder != b.Placeholder ||
