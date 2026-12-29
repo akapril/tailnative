@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -228,7 +229,7 @@ type gtkLib struct {
 	comboTextNew           func() uintptr
 	comboTextAppend        func(c uintptr, text string)
 	comboTextRemoveAll     func(c uintptr)
-	comboTextGetActiveText func(c uintptr) string
+	comboTextGetActiveText func(c uintptr) *byte
 	comboSetActive         func(c uintptr, idx int32)
 	progressBarNew         func() uintptr
 	progressSetFraction    func(p uintptr, frac float64)
@@ -243,14 +244,14 @@ type gtkLib struct {
 	menuItemSetSubmenu     func(item, sub uintptr)
 	clipboardGet           func(sel uintptr) uintptr
 	clipboardSetText       func(cb uintptr, text string, length int32)
-	clipboardWaitForText   func(cb uintptr) string
+	clipboardWaitForText   func(cb uintptr) *byte
 	cssProviderNew         func() uintptr
 	cssLoadFromData        func(p uintptr, data string, length int64, errPtr uintptr) int32
 	styleAddProvider       func(ctx, prov uintptr, prio uint32)
 	msgDialogNew           func(parent uintptr, flags uint32, msgType, btns int32, format, arg string) uintptr
 	dialogRun              func(dlg uintptr) int32
 	fileChooserNew         func(title string, parent uintptr, action int32, cancelText string, cancelResp int32, okText string, okResp int32, end uintptr) uintptr
-	fileChooserGetFilename func(fc uintptr) string
+	fileChooserGetFilename func(fc uintptr) *byte
 	fileChooserSetCurrName func(fc uintptr, name string)
 	dragDestSet            func(w uintptr, flags int32, targets uintptr, nTargets int32, actions int32)
 	selectionDataGetURIs   func(data uintptr) **byte
@@ -517,6 +518,7 @@ type gtkHost struct {
 	cbChange    uintptr
 	cbSubmit    uintptr
 	cbToggle    uintptr
+	cbSwitch    uintptr
 	cbBufChange uintptr
 	cbMenu      uintptr
 	cbWake      uintptr
@@ -1060,7 +1062,7 @@ func (h *gtkHost) initCallbacks() {
 		case "input":
 			val = gtk.entryGetText(widget)
 		case "select":
-			val = gtk.comboTextGetActiveText(widget)
+			val = gtkOwnedString(gtk.comboTextGetActiveText(widget))
 		}
 		activeGtkHost.inAction = true
 		emitted := activeGtkHost.host.emitEvent(name, Event{Name: name, Value: val})
@@ -1074,12 +1076,12 @@ func (h *gtkHost) initCallbacks() {
 			h.entryAction(h.refs[data], "submit")
 		}
 	})
-	h.cbToggle = purego.NewCallback(func(widget, data uintptr) {
+	toggle := func(widget, data uintptr) {
 		if activeGtkHost == nil || activeGtkHost.inAction {
 			return
 		}
 		ref, ok := activeGtkHost.refs[data]
-		if !ok {
+		if !ok || ref.widget != widget || ref.node.Disabled {
 			return
 		}
 		var checked bool
@@ -1101,7 +1103,11 @@ func (h *gtkHost) initCallbacks() {
 			_ = activeGtkHost.rerender()
 		}
 		activeGtkHost.inAction = false
-	})
+	}
+	h.cbToggle = purego.NewCallback(toggle)
+	// GtkSwitch::notify includes the GParamSpec before the reference ID.
+	// GtkCheckButton::toggled passes only the button and the ID.
+	h.cbSwitch = purego.NewCallback(func(widget, pspec, data uintptr) { toggle(widget, data) })
 	h.cbBufChange = purego.NewCallback(func(buf, data uintptr) {
 		if activeGtkHost == nil || activeGtkHost.inAction {
 			return
@@ -1246,7 +1252,12 @@ func gtkBufferText(buf uintptr) string {
 	var start, end gtkTextIter
 	gtk.textBufferGetBounds(buf, &start, &end)
 	// gtk_text_buffer_get_text transfers ownership, even for empty text.
-	p := gtk.textBufferGetText(buf, &start, &end, 1)
+	return gtkOwnedString(gtk.textBufferGetText(buf, &start, &end, 1))
+}
+
+// gtkOwnedString copies a transfer-full gchar* before releasing it. Borrowed
+// strings such as gtk_entry_get_text must keep their original ownership.
+func gtkOwnedString(p *byte) string {
 	if p == nil {
 		return ""
 	}
@@ -1947,7 +1958,7 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 		if n.Checked {
 			gtk.switchSetActive(w, 1)
 		}
-		gtk.signalConnectData(w, "notify::active", h.cbToggle, rid, 0, 0)
+		gtk.signalConnectData(w, "notify::active", h.cbSwitch, rid, 0, 0)
 		if n.Disabled {
 			gtk.widgetSetSensitive(w, 0)
 		}
@@ -2110,7 +2121,7 @@ func (h *gtkHost) pasteText() string {
 	if cb == 0 {
 		return ""
 	}
-	return gtk.clipboardWaitForText(cb)
+	return gtkOwnedString(gtk.clipboardWaitForText(cb))
 }
 
 func (h *gtkHost) runDialog(dlg uintptr) int32 {
@@ -2145,7 +2156,7 @@ func (h *gtkHost) pickFile(title string, dir bool) string {
 	resp := h.runDialog(dlg)
 	var out string
 	if resp == gtkResponseAccept {
-		out = gtk.fileChooserGetFilename(dlg)
+		out = gtkOwnedString(gtk.fileChooserGetFilename(dlg))
 	}
 	gtk.widgetDestroy(dlg)
 	return out
@@ -2159,7 +2170,7 @@ func (h *gtkHost) saveFile(title, defaultName string) string {
 	resp := h.runDialog(dlg)
 	var out string
 	if resp == gtkResponseAccept {
-		out = gtk.fileChooserGetFilename(dlg)
+		out = gtkOwnedString(gtk.fileChooserGetFilename(dlg))
 	}
 	gtk.widgetDestroy(dlg)
 	return out
@@ -2233,7 +2244,7 @@ func (h *gtkHost) detachSubWindow(id uintptr) {
 	h.dropRefs(&sw.refs)
 	for i, cur := range h.subWins {
 		if cur == sw {
-			h.subWins = append(h.subWins[:i], h.subWins[i+1:]...)
+			h.subWins = slices.Delete(h.subWins, i, i+1)
 			break
 		}
 	}

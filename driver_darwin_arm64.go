@@ -8,8 +8,10 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -852,8 +854,13 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 		return false
 	}
 	flags := objc.Send[uintptr](ev, selector("modifierFlags"))
-	if h.win != 0 {
-		if fr := send(h.win, "firstResponder"); fr != 0 {
+	// The key event may belong to a secondary window with its own editor.
+	win := send(ev, "window")
+	if win == 0 {
+		win = h.win
+	}
+	if win != 0 {
+		if fr := send(win, "firstResponder"); fr != 0 {
 			if objc.Send[bool](fr, selector("isKindOfClass:"), class("NSTextView")) ||
 				objc.Send[bool](fr, selector("isKindOfClass:"), class("NSTextField")) {
 				return false
@@ -1233,6 +1240,7 @@ func (h *darwinHost) openSubWindow(spec *subWindowSpec) {
 	}
 	content := send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, spec.width, spec.height})
 	send(win, "setContentView:", content)
+	release(content) // The window now owns the content view.
 	send(win, "center")
 	sw := &subWindow{
 		handle:  spec.handle,
@@ -1315,13 +1323,14 @@ func (h *darwinHost) detachSubWindow(sw *subWindow) {
 	}
 	for i, cur := range h.subWins {
 		if cur == sw {
-			h.subWins = append(h.subWins[:i], h.subWins[i+1:]...)
+			h.subWins = slices.Delete(h.subWins, i, i+1)
 			break
 		}
 	}
 	if sw.win != 0 {
 		send(sw.win, "setDelegate:", id(0))
-		release(sw.win)
+		// windowWillClose: runs before AppKit finishes closing the window.
+		send(sw.win, "autorelease")
 		sw.win = 0
 	}
 }
@@ -1621,12 +1630,11 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			drawAppleCanvas(b.view, n, "NSColor")
 		}
 	case "img":
-		if strings.HasPrefix(n.Src, "sf:") && prev.Style.TextColor != n.Style.TextColor {
-			var tint id
-			if n.Style.TextColor.Set {
-				tint = nsColor(n.Style.TextColor)
-			}
-			send(b.view, "setContentTintColor:", tint)
+		if prev.Src != n.Src {
+			setDarwinImage(b.view, n.Src)
+		}
+		if prev.Src != n.Src || prev.Style.TextColor != n.Style.TextColor {
+			tintDarwinImage(b.view, n)
 		}
 		if prev.Style != n.Style {
 			patchLayer(b.view, prev.Style, n.Style, n.H)
@@ -2058,22 +2066,8 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 	case "img":
 		iv := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame)
 		send(iv, "setImageScaling:", uintptr(0)) // NSImageScaleProportionallyDown
-		if strings.HasPrefix(n.Src, "sf:") {
-			symName := n.Src[3:]
-			img := send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns(symName), id(0))
-			if img != 0 {
-				send(iv, "setImage:", img)
-			}
-			if n.Style.TextColor.Set {
-				send(iv, "setContentTintColor:", nsColor(n.Style.TextColor))
-			}
-		} else if n.Src != "" {
-			img := send(send(class("NSImage"), "alloc"), "initWithContentsOfFile:", ns(n.Src))
-			if img != 0 {
-				send(iv, "setImage:", img)
-				release(img)
-			}
-		}
+		setDarwinImage(iv, n.Src)
+		tintDarwinImage(iv, n)
 		if n.Style.Radius > 0 || n.Style.Bg.Set || n.Style.BorderWidth > 0 {
 			applyLayer(iv, n.Style, n.H)
 		}
@@ -2166,17 +2160,46 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 	return b
 }
 
+// Always assign the new image, including nil on a missing file or a cleared
+// source. A reused cell must not display a previous record's image.
+func setDarwinImage(view id, src string) {
+	var img id
+	if strings.HasPrefix(src, "sf:") {
+		img = send(class("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:", ns(src[3:]), id(0))
+	} else if src != "" {
+		img = send(send(class("NSImage"), "alloc"), "initWithContentsOfFile:", ns(src))
+		defer release(img)
+	}
+	send(view, "setImage:", img)
+}
+
+func tintDarwinImage(view id, n *Node) {
+	var tint id
+	if strings.HasPrefix(n.Src, "sf:") && n.Style.TextColor.Set {
+		tint = nsColor(n.Style.TextColor)
+	}
+	send(view, "setContentTintColor:", tint)
+}
+
 type fontKey struct {
 	size   float64
 	weight int
 	mono   bool
 }
 
+// Keep frequently reused styles. Additional dynamic values use AppKit's
+// autoreleased objects without taking an extra process-lifetime retain.
+const (
+	darwinColorLimit = 512
+	darwinFontLimit  = 128
+)
+
 var (
 	colorCache       = map[Color]id{}
 	fontCache        = map[fontKey]id{}
 	attrKeyColor     id
-	attrKeyFont      id
+	fontMu           sync.Mutex
+	attrKeyFont      = sync.OnceValue(func() id { return send(ns("NSFont"), "retain") })
 	attrKeyPara      id
 	buttonCenterPara id
 )
@@ -2206,7 +2229,7 @@ func nsColor(c Color) id {
 		return cached
 	}
 	v := send(class("NSColor"), "colorWithSRGBRed:green:blue:alpha:", c.R, c.G, c.B, c.A)
-	if v != 0 {
+	if v != 0 && len(colorCache) < darwinColorLimit {
 		v = send(v, "retain")
 		colorCache[c] = v
 	}
@@ -2345,7 +2368,6 @@ func applyLayer(v id, s Style, viewH float64) {
 func applyButtonTitle(btn id, title string, s Style) {
 	if attrKeyColor == 0 {
 		attrKeyColor = send(ns("NSColor"), "retain")
-		attrKeyFont = send(ns("NSFont"), "retain")
 		attrKeyPara = send(ns("NSParagraphStyle"), "retain")
 		buttonCenterPara = send(class("NSMutableParagraphStyle"), "new")
 		send(buttonCenterPara, "setAlignment:", uintptr(1)) // NSTextAlignmentCenter
@@ -2356,7 +2378,7 @@ func applyButtonTitle(btn id, title string, s Style) {
 	}
 	dict := send(class("NSMutableDictionary"), "dictionaryWithCapacity:", uintptr(3))
 	send(dict, "setObject:forKey:", nsColor(fg), attrKeyColor)
-	send(dict, "setObject:forKey:", makeFont(s.FontSize, s.FontWeight, s.Mono), attrKeyFont)
+	send(dict, "setObject:forKey:", makeFont(s.FontSize, s.FontWeight, s.Mono), attrKeyFont())
 	send(dict, "setObject:forKey:", buttonCenterPara, attrKeyPara)
 	attr := send(send(class("NSAttributedString"), "alloc"), "initWithString:attributes:", ns(title), dict)
 	send(btn, "setAttributedTitle:", attr)
@@ -2364,6 +2386,9 @@ func applyButtonTitle(btn id, title string, s Style) {
 }
 
 func makeFont(size float64, weight int, mono bool) id {
+	// Text measurement can be requested concurrently with a UI render.
+	fontMu.Lock()
+	defer fontMu.Unlock()
 	key := fontKey{size: size, weight: weight, mono: mono}
 	if cached, ok := fontCache[key]; ok {
 		return cached
@@ -2384,7 +2409,7 @@ func makeFont(size float64, weight int, mono bool) id {
 	} else {
 		f = send(class("NSFont"), "systemFontOfSize:weight:", size, w)
 	}
-	if f != 0 {
+	if f != 0 && len(fontCache) < darwinFontLimit {
 		f = send(f, "retain")
 		fontCache[key] = f
 	}
@@ -2397,14 +2422,11 @@ func (macTextMeasurer) MeasureText(text string, fontSize float64, weight int, mo
 	if text == "" {
 		return TextMetrics{Height: fontSize * 1.42}
 	}
-	if attrKeyFont == 0 {
-		attrKeyFont = send(ns("NSFont"), "retain")
-	}
 	font := makeFont(fontSize, weight, mono)
 	if font == 0 {
 		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
 	}
-	dict := send(class("NSDictionary"), "dictionaryWithObject:forKey:", font, attrKeyFont)
+	dict := send(class("NSDictionary"), "dictionaryWithObject:forKey:", font, attrKeyFont())
 	limit := nsSize{w: 1e6, h: 1e6}
 	opts := uintptr(0)
 	if maxWidth > 0 {

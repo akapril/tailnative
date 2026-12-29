@@ -613,3 +613,40 @@ func TestWinStageCanvasStaysBehindReplacedControl(t *testing.T) {
 	state.Dialog = false
 	check()
 }
+
+// Window.Close uses DestroyWindow directly while the title-bar close button
+// enters through WM_CLOSE. Neither path may leave stale HWNDs for a later update.
+func TestWinSubWindowClosePaths(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	h := &winHost{host: New("main", 360, 220), hInst: inst, dpi: 96, wndProcCB: syscall.NewCallback(winWndProc),
+		byID: map[uint16]*winControl{}, byHwnd: map[uintptr]*winControl{}, fontCache: map[winFontKey]uintptr{}, brushCache: map[uint32]uintptr{}}
+	prev := activeWinHost
+	activeWinHost = h
+	defer func() { activeWinHost = prev }()
+	defer h.cleanupGDI()
+	if err := h.registerClasses(); err != nil {
+		t.Fatal(err)
+	}
+	for _, direct := range []bool{true, false} {
+		hwnd, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winClassName))), 0, wsOverlappedWindow, 0, 0, 300, 180, 0, 0, inst, 0)
+		if hwnd == 0 {
+			t.Fatal(err)
+		}
+		sw := &winSubWindow{handle: &Window{}, hwnd: hwnd, width: 300, height: 180, tpl: `<div><button>Close</button></div>`}
+		h.subWins = append(h.subWins, sw)
+		h.renderSubWindow(sw)
+		if len(h.byID) != 2 || len(h.byHwnd) != 2 {
+			t.Fatal("failed to mount secondary window")
+		}
+		if direct {
+			h.closeSubWindow(sw.handle)
+		} else {
+			procSendMessageW.Call(hwnd, wmClose, 0, 0)
+		}
+		if len(h.subWins) != 0 || len(h.byID) != 0 || len(h.byHwnd) != 0 || h.subWins[:1][0] != nil {
+			t.Fatalf("direct=%v: stale secondary window or native event bindings", direct)
+		}
+	}
+}

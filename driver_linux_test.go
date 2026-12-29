@@ -3,6 +3,8 @@
 package tailnative
 
 import (
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -844,5 +846,96 @@ func TestGTKTextareaStylesReachTextNode(t *testing.T) {
 	h.patchGtkRef(ref, &Node{Tag: "textarea"})
 	if css != "" {
 		t.Fatalf("removed style retained %q", css)
+	}
+}
+
+// Exercise the two native signal signatures. notify::active carries a
+// GParamSpec between the switch and user data, while toggled does not.
+func TestGTKNativeSwitchAndCheckbox(t *testing.T) {
+	if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		t.Skip("requires a GTK display")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := gtk.ensureLoaded(); err != nil {
+		t.Fatal(err)
+	}
+	var argc int32
+	if gtk.initCheck(&argc, nil) == 0 {
+		t.Fatal("no GTK display")
+	}
+	var events []Event
+	app := New("test", 340, 210)
+	app.On("switch", func(e Event) { events = append(events, e) })
+	app.On("box", func(e Event) { events = append(events, e) })
+	app.tpl = `<div><toggle on:toggle="switch"/><checkbox on:change="box"/></div>`
+	h := &gtkHost{host: app, width: 340, height: 210, nextRef: 1, refs: map[uintptr]*gtkWidgetRef{}, byNodeID: map[uint32]*gtkWidgetRef{}}
+	old := activeGtkHost
+	activeGtkHost = h
+	defer func() { activeGtkHost = old }()
+	h.initCallbacks()
+	h.mainWin = gtk.windowNew(gtkWindowTopLevel)
+	defer gtk.widgetDestroy(h.mainWin)
+	h.vbox = gtk.boxNew(gtkOrientationVert, 0)
+	gtk.containerAdd(h.mainWin, h.vbox)
+	if err := h.rerender(); err != nil {
+		t.Fatal(err)
+	}
+	first, second := h.refs[h.mainRefs[1]], h.refs[h.mainRefs[2]]
+	gtk.switchSetActive(first.widget, 1)
+	gtk.toggleSetActive(second.widget, 1)
+	gtk.switchSetActive(first.widget, 0)
+	if len(events) != 3 || events[0].Name != "switch" || !events[0].Checked || events[1].Name != "box" || !events[1].Checked || events[2].Name != "switch" || events[2].Checked {
+		t.Fatalf("unexpected signals: %+v", events)
+	}
+}
+
+func TestGTKDetachedWindowCollectible(t *testing.T) {
+	sw := &gtkSubWindow{refs: []uintptr{2}}
+	h := gtkHost{lifeJob: 1, subWins: []*gtkSubWindow{sw}, winRefs: map[uintptr]*gtkSubWindow{1: sw}, refs: map[uintptr]*gtkWidgetRef{2: {}}}
+	h.detachSubWindow(1)
+	if len(h.subWins) != 0 || len(h.winRefs) != 0 || len(h.refs) != 0 || h.subWins[:1][0] != nil {
+		t.Fatal("detached window or callbacks still reachable")
+	}
+}
+
+func TestGTKOwnedResults(t *testing.T) {
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	var storage []byte
+	var releases int
+	alloc := func(uintptr) *byte {
+		if storage != nil {
+			t.Fatal("previous string leaked")
+		}
+		storage = append([]byte("Demo 文件"), 0)
+		return &storage[0]
+	}
+	gtk = &gtkLib{
+		free: func(p *byte) {
+			if storage == nil || &storage[0] != p {
+				t.Fatal("unexpected release")
+			}
+			clear(storage)
+			storage = nil
+			releases++
+		},
+		atomIntern:             func(string, int32) uintptr { return 1 },
+		clipboardGet:           func(uintptr) uintptr { return 2 },
+		clipboardWaitForText:   alloc,
+		dialogRun:              func(uintptr) int32 { return gtkResponseAccept },
+		signalConnectData:      func(uintptr, string, uintptr, uintptr, uintptr, uint32) uint64 { return 1 },
+		widgetDestroy:          func(uintptr) {},
+		fileChooserNew:         func(string, uintptr, int32, string, int32, string, int32, uintptr) uintptr { return 3 },
+		fileChooserGetFilename: alloc,
+	}
+	h := gtkHost{lifeJob: 1}
+	for _, s := range []string{h.pasteText(), h.pickFile("Open", false), h.saveFile("Save", "")} {
+		if s != "Demo 文件" {
+			t.Fatalf("got %q after freeing", s)
+		}
+	}
+	if releases != 3 || gtkOwnedString(nil) != "" {
+		t.Fatal("release count", releases)
 	}
 }

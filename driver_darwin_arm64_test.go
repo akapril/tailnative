@@ -2,7 +2,11 @@
 
 package tailnative
 
-import "testing"
+import (
+	"github.com/ebitengine/purego"
+	"runtime"
+	"testing"
+)
 
 func TestCanPatchScrollLayerTransition(t *testing.T) {
 	unstyled, err := ParseHTML(`<div class="overflow-y-auto"><p>a</p></div>`, false)
@@ -338,5 +342,55 @@ func TestModifiedShortcuts(t *testing.T) {
 	app.OnKey("s", func(ev Event) { t.Fatal("modified event dispatched as plain") })
 	if h.emitModifiedShortcut("s", 1<<20) {
 		t.Fatal("menu shortcut consumed")
+	}
+}
+
+func TestDarwinDetachDropsClosedDocument(t *testing.T) {
+	w1, w2 := &subWindow{}, &subWindow{data: make([]byte, 4096)}
+	h := darwinHost{subWins: []*subWindow{w1, w2}}
+	original := h.subWins
+	h.detachSubWindow(w2)
+	if len(h.subWins) != 1 || h.subWins[0] != w1 || original[1] != nil {
+		t.Fatal("closed document retained by the secondary window list")
+	}
+}
+
+func TestDarwinDynamicStylesHaveBoundedOwnership(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		t.Fatal(err)
+	}
+	pool := send(class("NSAutoreleasePool"), "new")
+	defer send(pool, "drain")
+	for i := 0; i < 1024; i++ {
+		if nsColor(Color{R: float64(i) / 1024, B: 1, A: 1, Set: true}) == 0 || makeFont(10+float64(i)/64, 400, false) == 0 {
+			t.Fatal("missing style after reaching the cache limit")
+		}
+	}
+	if len(colorCache) > 512 || len(fontCache) > 128 {
+		t.Fatalf("unbounded style cache with %d colors and %d fonts", len(colorCache), len(fontCache))
+	}
+}
+
+func TestDarwinRebindImage(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		t.Fatal(err)
+	}
+	pool := send(class("NSAutoreleasePool"), "new")
+	defer send(pool, "drain")
+	view := send(send(class("NSImageView"), "alloc"), "initWithFrame:", rect{0, 0, 24, 24})
+	defer release(view)
+	h := &darwinHost{}
+	b := &widgetBinding{view: view, node: &Node{Tag: "img"}}
+	patch := func(src string) id { h.patch(b, &Node{Tag: "img", Src: src}); return send(view, "image") }
+	first := patch("sf:star")
+	if second := patch("sf:heart"); first == 0 || second == 0 || first == second {
+		t.Fatal("image not updated in place")
+	}
+	if patch("") != 0 || patch("sf:star") == 0 || patch("/nonexistent/tailnative.png") != 0 {
+		t.Fatal("stale image after empty or invalid source")
 	}
 }

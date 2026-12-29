@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -916,6 +917,17 @@ func (h *winHost) clearBitmaps() {
 }
 
 func (h *winHost) clearControls(list []*winControl) {
+	h.forgetControls(list)
+	// DestroyWindow recursively destroys children. Never call it again
+	// on a child handle that the OS could already have recycled.
+	for _, c := range list {
+		if c.parent == nil && c.hwnd != 0 {
+			procDestroyWindow.Call(c.hwnd)
+		}
+	}
+}
+
+func (h *winHost) forgetControls(list []*winControl) {
 	for _, c := range list {
 		if h.drag.control == c {
 			h.releasePointer()
@@ -924,9 +936,6 @@ func (h *winHost) clearControls(list []*winControl) {
 		delete(h.byID, c.id)
 		if c.nodeID > 0 {
 			delete(h.byNodeID, c.nodeID)
-		}
-		if c.hwnd != 0 {
-			procDestroyWindow.Call(c.hwnd)
 		}
 	}
 }
@@ -1825,11 +1834,11 @@ func (h *winHost) setSubWindowTitle(handle *Window, title string) {
 }
 
 func (h *winHost) detachSubWindow(sw *winSubWindow) {
-	h.clearControls(sw.ctrls)
+	h.forgetControls(sw.ctrls)
 	sw.ctrls = nil
 	for i, cur := range h.subWins {
 		if cur == sw {
-			h.subWins = append(h.subWins[:i], h.subWins[i+1:]...)
+			h.subWins = slices.Delete(h.subWins, i, i+1)
 			break
 		}
 	}
@@ -2554,14 +2563,13 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return 0
 		}
 	case wmClose:
-		if sw := h.findSubByHwnd(hwnd); sw != nil {
-			h.detachSubWindow(sw)
-			procDestroyWindow.Call(hwnd)
-			return 0
-		}
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		// Both WM_CLOSE and a programmatic Window.Close reach WM_DESTROY.
+		if sw := h.findSubByHwnd(hwnd); sw != nil {
+			h.detachSubWindow(sw)
+		}
 		if c := h.drag.control; c != nil && c.hwnd == hwnd {
 			h.releasePointer()
 		}

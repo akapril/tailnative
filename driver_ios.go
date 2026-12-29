@@ -632,19 +632,11 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 			drawAppleCanvas(b.view, n, "UIColor")
 		}
 	case "img":
-		if old.Style.TextColor != n.Style.TextColor {
-			iosSend(b.view, "setTintColor:", uiColor(n.Style.TextColor))
-		}
 		if old.Src != n.Src {
-			if strings.HasPrefix(n.Src, "sf:") {
-				if img := iosSend(iosClass("UIImage"), "systemImageNamed:", iosNS(n.Src[3:])); img != 0 {
-					iosSend(b.view, "setImage:", img)
-				}
-			} else if n.Src != "" {
-				if img := iosSend(iosClass("UIImage"), "imageWithContentsOfFile:", iosNS(n.Src)); img != 0 {
-					iosSend(b.view, "setImage:", img)
-				}
-			}
+			setIOSImage(b.view, n.Src)
+		}
+		if old.Src != n.Src || old.Style.TextColor != n.Style.TextColor {
+			tintIOSImage(b.view, n)
 		}
 	default:
 		if b.pan != 0 {
@@ -895,20 +887,8 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 	case "img":
 		iv := iosSend(iosSend(iosClass("UIImageView"), "alloc"), "initWithFrame:", frame)
 		iosSend(iv, "setContentMode:", uiViewContentModeScaleAspectFit)
-		if strings.HasPrefix(n.Src, "sf:") {
-			img := iosSend(iosClass("UIImage"), "systemImageNamed:", iosNS(n.Src[3:]))
-			if img != 0 {
-				iosSend(iv, "setImage:", img)
-			}
-			if n.Style.TextColor.Set {
-				iosSend(iv, "setTintColor:", uiColor(n.Style.TextColor))
-			}
-		} else if n.Src != "" {
-			img := iosSend(iosClass("UIImage"), "imageWithContentsOfFile:", iosNS(n.Src))
-			if img != 0 {
-				iosSend(iv, "setImage:", img)
-			}
-		}
+		setIOSImage(iv, n.Src)
+		tintIOSImage(iv, n)
 		v = iv
 	default:
 		if n.Style.ScrollY {
@@ -1016,6 +996,25 @@ func applyIOSInputStyle(tf iosID, n *Node, dark bool) {
 		iosSend(tf, "setBorderStyle:", uiTextBorderStyleRoundedRect)
 	}
 	iosSend(tf, "setTextColor:", iosLabelColor(st.TextColor))
+}
+
+func setIOSImage(view iosID, src string) {
+	var img iosID
+	if strings.HasPrefix(src, "sf:") {
+		img = iosSend(iosClass("UIImage"), "systemImageNamed:", iosNS(src[3:]))
+	} else if src != "" {
+		img = iosSend(iosClass("UIImage"), "imageWithContentsOfFile:", iosNS(src))
+	}
+	// Assign nil on an invalid or empty source to clear reused cells.
+	iosSend(view, "setImage:", img)
+}
+
+func tintIOSImage(view iosID, n *Node) {
+	var tint iosID
+	if strings.HasPrefix(n.Src, "sf:") {
+		tint = uiColor(n.Style.TextColor)
+	}
+	iosSend(view, "setTintColor:", tint)
 }
 
 func iosLabelColor(c Color) iosID {
