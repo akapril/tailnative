@@ -220,3 +220,23 @@ func TestOptionalDragFeedback(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentAndCanvasBindings(t *testing.T) {
+	if !looksLikeTemplate(`<canvas value="{{.Drawing}}"/>`) {
+		t.Fatal("standalone canvas in a Go template was skipped")
+	}
+	handlers := map[string]bool{"go": true}
+	for i, src := range []string{
+		`<ui-markdown id="article"/>`,
+		`<ui-rich-text id="notes" on:link="go"/>`,
+		`<ui-canvas id="chart"/>`,
+		`<ui-rich-text id="notes" on:link="unknown"/>`,
+		`<button on:click="">missing</button>`,
+		`<canvas><input/></canvas>`,
+	} {
+		got := checkTemplate("report.html", src, handlers)
+		if (i < 3) != (len(got) == 0) {
+			t.Fatalf("%d: %+v", i, got)
+		}
+	}
+}

@@ -30,7 +30,7 @@ var allowedTags = map[string]bool{
 	"h1": true, "h2": true, "h3": true, "p": true, "span": true, "label": true,
 	"input": true, "textarea": true, "button": true,
 	"checkbox": true, "toggle": true, "select": true,
-	"progress": true, "img": true,
+	"progress": true, "img": true, "canvas": true,
 }
 
 var (
@@ -202,7 +202,8 @@ func checkDir(dir string, defs ...component.Definition) ([]finding, error) {
 }
 
 func looksLikeTemplate(s string) bool {
-	return strings.Contains(s, "<ui-") || strings.Contains(s, "<div") || strings.Contains(s, "<section") ||
+	return strings.Contains(s, "<ui-") || strings.Contains(s, "<canvas") ||
+		strings.Contains(s, "<div") || strings.Contains(s, "<section") ||
 		strings.Contains(s, "on:click=") || strings.Contains(s, "on:change=") ||
 		strings.Contains(s, "on:toggle=") || strings.Contains(s, "on:submit=")
 }
@@ -263,6 +264,10 @@ func checkTemplate(file, src string, handlers map[string]bool, defs ...component
 			out = append(out, finding{file: file, msg: fmt.Sprintf("unsupported tag <%s>", n.Tag)})
 		}
 		for ev, name := range n.Events {
+			// A document with no link handler emits disabled link buttons.
+			if ev == "click" && name == "" && n.Tag == "button" && n.Type == "rich-link" {
+				continue
+			}
 			// DragHandle and SortableList can omit hover feedback entirely.
 			if ev == "dragover" && name == "" && n.Tag == "div" && n.Type == "drag-source" {
 				continue
