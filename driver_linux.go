@@ -130,8 +130,8 @@ type gtkLib struct {
 	textViewGetBuffer      func(tv uintptr) uintptr
 	textViewSetWrapMode    func(tv uintptr, mode int32)
 	textBufferSetText      func(buf uintptr, text string, length int32)
-	textBufferGetText      func(buf uintptr, start, end uintptr, hidden int32) string
-	textBufferGetBounds    func(buf uintptr, start, end uintptr)
+	textBufferGetText      func(buf uintptr, start, end *gtkTextIter, hidden int32) *byte
+	textBufferGetBounds    func(buf uintptr, start, end *gtkTextIter)
 	textBufferGetInsert    func(buf uintptr) uintptr
 	textBufferGetIterMark  func(buf, iter, mark uintptr)
 	textBufferGetIterOff   func(buf, iter uintptr, offset int32)
@@ -759,10 +759,7 @@ func (h *gtkHost) initCallbacks() {
 			return
 		}
 		if name := ref.events["change"]; name != "" {
-			// GtkTextIter is 80 bytes on Linux 64-bit; stack-allocate two zeroed iters.
-			var startIter, endIter [16]uint64
-			gtk.textBufferGetBounds(buf, uintptr(unsafe.Pointer(&startIter)), uintptr(unsafe.Pointer(&endIter)))
-			txt := gtk.textBufferGetText(buf, uintptr(unsafe.Pointer(&startIter)), uintptr(unsafe.Pointer(&endIter)), 1)
+			txt := gtkBufferText(buf)
 			activeGtkHost.inAction = true
 			activeGtkHost.host.emitEvent(name, Event{Name: name, Value: txt})
 			activeGtkHost.inAction = false
@@ -890,18 +887,31 @@ func absFloat(v float64) float64 {
 	return v
 }
 
+// GtkTextIter is opaque and 80 bytes on 64-bit GTK 3.
+type gtkTextIter [16]uint64
+
+func gtkBufferText(buf uintptr) string {
+	var start, end gtkTextIter
+	gtk.textBufferGetBounds(buf, &start, &end)
+	// gtk_text_buffer_get_text transfers ownership, even for empty text.
+	p := gtk.textBufferGetText(buf, &start, &end, 1)
+	if p == nil {
+		return ""
+	}
+	defer gtk.free(p)
+	return goCString(p)
+}
+
 func goCString(ptr *byte) string {
 	if ptr == nil {
 		return ""
 	}
-	var b []byte
-	for _, ch := range unsafe.Slice(ptr, 4096) {
-		if ch == 0 {
-			break
-		}
-		b = append(b, ch)
+	// GTK strings are NUL-terminated. Copy only the actual UTF-8 bytes.
+	n := 0
+	for *(*byte)(unsafe.Add(unsafe.Pointer(ptr), n)) != 0 {
+		n++
 	}
-	return string(b)
+	return string(unsafe.Slice(ptr, n))
 }
 
 func decodeFileURI(uri string) string {
@@ -1195,10 +1205,7 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 		}
 	case "textarea":
 		if ref.buf != 0 && (old.Value != n.Value || n.Events["change"] != "") {
-			var startIter, endIter [16]uint64
-			gtk.textBufferGetBounds(ref.buf, uintptr(unsafe.Pointer(&startIter)), uintptr(unsafe.Pointer(&endIter)))
-			cur := gtk.textBufferGetText(ref.buf, uintptr(unsafe.Pointer(&startIter)), uintptr(unsafe.Pointer(&endIter)), 1)
-			if cur != n.Value {
+			if gtkBufferText(ref.buf) != n.Value {
 				gtk.textBufferSetText(ref.buf, n.Value, -1)
 			}
 		}

@@ -41,7 +41,7 @@ func release(obj id) {
 type widgetBinding struct {
 	view          id
 	extra         id // progress fill layer, badge label, textarea NSTextView, or scroll NSScrollView
-	doc           id // document view for virtualized ScrollY containers
+	doc           id // document view for ScrollY containers
 	virtual       bool
 	dark          bool
 	vFirst, vLast int
@@ -1162,18 +1162,9 @@ func canPatch(b *widgetBinding, n *Node) bool {
 		if b.virtual != (len(n.Children) > virtualScrollThreshold) {
 			return false
 		}
-		if b.virtual {
-			return true
-		}
 	}
-	if len(b.kids) != len(n.Children) {
-		return false
-	}
-	for i := range b.kids {
-		if !canPatch(b.kids[i], n.Children[i]) {
-			return false
-		}
-	}
+	// Children reconcile independently. A changing list must not remount a
+	// search field or an editor elsewhere in the window.
 	return true
 }
 
@@ -1242,10 +1233,14 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			setFieldColor(tf, n.Style.TextColor)
 		}
 	case "input":
-		// Avoid overwriting focused text field during live typing.
-		first := send(h.win, "firstResponder")
-		if first != b.view && send(b.view, "currentEditor") == 0 {
-			if prev.Value != n.Value {
+		// A focused field has a shared NSTextView editor. Preserve selection
+		// and marked text for echoed input, but honor an explicit model reset.
+		if prev.Value != n.Value {
+			if editor := send(b.view, "currentEditor"); editor != 0 {
+				if str(send(editor, "string")) != n.Value {
+					send(editor, "setString:", ns(n.Value))
+				}
+			} else {
 				send(b.view, "setStringValue:", ns(n.Value))
 			}
 		}
@@ -1412,11 +1407,52 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				return
 			}
 		}
+		h.patchChildren(b, n.Children)
 	}
+}
 
-	for i := range b.kids {
-		h.patch(b.kids[i], n.Children[i])
+func (h *darwinHost) patchChildren(b *widgetBinding, children []*Node) {
+	// Most updates only change text, styles or frames.
+	same := len(b.kids) == len(children)
+	if same {
+		for i, k := range b.kids {
+			if !canPatch(k, children[i]) {
+				same = false
+				break
+			}
+		}
 	}
+	if same {
+		for i, k := range b.kids {
+			h.patch(k, children[i])
+		}
+		return
+	}
+	matched, used := matchChildren(len(b.kids), func(i int) *Node { return b.kids[i].node }, children)
+	for i, j := range matched {
+		if j >= 0 && !canPatch(b.kids[j], children[i]) {
+			matched[i], used[j] = -1, false
+		}
+	}
+	for j, k := range b.kids {
+		if !used[j] {
+			h.unmountBinding(k)
+		}
+	}
+	parent := b.view
+	if b.doc != 0 {
+		parent = b.doc
+	}
+	next := make([]*widgetBinding, len(children))
+	for i, j := range matched {
+		if j < 0 {
+			next[i] = h.mount(parent, children[i])
+			continue
+		}
+		next[i] = b.kids[j]
+		h.patch(next[i], children[i])
+	}
+	b.kids = next
 }
 
 func (h *darwinHost) unmountBinding(b *widgetBinding) {
@@ -1766,9 +1802,9 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 			docH = max(n.H, docH+n.Style.PadBottom)
 			doc := send(send(h.flippedClass, "alloc"), "initWithFrame:", rect{0, 0, n.W, docH})
 			send(sv, "setDocumentView:", doc)
+			b.doc = doc
 			if len(n.Children) > virtualScrollThreshold {
 				b.virtual = true
-				b.doc = doc
 				b.kids = make([]*widgetBinding, len(n.Children))
 				first, last := visibleRange(n.Children, 0, n.H, virtualScrollOverscan)
 				b.vFirst, b.vLast = first, last

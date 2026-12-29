@@ -214,3 +214,55 @@ func TestGTKContainerBackgroundAddedByPatch(t *testing.T) {
 		t.Errorf("want one GTK background handler through theme changes, got %d", draws)
 	}
 }
+
+func TestGTKTextBufferPatchReleasesEveryRead(t *testing.T) {
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	for _, body := range []string{"", strings.Repeat("笔记🌲\n", 1024) + "末尾"} {
+		var reads, frees int
+		var native []byte
+		var writes []string
+		gtk = &gtkLib{
+			textBufferGetBounds: func(uintptr, *gtkTextIter, *gtkTextIter) {},
+			textBufferGetText: func(_ uintptr, _, _ *gtkTextIter, _ int32) *byte {
+				reads++
+				native = append([]byte(body), 0)
+				return &native[0]
+			},
+			free: func(p *byte) {
+				if p != &native[0] {
+					t.Fatal("freed a different buffer")
+				}
+				clear(native)
+				frees++
+			},
+			textBufferSetText: func(_ uintptr, value string, _ int32) { writes = append(writes, value) },
+		}
+		if got := gtkBufferText(2); got != body || frees != 1 {
+			t.Fatalf("expected an independent copy of %d bytes, got %d bytes and %d frees", len(body), len(got), frees)
+		}
+		ref := &gtkWidgetRef{node: &Node{Tag: "textarea"}, widget: 1, buf: 2}
+		h := gtkHost{}
+		for _, next := range []string{body, body + "!"} {
+			h.patchGtkRef(ref, &Node{Tag: "textarea", Value: next, Events: map[string]string{"change": "edit"}})
+			if reads != frees {
+				t.Fatalf("textarea read %d buffers and freed %d", reads, frees)
+			}
+		}
+		if reads != 3 || len(writes) != 1 || writes[0] != body+"!" {
+			t.Errorf("expected to replace only changed text, got %d reads, %d writes", reads, len(writes))
+		}
+	}
+}
+
+func TestGTKTextBufferMissingResult(t *testing.T) {
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	gtk = &gtkLib{
+		textBufferGetBounds: func(uintptr, *gtkTextIter, *gtkTextIter) {},
+		textBufferGetText:   func(uintptr, *gtkTextIter, *gtkTextIter, int32) *byte { return nil },
+	}
+	if gtkBufferText(2) != "" {
+		t.Fatal("a missing result should leave no text to copy or free")
+	}
+}

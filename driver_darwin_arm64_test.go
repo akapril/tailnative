@@ -83,3 +83,35 @@ func TestDarwinThemePatchCompatibility(t *testing.T) {
 		}
 	}
 }
+
+// A search result count change must not replace the search field or a sibling
+// editor. Keep this test independent of an AppKit window and a display server.
+func TestDarwinBranchChangeRetainsParent(t *testing.T) {
+	old := &Node{Tag: "div", Children: []*Node{{Tag: "input", ID: "query"}, {Tag: "div", Key: "row"}}}
+	b := &widgetBinding{node: old, kids: []*widgetBinding{{node: old.Children[0]}, {node: old.Children[1]}}}
+	next := &Node{Tag: "div", Children: []*Node{{Tag: "input", ID: "query"}}}
+	if !canPatch(b, next) {
+		t.Fatal("removing a sibling forced a parent remount")
+	}
+	field := b.kids[0]
+	h := &darwinHost{}
+	h.patch(b, next)
+	if len(b.kids) != 1 || b.kids[0] != field {
+		t.Fatal("lost search binding")
+	}
+}
+
+func TestDarwinKeyedBranchesReuseSurvivingBindings(t *testing.T) {
+	old := &Node{Tag: "div", Children: []*Node{{Tag: "div", Key: "a"}, {Tag: "div", Key: "b"}, {Tag: "div", Key: "c"}}}
+	a, b, c := &widgetBinding{node: old.Children[0]}, &widgetBinding{node: old.Children[1]}, &widgetBinding{node: old.Children[2]}
+	root := &widgetBinding{node: old, kids: []*widgetBinding{a, b, c}}
+	next := &Node{Tag: "div", Children: []*Node{{Tag: "div", Key: "c"}, {Tag: "div", Key: "a"}}}
+	if !canPatch(root, next) {
+		t.Fatal("keyed child changes should be local")
+	}
+	h := &darwinHost{}
+	h.patch(root, next)
+	if len(root.kids) != 2 || root.kids[0] != c || root.kids[1] != a || c.node != next.Children[0] || a.node != next.Children[1] {
+		t.Fatal("surviving children lost their bindings")
+	}
+}

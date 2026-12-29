@@ -102,6 +102,52 @@ func visibleChildren(n *Node) []*Node {
 	return out
 }
 
+// matchChildren maps each new child to its previous index or -1. AppKit
+// keeps its own native bindings but shares this identity policy.
+func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int, []bool) {
+	// Index keyed old children by (Tag, Key).
+	keyedOld := map[string]int{}
+	usedOld := make([]bool, oldCount)
+	for i := range oldCount {
+		ok := oldAt(i)
+		if ok.Key != "" {
+			keyedOld[ok.Tag+"\x00"+ok.Key] = i
+		}
+	}
+
+	matchedOld := make([]int, len(nextKids))
+	for i := range matchedOld {
+		matchedOld[i] = -1
+	}
+
+	// Pass 1: match keyed children by (Tag, Key).
+	for i, nk := range nextKids {
+		if nk.Key == "" {
+			continue
+		}
+		if oi, ok := keyedOld[nk.Tag+"\x00"+nk.Key]; ok && !usedOld[oi] {
+			if oldAt(oi).Style.ScrollY == nk.Style.ScrollY {
+				matchedOld[i] = oi
+				usedOld[oi] = true
+			}
+		}
+	}
+
+	// Pass 2: match unkeyed children positionally when Tag & ScrollY match.
+	for i, nk := range nextKids {
+		if nk.Key != "" || i >= oldCount || usedOld[i] {
+			continue
+		}
+		ok := oldAt(i)
+		if ok.Key == "" && ok.Tag == nk.Tag && ok.Style.ScrollY == nk.Style.ScrollY {
+			matchedOld[i] = i
+			usedOld[i] = true
+		}
+	}
+
+	return matchedOld, usedOld
+}
+
 func (r *Reconciler) diffNode(old *ReconciledNode, next *Node, parentID uint32, ops *[]PatchOp) *ReconciledNode {
 	if !nodeEqual(old.Node, next) {
 		*ops = append(*ops, PatchOp{
@@ -123,44 +169,7 @@ func (r *Reconciler) diffNode(old *ReconciledNode, next *Node, parentID uint32, 
 		return newRN
 	}
 
-	// Index keyed old children by (Tag, Key).
-	keyedOld := map[string]int{}
-	usedOld := make([]bool, len(oldKids))
-	for i, ok := range oldKids {
-		if ok.Node.Key != "" {
-			keyedOld[ok.Node.Tag+"\x00"+ok.Node.Key] = i
-		}
-	}
-
-	matchedOld := make([]int, len(nextKids))
-	for i := range matchedOld {
-		matchedOld[i] = -1
-	}
-
-	// Pass 1: match keyed children by (Tag, Key).
-	for i, nk := range nextKids {
-		if nk.Key == "" {
-			continue
-		}
-		if oi, ok := keyedOld[nk.Tag+"\x00"+nk.Key]; ok && !usedOld[oi] {
-			if oldKids[oi].Node.Style.ScrollY == nk.Style.ScrollY {
-				matchedOld[i] = oi
-				usedOld[oi] = true
-			}
-		}
-	}
-
-	// Pass 2: match unkeyed children positionally when Tag & ScrollY match.
-	for i, nk := range nextKids {
-		if nk.Key != "" || i >= len(oldKids) || usedOld[i] {
-			continue
-		}
-		ok := oldKids[i]
-		if ok.Node.Key == "" && ok.Node.Tag == nk.Tag && ok.Node.Style.ScrollY == nk.Style.ScrollY {
-			matchedOld[i] = i
-			usedOld[i] = true
-		}
-	}
+	matchedOld, usedOld := matchChildren(len(oldKids), func(i int) *Node { return oldKids[i].Node }, nextKids)
 
 	// Emit removals first so stale views/IDs are cleared before inserts/reuses.
 	for oi, ok := range oldKids {
