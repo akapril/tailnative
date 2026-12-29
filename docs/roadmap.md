@@ -50,6 +50,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Exercise [data tables](datatable.md) with 10,000 in-memory rows, stable selection across pages, sortable columns and ten rows per view.
 - [x] Use [TreeView and Tabs](navigation.md) in [Workbench](../examples/07-workbench/) with live filtering, independent drafts and per-document file conflict checks.
 - [x] Add [Dialog, Toast, Popover and ContextMenu](overlays.md) with shared placement, guarded actions and a [desktop inbox](../examples/08-inbox/).
+- [x] Deliver [DatePicker](datepicker.md), [ComboBox, AutoComplete and MultiSelect](choice.md) in [Planner](../examples/09-planner/) with paged results, desktop input bindings and local validation.
+- [ ] Verify Planner on Windows with IME composition. Run the full picker workflow on Android and iOS, including keyboard insets and compact windows.
 - [ ] Verify overlay interactions on Windows and iOS devices. Test screen-reader focus, outside-click dismissal and scrolling anchors.
 - [ ] Check screen-reader announcements for selected tabs, tree depth and disclosure changes. Verify touch interaction on compact devices.
 - [ ] Verify table and form accessibility with screen readers, including sort state, selection and validation messages. Check compact layouts and touch interaction on devices.

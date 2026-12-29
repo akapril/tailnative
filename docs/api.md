@@ -26,6 +26,12 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Date and choice fields
+
+[DatePicker](datepicker.md) stores a single ISO date. [ComboBox, AutoComplete and MultiSelect](choice.md) use a shared `choice.Model` with different selection policies. Use stable option IDs, give each picker its own model and bind `View()` to its template. [Planner](../examples/09-planner/) shows how to keep one panel open at a time and validate the committed values.
+
+Nested pickers use [anchored popovers](overlays.md#panel-placement) with `portal="root"`. The panel leaves the form layout and opens above its owning dialog. On desktop, bind `on:up`, `on:down`, `on:submit` and `on:escape` directly on a single-line editor. Each event carries editor text in `Event.Value`. Window shortcuts apply outside the editor. `Headless.Send` accepts the same event names without the `on:` prefix.
+
 ### In-window panels and notifications
 
 [Dialog, Toast, Popover and ContextMenu](overlays.md) expand to native controls. Keep these components at the root child level. Use `overlay.State` to open one panel, select an enabled action and expire a toast with `app.Dispatch`. Bind `on:contextmenu` on a button and read its `Event.Value`. Use `Headless.Send(id, "contextmenu", Event{})` to test that binding. See the [Inbox workflow](../examples/08-inbox/).
@@ -58,7 +64,7 @@ Native hooks run on the host UI thread. Keep them short. Custom shells can call 
 
 | Method | Purpose |
 | --- | --- |
-| `On(name string, fn Handler) *App` | Handle `on:click`, `on:contextmenu` (buttons), `on:change`, `on:toggle`, `on:submit`. |
+| `On(name string, fn Handler) *App` | Handle `on:click`, `on:contextmenu` (buttons), `on:change`, `on:toggle`, `on:submit` and desktop input keys. |
 | `OnKey(key string, fn Handler) *App` | Window keyboard shortcut (ignored when `input`/`textarea` has focus). |
 | `OnKeyWhen(key string, active func() bool, fn Handler) *App` | Conditional window shortcut; unconsumed when `active()` returns `false`. |
 | `OnGlobalKey(spec string, fn func()) *App` | System-wide hotkey (macOS Carbon `RegisterEventHotKey`, no Accessibility permission). |
@@ -84,7 +90,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | --- |
 | `div`, `section` | Flex/grid container; supports `overflow-y-auto` and `on:click`. |
 | `h1`, `h2`, `h3`, `p`, `span`, `label` | Text & pill badges; supports `truncate`, `align`, `on:click`. |
-| `input` | Single-line text; `type="password"`, `placeholder`, `value`, `disabled`, `on:change`, `on:submit`. |
+| `input` | Single-line text; `type="password"`, `placeholder`, `value`, `disabled`, `on:change`, `on:submit`. Desktop also supports `on:up`, `on:down`, `on:escape`. |
 | `textarea` | Multiline text; `value`, `placeholder`, `disabled`, `on:change`. |
 | `button` | `value`, `disabled`, `on:click`, `on:contextmenu`. |
 | `checkbox`, `toggle` | `checked`, `disabled`, `on:toggle` / `on:change`. |
@@ -105,6 +111,10 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [Calendar](datepicker.md) and [choice](choice.md) models | Go | Go | Go | Go | Go |
+| Nested picker popovers | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test with sample frames | UIKit build |
+| Input `on:up`, `on:down`, `on:escape` | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Tap controls | Tap controls |
+| [Planner](../examples/09-planner/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [Overlay widgets](overlays.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test | UIKit build |
 | Button `on:contextmenu` | Right-click or Control-click | `WM_CONTEXTMENU` | Right-click | Long press | Long press (build only) |
 | [Inbox](../examples/08-inbox/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |

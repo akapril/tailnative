@@ -58,7 +58,9 @@ func main() {
 
 ## Panel placement
 
-Place each panel as a **direct child of a non-scrolling root** inside a conditional. Give every widget and trigger a unique, stable ID. The layout engine positions panels after the content, so opening one leaves the original row heights and flex widths intact. A visible dialog takes priority. The panel width and height are clamped inside the window with an eight-unit margin. Keep controls compact enough for the smallest target screen. Long menus need a shorter action list or an app-specific scrolling view.
+By default, place each panel as a **direct child of a non-scrolling root** inside a conditional. Give every widget and trigger a unique, stable ID. The layout engine positions panels after the content, so opening one leaves the original row heights and flex widths intact. A visible dialog takes priority. The panel width and height are clamped inside the window with an eight-unit margin. Keep controls compact enough for the smallest target screen. Long menus need a shorter action list or an app-specific scrolling view.
+
+A nested field can emit a `<div overlay="popover" portal="root" anchor="field-id">`. The parser moves the panel to the end of the root and keeps the trigger in place. A hidden, transparent or disabled ancestor suppresses the panel. If the trigger belongs to a visible dialog, its popover stays enabled above the dialog. Use unique IDs and keep the trigger outside scrolling content for reliable anchoring. [DatePicker](datepicker.md) and the [choice widgets](choice.md) set this attribute automatically.
 
 For popovers and menus pass the trigger's ID as `anchor`. The panel prefers the lower left edge of that control and can align to the right edge or open above. Missing anchors and anchors below a native scroll container fall back to the window center. Menus follow their triggering controls.
 

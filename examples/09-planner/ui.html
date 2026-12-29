@@ -1,0 +1,73 @@
+<div class="flex-col bg-[#f5f4f0] dark:bg-[#10141e]">
+  <div class="h-19 px-7 flex-row items-center gap-3 bg-[#272c40] dark:bg-[#1c2030]">
+    <div class="w-10 h-10 rounded-xl bg-[#ffb493] flex-col p-2 gap-1">
+      <div class="h-1.5 rounded-sm bg-[#633733]"></div>
+      <div class="flex-1 flex-row gap-1">
+        <div class="w-2.5 h-full rounded-sm bg-[#633733]"></div>
+        <div class="flex-1 h-full rounded-sm bg-[#f57857]"></div>
+      </div>
+    </div>
+    <h1 class="text-xl text-white font-bold">活动筹备</h1>
+    <span class="text-sm text-[#bcaea9] font-semibold">PLANNER</span>
+    <div class="flex-1"></div>
+    <span class="text-sm text-[#dedeea]">编辑部  /  工作坊</span>
+    <div class="h-5 w-[1px] bg-[#50566a]"></div>
+    <span class="h-7 w-22 rounded-full font-medium text-sm text-center {{if .Saved}}text-[#a4f3d1] bg-[#25504f]{{else}}text-[#ffd5b7] bg-[#59423e]{{end}}">{{if .Saved}}已保存{{else}}本地草稿{{end}}</span>
+  </div>
+  <div class="flex-1 flex-row gap-5 p-6">
+    <div class="flex-1 h-full rounded-2xl bg-white dark:bg-slate-900 p-7 gap-4">
+      <div class="h-9 items-center flex-row">
+        <h2 class="flex-1 text-xl font-bold text-slate-900 dark:text-white">活动信息</h2>
+        <button id="reset" class="w-20 h-8 text-sm bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 rounded-lg" on:click="reset">清空表单</button>
+      </div>
+      <ui-form-field label="活动主题" error="{{.TopicError}}" error-id="err-topic" class="h-21 gap-1">
+        <ui-auto-complete id="topic" data=".Topic" placeholder="输入主题或选择建议" clear-label="清空" close-label="完成" empty-label="可直接保留自填主题"
+          on:query="topicQuery" on:action="topicAction" on:select="pick" on:up="topicUp" on:down="topicDown" on:submit="topicSubmit" on:escape="escape"/>
+      </ui-form-field>
+      <ui-form-field label="活动日期" error="{{.DateError}}" error-id="err-date" class="h-21 gap-1">
+        <ui-date-picker id="date" data=".Date" placeholder="选择日期" today-label="今天" clear-label="清除"
+          on:toggle="dateToggle" on:prev="datePrev" on:next="dateNext" on:select="datePick" on:today="dateToday" on:clear="dateClear"/>
+      </ui-form-field>
+      <ui-form-field label="活动场地" error="{{.RoomError}}" error-id="err-room" class="h-21 gap-1">
+        <ui-combo-box id="room" data=".Room" placeholder="选择场地" clear-label="清空" close-label="完成" search-label="输入场地名或拼音" empty-label="没有匹配的场地"
+          on:query="roomQuery" on:action="roomAction" on:select="pick" on:up="up" on:down="down" on:submit="submit" on:escape="escape"/>
+      </ui-form-field>
+      <ui-form-field label="参与者   ·   最多 3 人" error="{{.PeopleError}}" error-id="err-people" class="h-21 gap-1">
+        <ui-multi-select id="people" data=".People" placeholder="选择参与者" search-label="输入姓名、拼音或部门" clear-label="清空" close-label="完成" empty-label="没有匹配的成员" limit-label="已选满 3 人，可取消已选成员"
+          on:query="peopleQuery" on:action="peopleAction" on:select="pick" on:up="up" on:down="down" on:submit="submit" on:escape="escape"/>
+      </ui-form-field>
+      <div class="flex-1"></div>
+      <button id="save" class="h-11 rounded-xl bg-[#373955] text-white font-semibold text-base dark:bg-[#565b8c]" on:click="save">保存安排</button>
+    </div>
+    <div class="w-96 h-full rounded-2xl bg-[#ffe2cf] dark:bg-[#392d33] p-7 gap-5">
+      <div class="h-8 flex-row items-center">
+        <span class="flex-1 text-sm font-bold text-[#9e482d] dark:text-[#ffc5a8]">活动预览</span>
+        <span class="text-xs font-semibold text-[#9e482d] dark:text-[#ffc5a8]">WORKSHOP</span>
+      </div>
+      <div class="flex-row h-23 items-center gap-4">
+        <span class="w-22 h-22 rounded-xl bg-[#fffcf7] text-[#bf4b27] text-center text-3xl font-bold dark:bg-[#52383c] dark:text-[#ffb494]">{{.Day}}</span>
+        <div class="flex-1 justify-center gap-2">
+          <span class="text-xl font-semibold text-[#482d2b] dark:text-[#ffede3]">{{.Month}}</span>
+          <span class="text-base text-[#985036] dark:text-[#ffb494]">{{.Weekday}}</span>
+        </div>
+      </div>
+      <div class="h-[1px] bg-[#eabda9] dark:bg-[#69454a]"></div>
+      <h2 id="summary" class="text-2xl font-bold truncate h-9 text-[#382529] dark:text-white">{{if .Topic.Label}}{{.Topic.Label}}{{else}}主题待定{{end}}</h2>
+      <span id="place" class="text-base text-[#86442e] dark:text-[#ffc8b0]">{{if .Room.Label}}{{.Room.Label}}{{else}}场地待定{{end}}</span>
+      <div class="flex-1"></div>
+      <span class="text-sm font-semibold text-[#86442e] dark:text-[#ffc8b0]">参与者    {{.Count}} / 3</span>
+      <div class="h-10 flex-row gap-2 items-center">
+        {{range .People.Selected}}
+          <span id="guest-{{.ID}}" key="guest-{{.ID}}" class="w-23 h-9 text-sm font-semibold rounded-full text-center bg-[#fff6ef] text-[#704134] dark:bg-[#564047] dark:text-white">{{.Label}}</span>
+        {{end}}
+        {{if not .People.Selected}}<span class="text-sm text-[#86442e] dark:text-[#ffc8b0]">尚未添加参与者</span>{{end}}
+      </div>
+      <div class="h-[1px] bg-[#eabda9] dark:bg-[#69454a]"></div>
+      <p class="text-sm whitespace-pre-wrap text-[#86442e] dark:text-[#ffc8b0]">仅保存一份本地安排，不会预订场地或发送邀请。</p>
+    </div>
+  </div>
+  <div class="h-11 px-6 flex-row items-center gap-2 bg-white dark:bg-slate-900">
+    <span id="status" class="flex-1 text-sm truncate {{if .Failed}}text-rose-700 dark:text-rose-400{{else}}text-slate-600 dark:text-slate-300{{end}}">{{if .Status}}{{.Status}}{{else}}可按姓名、拼音或关键词搜索。{{end}}</span>
+    <span class="text-sm text-slate-500 dark:text-slate-300">↑ ↓  选择     Enter  确认     Esc  关闭</span>
+  </div>
+</div>

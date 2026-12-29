@@ -22,6 +22,8 @@ Key `RenderNode` fields:
 | `ev` | `map[string]string` | Event bindings (`click`, `contextmenu`, `change`, `submit`, `toggle`). |
 | `ch` | `[]RenderNode` | Visible children (hidden nodes are stripped). |
 
+[DatePicker](datepicker.md) and [choice widgets](choice.md) expand into existing controls. Compile templates before calling `mobile.Session`. The Go layout moves each nested panel to the root. Android places the active picker above its owning dialog and blocks background controls. Use tap targets for navigation and dismissal. Arrow and Escape bindings target desktop editors. The [protocol tests](../mobile/pickers_test.go) cover all four fields at 360 × 740. The Pixel 6a renderer test uses sample frames to check touches, focus and editing.
+
 Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
 
 ## 2. Android (`mobile/android/TailNativeView.java`)

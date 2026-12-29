@@ -63,6 +63,19 @@ CGO_ENABLED=0 go run ./examples/08-inbox
   <img src="docs/screenshots/inbox-dialog.png" alt="Archiving a selected letter in the Inbox desktop app">
 </picture>
 
+## Plan a workshop
+
+[Planner](examples/09-planner/) combines a [DatePicker](docs/datepicker.md) with [ComboBox, AutoComplete and MultiSelect](docs/choice.md). Search for a room with `south`, accept a suggested topic or type your own, and choose up to three people. Save one local plan and reopen it in the same app.
+
+```sh
+CGO_ENABLED=0 go run ./examples/09-planner
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/planner-people.png">
+  <img src="docs/screenshots/planner-calendar.png" alt="Choosing a workshop date in Planner with the live preview on the right">
+</picture>
+
 ## Reuse native components
 
 [Triage](examples/05-triage/ui.html) uses five optional widgets for search, paging, field labels, badges and empty states. Supply a [Go component library](docs/components.md) to the app to add your own tags, attributes and slots. Definitions expand into ordinary templates when loaded. A state update only needs the usual render pass.

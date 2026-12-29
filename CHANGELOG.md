@@ -5,6 +5,8 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [DatePicker](docs/datepicker.md) and [ComboBox, AutoComplete and MultiSelect](docs/choice.md) add calendar bounds, keyword search, free text and ordered selections. [Planner](examples/09-planner/) uses all four in a validated desktop form with local storage.
+- Anchored popovers can open from nested fields and dialogs using `portal="root"`. Single-line desktop editors support opt-in `on:up`, `on:down` and `on:escape` bindings.
 - [Dialog, Toast, Popover and ContextMenu](docs/overlays.md) with a shared Go model and an [offline inbox](examples/08-inbox/). Button context actions support right-click on desktops and long press on mobile.
 - [TreeView and Tabs](docs/navigation.md) with ancestor-aware filtering, paged navigation, bounded tab display and protection for modified tabs.
 - [Workbench](examples/07-workbench/), a native desktop example with independent drafts and conflict-aware local saves.

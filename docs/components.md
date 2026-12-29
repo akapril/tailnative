@@ -43,7 +43,7 @@ func main() {
 }
 ```
 
-Use `widgets.All().Compile` for the full set. For smaller builds, register just the definitions you need in a `component.Library`. The table, form, tree, tab and overlay constructors each return a new definition with independent defaults. Treat the exported definitions as read-only. `widgets.All()` returns a fresh copy including the defaults maps. Register the compiler before opening any windows.
+Use `widgets.All().Compile` for the full set. For smaller builds, register just the definitions you need in a `component.Library`. The table, form, tree, tab, overlay and picker constructors each return a new definition with independent defaults. Treat the exported definitions as read-only. `widgets.All()` returns a fresh copy including the defaults maps. Register the compiler before opening any windows.
 
 | Component | Required attributes | Children and behavior |
 | --- | --- | --- |
@@ -51,6 +51,10 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | `widgets.Field` · `ui-field` | `label` | Place an input, select or other control in the default slot. The caller owns its ID and events. |
 | `widgets.Search` · `ui-search` | `on:change`, `on:submit`, `on:clear` | Bind `value` to the query. Return and the search button use the same submit handler. Read the current query from the model. |
 | `widgets.Pager` · `ui-pager` | `label`, `on:prev`, `on:next` | Set `prev-disabled` and `next-disabled` at page boundaries. The default slot precedes the page label. |
+| [`widgets.DatePicker()`](datepicker.md) · `ui-date-picker` | `id`, `on:toggle`, `on:prev`, `on:next`, `on:select`, `on:today`, `on:clear` | Bind a `datepicker.View` at `.Date`. Selections carry an ISO date such as `2028-02-29`. |
+| [`widgets.ComboBox()`](choice.md) · `ui-combo-box` | `id`, `on:query`, `on:action`, `on:select` | Bind `.Combo` to a `choice.View`. Search text leaves the committed option intact. |
+| [`widgets.AutoComplete()`](choice.md) · `ui-auto-complete` | `id`, `on:query`, `on:action`, `on:select` | Bind `.Auto`. The single-line editor accepts a suggestion or keeps free text. |
+| [`widgets.MultiSelect()`](choice.md) · `ui-multi-select` | `id`, `on:query`, `on:action`, `on:select` | Bind `.Multi`. Toggle IDs across pages and optionally limit the number of selections. |
 | [`widgets.Dialog()`](overlays.md#dialog) · `ui-dialog` | `id`, `title`, `on:cancel`, `on:confirm` | Blocks background controls. Use the default slot for the body and `disabled` for the confirm button. |
 | [`widgets.Toast()`](overlays.md#toast) · `ui-toast` | `id`, `message`, `on:close` | A bottom notification with an optional action slot. |
 | [`widgets.Popover()`](overlays.md#popover) · `ui-popover` | `id`, `anchor`, `title`, `on:close` | Place controls in the default slot beside an anchor. |
@@ -60,6 +64,8 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | [`widgets.DataTable()`](datatable.md) · `ui-data-table` | `id`, `on:sort`, `on:toggle`, `on:all`, `on:open`, `on:prev`, `on:next` | Set `data` to the path of a `datatable.View` (default `.Table`). The default slot sits on the left of the footer. The `navigation` slot sits beside the page controls. |
 | [`widgets.FormField()`](form.md) · `ui-form-field` | `label`, `error` | Place a control in the default slot. Bind `error` to a message and optionally set `error-id`. The label, control and error keep their positions while typing. |
 | `widgets.EmptyState` · `ui-empty-state` | `title`, `description` | Supply an optional `actions` slot with a button. |
+
+All four pickers accept `data` to override the default view path. List editors also support [input key bindings](choice.md#events). The [Planner template](../examples/09-planner/ui.html) places each picker inside a form field.
 
 See [basic widgets](../widgets/widgets.go), [data entry widgets](../widgets/data.go) and the [Inventory template](../examples/06-inventory/ui.html). A component expands to native nodes with their existing semantics. Give each interactive instance a distinct ID. Pass a stable key to the root element of a repeated component. The caller owns state, event handlers and updates.
 
