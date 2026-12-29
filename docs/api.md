@@ -26,6 +26,17 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Documents, editing and drawing
+
+Register the definitions individually with `component.Library` or use `widgets.All()`. [Ink](../examples/13-ink/) combines the four widgets in one local report.
+
+| API | Result |
+| --- | --- |
+| [`richtext.Layout(blocks, width)`](richtext.md) | A measured, read-only `richtext.View` for `ui-rich-text`. |
+| [`markdown.Parse(source)` and `markdown.Layout(source, width)`](richtext.md) | Blocks or a measured view for `ui-markdown`. A link emits its target through `on:link`. |
+| [`codeeditor.New(source)`](codeeditor.md) | An editor with `Input`, `Action`, `GoTo`, `Text` and `View`. A separate read-only page highlights Go tokens. |
+| [`canvas.Scene.Encode()`](canvas.md) | The validated drawing for a canvas value. `canvas.Decode` checks the whole frame. |
+
 ### Commands and local drag and drop
 
 [CommandPalette and ShortcutManager](commands.md) use command IDs. Bind `commandpalette.Palette.View()` to the panel and register `shortcut.Manager.Bind` once before `App.Run`. Use named scopes to suspend board shortcuts while a panel is open. `Mod+K` maps to Cmd+K on macOS and Ctrl+K on Windows and Linux. Desktop command inputs request focus on creation. The editor handles arrow keys, Return and Escape through its own input bindings.
@@ -114,6 +125,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | `checkbox`, `toggle` | `checked`, `disabled`, `on:toggle` / `on:change`. |
 | `select` | `options="A\|B\|C"` (or newline-separated), `value`, `disabled`, `on:change`. |
 | `progress` | `progress="0..100"`; track via `bg-*`, fill via `text-*`. |
+| [`canvas`](canvas.md) | Drawing leaf. Bind the C1 scene to `value` and give it a viewport. The intrinsic size is 240 × 144. |
 | `img` | Local file path or `sf:<symbol>` (SF Symbols on macOS). |
 
 ## Tailwind Subset
@@ -129,6 +141,10 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [RichText and Markdown](richtext.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Go protocol tests | Go protocol tests and UIKit build |
+| [CodeEditor](codeeditor.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Go protocol tests | Go protocol tests and UIKit build |
+| [Canvas](canvas.md) | Core Graphics and shape layers | GDI build | Cairo pixel tests under Xvfb (arm64) | Pixel 6a renderer pixel tests | UIKit build |
+| [Ink](../examples/13-ink/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [CommandPalette](commands.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Go protocol tests | Go protocol tests and UIKit build |
 | [ShortcutManager](commands.md) window bindings | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Tap actions | Tap actions |
 | [DragDrop and SortableList](dragdrop.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer with sample frames | UIKit build |

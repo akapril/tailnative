@@ -1,0 +1,57 @@
+<div class="bg-[#f1f2f5] dark:bg-[#11151f]">
+  <div class="h-17 flex-row items-center gap-3 px-6 bg-white dark:bg-[#1b2130]">
+    <div class="h-9 w-9 rounded-lg bg-[#304b99] items-center justify-center gap-1">
+      <div class="w-5 h-1 rounded-sm bg-[#ffba79]"></div>
+      <div class="w-5 h-1 rounded-sm bg-white"></div>
+      <div class="w-3 h-1 rounded-sm bg-[#86e4d3]"></div>
+    </div>
+    <span class="text-2xl font-bold text-[#172b52] dark:text-slate-100">Ink</span>
+    <span class="flex-1 text-sm text-slate-500 dark:text-slate-300">简报编辑室</span>
+    <button id="article" value="article" on:click="document" class="h-9 w-27 text-sm font-medium rounded-lg {{if .Data}}bg-[#f1f3f7] dark:bg-[#30394c] text-slate-600 dark:text-slate-300{{else}}bg-[#e3eafa] dark:bg-[#334876] text-[#294895] dark:text-[#d3e2ff]{{end}}">文稿 .md</button>
+    <button id="series" value="series" on:click="document" class="h-9 w-27 text-sm font-medium rounded-lg {{if .Data}}bg-[#e3eafa] dark:bg-[#334876] text-[#294895] dark:text-[#d3e2ff]{{else}}bg-[#f1f3f7] dark:bg-[#30394c] text-slate-600 dark:text-slate-300{{end}}">数据 .go</button>
+    <button id="save" on:click="save" disabled="{{.SaveDisabled}}" class="w-28 h-9 font-semibold text-sm rounded-lg bg-[#304b99] text-white dark:bg-[#476acc]">保存简报</button>
+  </div>
+  <div class="flex-1 flex-row px-6 py-5 gap-5">
+    <div class="flex-1 h-full p-4 gap-3 rounded-2xl bg-white dark:bg-[#1b2130]">
+      <div class="h-9 flex-row items-center gap-2">
+        <span class="text-lg font-semibold text-slate-800 dark:text-white">{{if .Data}}series.go{{else}}report.md{{end}}</span>
+        <span class="flex-1 text-right text-xs text-slate-500 dark:text-slate-300">{{if .Data}}仅解析 7 个整数，代码不会执行{{else}}Markdown 源文稿{{end}}</span>
+      </div>
+      <div key="source-{{.Document}}" class="flex-1">
+        <ui-code-editor id="code" on:change="edit" on:action="editorAction" on:query="query" on:replacement="replacement" on:line="line"
+          active-class="h-8 rounded-md text-xs bg-[#304b99] text-white dark:bg-[#476acc]" preview-label="高亮" edit-label="编辑"
+          editor-class="font-mono text-base rounded-xl bg-[#f6f7fa] dark:bg-[#141a26] text-slate-800 dark:text-slate-100 p-3"/>
+      </div>
+    </div>
+    <div class="w-129 h-full bg-white dark:bg-[#1b2130] rounded-2xl p-5 gap-3">
+      <div class="h-6 flex-row items-center">
+        <span class="text-sm font-semibold text-[#304b99] dark:text-[#b0c8ff]">简报预览</span>
+        <span class="flex-1 text-right text-xs text-slate-500 dark:text-slate-300">FIELD NOTES　 /　 07</span>
+      </div>
+      <div id="paper" class="flex-1 overflow-y-auto">
+        <ui-markdown id="doc" on:link="link" text-class="text-[#394b62] dark:text-slate-200"
+          bold-class="text-[#192f4c] dark:text-white" quote-class="bg-[#eef2fc] dark:bg-[#25334c]"
+          link-class="rounded-md bg-[#e2eafb] text-[#304b99] dark:bg-[#304469] dark:text-[#c8daff]"
+          code-class="rounded bg-[#e3f5ef] text-[#156451] dark:bg-[#1b433f] dark:text-[#99e8d1]"/>
+      </div>
+      <div class="h-55 gap-1 px-3 py-3 items-center rounded-xl bg-[#182535]">
+        <div class="w-112 h-8 items-center flex-row">
+          <span class="flex-1 font-semibold text-sm text-white">步道访问量　·　周一至周日</span>
+          <button id="chart" on:click="chart" class="h-8 w-23 font-medium rounded-lg text-xs text-[#a1ebdb] bg-[#294051]">{{if .Bars}}切换折线{{else}}切换柱状{{end}}</button>
+        </div>
+        <ui-canvas id="plot" class="w-112 h-32 bg-[#182535]"/>
+        <div class="h-6 flex-row items-center w-112">
+          {{range .Values}}<span class="w-16 h-6 text-center font-mono text-sm text-[#d5e4f3]">{{.}}</span>{{end}}
+        </div>
+      </div>
+      <ui-rich-text id="figures" data=".Summary" on:link="link"
+        link-class="rounded-md bg-[#e3f5ef] text-[#156451] dark:bg-[#1b433f] dark:text-[#99e8d1]"
+        code-class="rounded bg-[#e3f5ef] text-[#156451] dark:bg-[#1b433f] dark:text-[#99e8d1]"/>
+    </div>
+  </div>
+  <div class="h-12 px-6 gap-4 flex-row items-center bg-white dark:bg-[#1b2130]">
+    <span class="font-medium text-sm text-[#304b99] dark:text-[#bbd2ff]">{{if .Clean}}暂无更改{{else}}草稿未保存{{end}}</span>
+    <span id="status" class="flex-1 text-sm truncate {{if .Invalid}}text-rose-600 dark:text-rose-400{{else if .Failed}}text-rose-600 dark:text-rose-400{{else}}text-slate-500 dark:text-slate-300{{end}}">{{if .Status}}{{.Status}}{{else}}切换文稿和数据会保留编辑记录，请在关闭前保存。{{end}}</span>
+    <span class="text-xs text-slate-500 dark:text-slate-300">本地简报　·　7 天</span>
+  </div>
+</div>

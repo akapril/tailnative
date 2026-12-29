@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="indigo" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#4c6fca"/><stop offset="1" stop-color="#1a3274"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#304563"/><stop offset="1" stop-color="#101f35"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="112" width="824" height="824" rx="188" fill="#142456"/>
+  <rect x="100" y="90" width="824" height="824" rx="188" fill="url(#indigo)"/>
+  <rect x="226" y="242" width="570" height="538" rx="64" fill="#21376d"/>
+  <rect x="226" y="218" width="570" height="538" rx="64" fill="url(#page)"/>
+  <rect x="294" y="290" width="330" height="60" rx="14" fill="#ffba79"/>
+  <rect x="294" y="392" width="220" height="36" rx="10" fill="#ecf1ff"/>
+  <path d="M305 656l137-108 113 49 153-135" fill="none" stroke="#7ce2cf" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="708" cy="462" r="51" fill="#192c46"/>
+  <circle cx="708" cy="462" r="35" fill="#ffba79"/>
+</svg>

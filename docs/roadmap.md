@@ -36,7 +36,7 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [ ] Align safe-area, Dynamic Type and DPI scaling across the five drivers.
 - [ ] Declarative `transition` flags mapped to `CALayer` / `ViewPropertyAnimator` / `UIView.animate`.
 - [ ] Default accessibility labels/roles/focus order and resilient error boundaries (preserve last valid UI frame).
-- [ ] Optional minimal `<canvas>` command stream for charts and custom drawings.
+- [x] Add a bounded [Canvas](canvas.md) command stream for lines, filled rectangles and ellipses with five native renderers.
 
 ### P4 — Application workflows
 - [x] Share [Go component libraries](components.md) with attributes, default and named slots, event forwarding, and load-time expansion.
@@ -52,6 +52,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Use [TreeView and Tabs](navigation.md) in [Workbench](../examples/07-workbench/) with live filtering, independent drafts and per-document file conflict checks.
 - [x] Add [Dialog, Toast, Popover and ContextMenu](overlays.md) with shared placement, guarded actions and a [desktop inbox](../examples/08-inbox/).
 - [x] Deliver [DatePicker](datepicker.md), [ComboBox, AutoComplete and MultiSelect](choice.md) in [Planner](../examples/09-planner/) with paged results, desktop input bindings and local validation.
+- [x] Edit a local report with [RichText and Markdown](richtext.md), [CodeEditor](codeeditor.md) and [Canvas](canvas.md) in [Ink](../examples/13-ink/). Verify the desktop editing and save workflow on macOS and Linux arm64, and Canvas pixels on Android.
+- [ ] Exercise drawing and editor input on Windows and iOS hardware. Verify compact editor layouts and IME composition on phones.
 - [x] Use [CommandPalette and ShortcutManager](commands.md) alongside [DragDrop and SortableList](dragdrop.md) in [Queue](../examples/12-queue/). Verify schedule edits, keyboard commands, undo and reopening on macOS and Linux arm64.
 - [ ] Verify dragging and command input on Windows hardware and a compact touch layout on iOS. Evaluate scroll-aware targets and edge scrolling separately.
 - [x] Build [Proof](../examples/11-proof/) with [AppShell and Toolbar](shell.md), [Sidebar and Breadcrumb](sidebar.md) and [SplitPane](splitpane.md). Preserve drafts across navigation and persist the layout with the document.

@@ -51,6 +51,10 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | `widgets.Field` · `ui-field` | `label` | Place an input, select or other control in the default slot. The caller owns its ID and events. |
 | `widgets.Search` · `ui-search` | `on:change`, `on:submit`, `on:clear` | Bind `value` to the query. Return and the search button use the same submit handler. Read the current query from the model. |
 | `widgets.Pager` · `ui-pager` | `label`, `on:prev`, `on:next` | Set `prev-disabled` and `next-disabled` at page boundaries. The default slot precedes the page label. |
+| [`widgets.RichText()`](richtext.md) · `ui-rich-text` | `id` | Bind `.Rich` to a measured view of styled runs. Optional `on:link` receives the target. |
+| [`widgets.Markdown()`](richtext.md) · `ui-markdown` | `id` | Bind `.Markdown` to the view from `markdown.Layout`. Omit `on:link` to disable links. |
+| [`widgets.CodeEditor()`](codeeditor.md) · `ui-code-editor` | `id`, `on:change`, `on:action`, `on:query`, `on:replacement`, `on:line` | Bind `.Editor` to `doc.View()` and refresh after edits. Allow 500 × 440 logical units. |
+| [`widgets.Canvas()`](canvas.md) · `ui-canvas` | `id` | Bind `.Canvas` to an encoded scene. Default size is `h-36 w-full`. |
 | [`widgets.CommandPalette()`](commands.md) · `ui-command-palette` | `id`, `on:query`, `on:select`, `on:action`, `on:up`, `on:down`, `on:submit`, `on:escape` | Bind `.Palette`. Search and choose commands in a modal panel. |
 | [`widgets.DragHandle()`](dragdrop.md) · `ui-drag-handle` | `id`, `value`, `on:drop` | Dedicated grip with optional `on:dragover` feedback. |
 | [`widgets.DropTarget()`](dragdrop.md) · `ui-drop-target` | `id`, `value`, `on:drop` | Wrap target content. Use the same drop handler as the source. |

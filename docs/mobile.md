@@ -10,7 +10,7 @@ Key `RenderNode` fields:
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `t` | `string` | Tag (`div`, `h1`–`h3`, `p`, `span`, `label`, `button`, `input`, `textarea`, `select`, `toggle`, `checkbox`, `progress`, `img`). |
+| `t` | `string` | Tag (`div`, `h1`–`h3`, `p`, `span`, `label`, `button`, `input`, `textarea`, `select`, `toggle`, `checkbox`, `progress`, `img`, `canvas`). |
 | `tx`, `v`, `ph`, `ty`, `op`, `src` | `string` | Text, value, placeholder, input type, select options, image path. |
 | `ck`, `dis` | `bool` | Checked and disabled states. |
 | `pr` | `float64` | Progress percentage (`0..100`). |
@@ -25,6 +25,12 @@ Key `RenderNode` fields:
 [DatePicker](datepicker.md) and [choice widgets](choice.md) expand into existing controls. Compile templates before calling `mobile.Session`. The Go layout moves each nested panel to the root. Android places the active picker above its owning dialog and blocks background controls. Use tap targets for navigation and dismissal. Arrow and Escape bindings target desktop editors. The [protocol tests](../mobile/pickers_test.go) cover all four fields at 360 × 740. The Pixel 6a renderer test uses sample frames to check touches, focus and editing.
 
 Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
+
+### Documents and drawings
+
+Compile [RichText and Markdown](richtext.md) into native text and button nodes. Measure at the available content width, from 96 to 4096 logical units, and rebuild the view after width changes. Link targets travel as button values. Validate them before navigation. [CodeEditor](codeeditor.md) uses a multiline field, controls and a separate preview. Its default toolbar needs a 500 × 440 area. Use a wider layout or a custom toolbar on narrow screens.
+
+A [Canvas](canvas.md) leaf uses `t="canvas"` and carries its complete C1 stream in `v`. Keep the node identity stable across updates. Clearing the value or sending an invalid frame removes the drawing. A size change refits the scene. The Android renderer uses a native view and UIKit uses shape layers. [Protocol tests](../mobile/content_test.go) cover document and editor updates. The [Android test activity](../mobile/android/testdata/overlay/src/TailNativeActivity.java) checks drawing pixels independently of the desktop Ink example.
 
 ### Commands and local drag and drop
 

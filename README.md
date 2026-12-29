@@ -24,6 +24,19 @@ CGO_ENABLED=0 go run ./examples/05-triage demo
 
 The CLI can preview a JSON plan and reject a saved review if the board or proposed result has changed. The window, CLI and [headless tests](examples/05-triage/ui_test.go) all use the [same Go actions](examples/05-triage/model.go). See the [review screen](docs/screenshots/triage-review.png), [CLI walkthrough](examples/05-triage/README.md) and [API examples](docs/actions.md).
 
+## Edit a report and chart
+
+[Ink](examples/13-ink/) shows a [Markdown preview and a RichText summary](docs/richtext.md) next to a [native editor](docs/codeeditor.md). Change the heading, follow **编辑图表数据**, then change `36` to `99`. The [Canvas](docs/canvas.md) chart and daily mean update as you type. Switch to **高亮** for the Go token preview. Choose **保存简报** before closing to keep the report.
+
+```sh
+CGO_ENABLED=0 go run ./examples/13-ink
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ink-code.png">
+  <img src="docs/screenshots/ink.png" alt="Ink on macOS with a Markdown report, live preview and a chart of daily visits">
+</picture>
+
 ## Rearrange a conference schedule
 
 [Queue](examples/12-queue/) lets you [drag sessions](docs/dragdrop.md) between a waiting area and a live schedule. Open the [command palette](docs/commands.md) with Cmd+K on macOS or Ctrl+K on Windows and Linux. Search for **demo**, press Enter and drag the new session to the top. The start times update as you reorder the day. Choose **保存排程** before closing.

@@ -5,6 +5,8 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [RichText and Markdown](docs/richtext.md) lay out native labels, styled runs and link buttons. [CodeEditor](docs/codeeditor.md) adds search, replacement, line operations, history and a separate Go token preview.
+- [Canvas](docs/canvas.md) draws lines, rectangles and ellipses with native APIs on five platforms. [Ink](examples/13-ink/) combines all four components in a desktop report editor with a live chart and conflict checks on save.
 - [CommandPalette and ShortcutManager](docs/commands.md) support searchable commands, scoped bindings, platform-specific modifier labels and a desktop editor that takes focus on opening.
 - [DragDrop and SortableList](docs/dragdrop.md) add local drag handles, drop targets, hover feedback, ordered rows with step buttons and `Headless.Drop`. [Queue](examples/12-queue/) uses all four features for conference scheduling and local undo.
 - [AppShell and Toolbar](docs/shell.md), [Sidebar and Breadcrumb](docs/sidebar.md) and [SplitPane](docs/splitpane.md) support a resizable workspace with hierarchical navigation, grouped actions and a native divider. [Proof](examples/11-proof/) combines them in a local magazine cover editor.
@@ -29,6 +31,7 @@ All notable changes to TailNative are recorded here.
 - **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- GTK3 multiline fields apply the requested font, padding and dark theme colors to the text area.
 - macOS now dispatches modifier combinations to registered window shortcuts while preserving text editing shortcuts.
 - Column layouts use the capped child width for center and end alignment. This keeps a narrow preview centered as its pane grows.
 - Android preserves the full scroll extent when a large native list mounts only its first rows. Win32 positions newly patched children relative to the current scroll offset.
