@@ -7,8 +7,7 @@ on:
 
 jobs:
   macos:
-    # Match the Apple Silicon host used for the local AppKit checks.
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -83,6 +82,9 @@ jobs:
           go test -c -o "$RUNNER_TEMP/ios.test" .
           mkdir -p "$RUNNER_TEMP/ios-components"
           go test -c -o "$RUNNER_TEMP/ios-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./chart ./graph ./diagram ./nodeeditor ./mobile
+      - name: Verify UIKit controls on an isolated iPhone simulator
+        timeout-minutes: 12
+        run: bash examples/ios-hello/testdata/native/simulator.sh
 
   linux:
     runs-on: ubuntu-latest

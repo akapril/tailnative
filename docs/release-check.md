@@ -1,6 +1,6 @@
 # Local checks for v0.4.0
 
-Checked on 2026-12-29 against the local changes following `f07eb74`. This is an unreleased working tree assessment. Hosted CI, native Windows interaction and an iPhone run of this revision remain outstanding.
+The local measurements below cover `acc096c` on 2026-12-29. Its [four hosted platform jobs](https://github.com/akapril/tailnative/actions/runs/52463315700) passed. Later commits add the repeatable Win32 and UIKit checks described below. See [CI](https://github.com/akapril/tailnative/actions/workflows/ci.yml) for the result on each revision.
 
 ## What to try
 
@@ -24,11 +24,30 @@ Run `CGO_ENABLED=0 go run ./examples/15-gallery` from the repository root. The [
 | --- | --- |
 | macOS arm64 | AppKit exercised all 38 previews in both themes, including template view and reset. Native clicks and editing covered the chart, dialogs, toast undo, popover, context menu, command search and fields. The bundled Gallery passed ad hoc signature verification and reached `READY`. |
 | Linux arm64 | GTK3 under Xvfb started and exited all 38 examples in both themes, 76 runs in total. Interactions included sorting, paging, list scrolling, tree selection, date and choice controls, error correction, canceling a dialog, template inspection and search. Linux amd64 was cross-built. |
-| Windows amd64 and arm64 | Cross-builds and vet passed. The amd64 test executables compiled. Native controls, window teardown, scaled displays and IME behavior need a Windows run. |
+| Windows amd64 and arm64 | Cross-builds and vet passed. The amd64 test executables compiled. For native controls and window teardown, see the later Win32 job. Scaled displays and IME behavior need a separate desktop run. |
 | Android arm64 | An isolated renderer test app passed on Pixel 6a and was uninstalled. Hello and TailNotes APKs built and passed signature verification. Gallery itself targets desktops. |
 | iOS arm64 | Built the unsigned Hello app and compiled host tests with the iPhone SDK. Image clearing was also checked with a test double. Physical-device testing is pending for this revision. |
 
 An AppKit stress probe changed styles over 1,800 cycles. Before the cache change it retained 28,800 color entries and 1,800 font entries. After the change those counts stayed within 512 and 128. In a separate fixed-style run, resident memory was 76,944 KiB at cycle 300 and 80,080 KiB at cycle 3,600. The recorded binding counts returned to one root view, zero clip observers and zero secondary windows. The run does not establish a constant memory footprint.
+
+## Repeating native UI checks
+
+On a Windows desktop, run the following PowerShell commands to exercise the Win32 message loop. The test reorders two fields, verifies the native selection, focus and text, switches ordinary and secure edit controls, then closes four secondary windows. The CI job requires the named test to pass and rejects a skip.
+
+```powershell
+$env:CGO_ENABLED = '0'
+$env:GOWORK = 'off'
+$env:TN_WINDOWS_NATIVE = '1'
+go test -count=1 -timeout=60s -v -run '^TestWindowsNativeUI$' .
+```
+
+On Apple Silicon with Xcode and a compatible iOS simulator runtime, use the following command. It creates a temporary iPhone 13 simulator, runs [28 checks](../examples/ios-hello/testdata/native/verify.py) on UIKit controls in the Hello example, verifies the exact trace and deletes that simulator on exit.
+
+```sh
+bash examples/ios-hello/testdata/native/simulator.sh
+```
+
+The probe exercises text edits, cursor retention, image replacement and clearing, secure input, stale events, submit, toggling and reset. A Go overlay adds test bindings without changing the production driver. For a device build, run `bash examples/ios-hello/testdata/native/build.sh iphoneos` and sign the resulting test bundle with its own development profile. Pass the app path and its `Documents/tn-probe.txt` to `verify.py`. These tests deliver events directly to native controls. Physical touch, IME composition and visual appearance still require a separate device check.
 
 ## Size budgets
 
