@@ -1,0 +1,87 @@
+<div class="flex-col {{if .Dialog}}bg-[#152635] dark:bg-[#040914]{{else}}bg-[#eff3f6] dark:bg-slate-950{{end}}">
+  <div class="{{if .Dialog}}opacity-65{{end}} flex-row items-center h-18 px-6 gap-3 bg-[#163b43] dark:bg-[#102b33]">
+    <div class="w-10 h-10 rounded-xl items-center justify-center bg-[#99e6cf]">
+      <div class="h-5 w-6 border border-[#17584f] rounded-md gap-1 p-1">
+        <div class="h-1 w-3 bg-[#17584f] rounded-sm"></div>
+        <div class="h-1 w-2 bg-[#17584f] rounded-sm"></div>
+      </div>
+    </div>
+    <h1 class="text-xl font-bold text-white">编辑部收件箱</h1>
+    <span class="text-sm font-semibold text-[#96bebd]">INBOX</span>
+    <div class="flex-1"></div>
+    <span class="w-20 h-7 text-center rounded-full text-sm font-semibold text-[#c2f9e9] bg-[#28605c]">{{.Unread}} 封未读</span>
+    <div class="h-5 w-[1px] bg-[#457076]"></div>
+    <span class="text-sm text-[#c3dadd]">秋季特刊</span>
+  </div>
+  <div class="{{if .Dialog}}opacity-65{{end}} bg-[#eff3f6] dark:bg-slate-950 flex-1 flex-row gap-4 p-4">
+    <div class="w-80 h-full flex-col gap-2 p-4 rounded-xl bg-white dark:bg-slate-900">
+      <div class="h-10 flex-row items-center">
+        <h2 class="flex-1 text-lg font-bold text-slate-900 dark:text-white">{{.Heading}}</h2>
+        <button id="filter" class="w-19 h-8 rounded-lg text-sm font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200" on:click="filters">筛选  ▾</button>
+      </div>
+      {{range .Rows}}
+      <div key="letter-{{.ID}}" class="h-20 p-2 flex-col gap-1 rounded-lg {{if .Selected}}bg-[#e2f5ef] dark:bg-[#194444]{{else}}bg-slate-50 dark:bg-[#182237]{{end}}">
+        <div class="h-6 flex-row items-center gap-2 px-2">
+          <span class="text-xs {{if .Unread}}text-emerald-600 dark:text-emerald-400{{else}}text-slate-300 dark:text-slate-500{{end}}">●</span>
+          <span class="flex-1 text-sm font-medium text-slate-600 dark:text-slate-300">{{.From}}   ·   {{.Team}}</span>
+          <span class="text-xs text-slate-500 dark:text-slate-300">{{if .Pinned}}置顶  ·  {{end}}{{.Time}}</span>
+        </div>
+        <button id="row-{{.ID}}" value="{{.ID}}" on:click="select" on:contextmenu="context" class="h-9 rounded-md text-base {{if .Unread}}font-semibold{{end}} {{if .Selected}}bg-[#e2f5ef] text-[#105d55] dark:bg-[#194444] dark:text-[#bdf6e6]{{else}}bg-slate-50 text-slate-800 dark:bg-[#182237] dark:text-slate-100{{end}}">{{.Title}}</button>
+      </div>
+      {{end}}
+    </div>
+    <div class="flex-1 h-full flex-col rounded-xl bg-white dark:bg-slate-900 p-7 gap-5">
+      {{if .Active}}
+      <div class="h-10 flex-row gap-2 items-center">
+        <span class="w-18 h-7 text-center rounded-lg text-sm font-medium text-[#166858] bg-[#dff6ee] dark:text-[#a6f4dc] dark:bg-[#1c4141]">{{.Active.Team}}</span>
+        <span class="text-sm text-slate-500 dark:text-slate-300">{{.Active.From}}   ·   {{.Active.Time}}</span>
+        <div class="flex-1"></div>
+        <button id="archive" on:click="archive" class="w-22 h-9 rounded-lg font-semibold text-sm bg-[#147260] text-white dark:bg-[#197c6c]">{{if .Active.Archived}}移回{{else}}归档{{end}}</button>
+        <button id="more" on:click="more" class="w-21 h-9 rounded-lg font-medium text-sm bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-100">更多  ···</button>
+      </div>
+      <div class="h-[1px] bg-slate-200 dark:bg-slate-700"></div>
+      <h1 class="h-10 text-2xl font-bold text-slate-900 dark:text-white">{{.Active.Title}}</h1>
+      <p class="text-base font-medium whitespace-pre-wrap text-slate-800 dark:text-slate-100">{{.Active.Summary}}</p>
+      <p class="text-base whitespace-pre-wrap text-slate-600 dark:text-slate-300">{{.Active.Detail}}</p>
+      <div class="h-26 p-4 gap-2 rounded-xl bg-[#f0f7f6] dark:bg-[#183134]">
+        <span class="text-sm font-semibold text-[#177365] dark:text-[#92dfcd]">下一步</span>
+        <p class="text-base whitespace-pre-wrap text-slate-700 dark:text-slate-200">{{.Active.Next}}</p>
+      </div>
+      <div class="flex-1"></div>
+      <span class="text-sm text-slate-500 dark:text-slate-300">右键点击来信标题，或用「更多」处理这封信。</span>
+      {{else}}
+      <div class="flex-1 items-center justify-center gap-4">
+        <h2 id="empty" class="text-lg font-semibold text-slate-700 dark:text-slate-100">这里没有来信</h2>
+        <button id="reset" value="all" on:click="filter" class="w-28 h-9 rounded-lg text-sm text-white bg-[#147260]">查看全部来信</button>
+      </div>
+      {{end}}
+    </div>
+  </div>
+  <div class="{{if .Dialog}}opacity-65{{end}} flex-row h-10 items-center px-6 bg-white dark:bg-slate-900">
+    <span class="flex-1 text-sm text-slate-500 dark:text-slate-300">离线示例  ·  重新打开后恢复初始来信</span>
+    <span class="text-sm text-slate-500 dark:text-slate-300">M  更多     ↑ ↓  选择     Enter  执行     Esc  关闭</span>
+  </div>
+  {{if .Toast}}
+  <ui-toast id="tip" message="{{.Toast}}" on:close="clear">
+    {{if .Undo}}<button id="undo" on:click="undo" class="w-16 h-8 rounded-md bg-[#9aefd6] text-[#164d49] text-sm font-semibold">撤销</button>{{end}}
+  </ui-toast>
+  {{end}}
+  {{if .Popover}}
+  <ui-popover id="filters" anchor="{{.Anchor}}" title="查看来信" on:close="dismiss">
+    <button id="filter-all" on:click="filter" value="all" class="h-9 rounded-md text-sm font-medium bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-100">全部来信</button>
+    <button id="filter-unread" on:click="filter" value="unread" class="h-9 rounded-md text-sm font-medium bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-100">未读来信  ·  {{.Unread}}</button>
+    <button id="filter-archived" on:click="filter" value="archived" class="h-9 rounded-md text-sm font-medium bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-100">已归档</button>
+  </ui-popover>
+  {{end}}
+  {{if .Menu}}
+  <ui-context-menu id="actions" title="处理来信" anchor="{{.Anchor}}" on:select="choose" on:close="dismiss"/>
+  {{end}}
+  {{if .Dialog}}
+  <ui-dialog id="ask" title="将来信归档？" on:confirm="confirm" on:cancel="dismiss" cancel-label="取消" confirm-label="确认归档" confirm-class="w-26 h-9 rounded-lg font-semibold text-sm text-white bg-[#147260]">
+    <div class="flex-col gap-2">
+      <span class="text-base font-medium text-slate-800 dark:text-white">{{.Active.Title}}</span>
+      <p class="text-sm whitespace-pre-wrap text-slate-500 dark:text-slate-300">这封信会移出收件箱，仍可在「已归档」中找到。</p>
+    </div>
+  </ui-dialog>
+  {{end}}
+</div>

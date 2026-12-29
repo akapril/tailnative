@@ -5,6 +5,7 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [Dialog, Toast, Popover and ContextMenu](docs/overlays.md) with a shared Go model and an [offline inbox](examples/08-inbox/). Button context actions support right-click on desktops and long press on mobile.
 - [TreeView and Tabs](docs/navigation.md) with ancestor-aware filtering, paged navigation, bounded tab display and protection for modified tabs.
 - [Workbench](examples/07-workbench/), a native desktop example with independent drafts and conflict-aware local saves.
 - [Component libraries](docs/components.md) with attributes, slots and event forwarding. `App.TemplateCompiler` expands templates at load time and on reload.
@@ -21,6 +22,8 @@ All notable changes to TailNative are recorded here.
 - **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- AppKit updates panel positions after resize and releases native views after dismissal. Desktop hosts keep overlays above new background controls and block actions behind a dialog.
+- Android refreshes click and long-press handlers after a patch and prevents taps through panel padding.
 - AppKit reuses compatible sibling views during structural changes and updates the focused search field when its value is cleared.
 - GTK frees each owned text buffer result after copying the full UTF-8 string.
 - GTK paints styled container backgrounds and honors compact button and entry widths under system themes.

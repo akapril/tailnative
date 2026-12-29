@@ -26,6 +26,10 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### In-window panels and notifications
+
+[Dialog, Toast, Popover and ContextMenu](overlays.md) expand to native controls. Keep these components at the root child level. Use `overlay.State` to open one panel, select an enabled action and expire a toast with `app.Dispatch`. Bind `on:contextmenu` on a button and read its `Event.Value`. Use `Headless.Send(id, "contextmenu", Event{})` to test that binding. See the [Inbox workflow](../examples/08-inbox/).
+
 ### Tree views and tabs
 
 [TreeView and Tabs](navigation.md) are optional Go models and component definitions. `treeview.New(nodes, pageSize)` validates parent links and provides a paged view of visible rows. `tabs.New(items, limit)` tracks the active item, guards modified tabs against closing and keeps the visible strip bounded. Both use string IDs for action values. [Workbench](../examples/07-workbench/) connects the models to a local document editor.
@@ -40,7 +44,7 @@ Run `App.Run` on the macOS startup thread. If the program reads files or perform
 
 The optional [`action` package](actions.md) accepts named changes, a state clone function, a persistence callback and a history limit. `Preview` runs on a draft. `Execute` validates the batch again, saves once and creates a single undo entry. An error preserves the committed state and both history stacks. The application owns the atomicity of external writes and must serialize access to the session.
 
-Use a separate `App` for `Headless` tests. `Find` looks up a unique visible and enabled ID. `Send` resolves an event binding and renders again. `Root` exposes the last successful layout. The harness skips native controls, dialogs, focus, input methods and hit testing. [Triage](../examples/05-triage/) shows the complete desktop flow.
+Use a separate `App` for `Headless` tests. `Find` looks up a unique visible and enabled ID. `Send` resolves an event binding and renders again. `Root` exposes the last successful layout. The harness skips native controls, OS alerts, focus, input methods and hit testing. [Triage](../examples/05-triage/) shows the complete desktop flow.
 
 ### Native lifecycle delivery
 
@@ -54,7 +58,7 @@ Native hooks run on the host UI thread. Keep them short. Custom shells can call 
 
 | Method | Purpose |
 | --- | --- |
-| `On(name string, fn Handler) *App` | Handle `on:click`, `on:change`, `on:toggle`, `on:submit`. |
+| `On(name string, fn Handler) *App` | Handle `on:click`, `on:contextmenu` (buttons), `on:change`, `on:toggle`, `on:submit`. |
 | `OnKey(key string, fn Handler) *App` | Window keyboard shortcut (ignored when `input`/`textarea` has focus). |
 | `OnKeyWhen(key string, active func() bool, fn Handler) *App` | Conditional window shortcut; unconsumed when `active()` returns `false`. |
 | `OnGlobalKey(spec string, fn func()) *App` | System-wide hotkey (macOS Carbon `RegisterEventHotKey`, no Accessibility permission). |
@@ -82,7 +86,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | `h1`, `h2`, `h3`, `p`, `span`, `label` | Text & pill badges; supports `truncate`, `align`, `on:click`. |
 | `input` | Single-line text; `type="password"`, `placeholder`, `value`, `disabled`, `on:change`, `on:submit`. |
 | `textarea` | Multiline text; `value`, `placeholder`, `disabled`, `on:change`. |
-| `button` | `value`, `disabled`, `on:click`. |
+| `button` | `value`, `disabled`, `on:click`, `on:contextmenu`. |
 | `checkbox`, `toggle` | `checked`, `disabled`, `on:toggle` / `on:change`. |
 | `select` | `options="A\|B\|C"` (or newline-separated), `value`, `disabled`, `on:change`. |
 | `progress` | `progress="0..100"`; track via `bg-*`, fill via `text-*`. |
@@ -101,6 +105,9 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [Overlay widgets](overlays.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test | UIKit build |
+| Button `on:contextmenu` | Right-click or Control-click | `WM_CONTEXTMENU` | Right-click | Long press | Long press (build only) |
+| [Inbox](../examples/08-inbox/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [Tree and tab models](navigation.md) | Go | Go | Go | Go | Go |
 | [Workbench](../examples/07-workbench/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [Data table](datatable.md) and [form](form.md) models | Go | Go | Go | Go | Go |

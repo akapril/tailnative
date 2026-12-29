@@ -50,6 +50,19 @@ CGO_ENABLED=0 go run ./examples/07-workbench
   <img src="docs/screenshots/workbench-light.png" alt="Workbench showing a document tree, open tabs and the active editor">
 </picture>
 
+## Try the inbox
+
+[Inbox](examples/08-inbox/) demonstrates [Dialog, Toast, Popover and ContextMenu](docs/overlays.md) with five offline messages. Right-click a title or use **更多**, choose **归档…** and confirm. Use **撤销** within six seconds to restore the message.
+
+```sh
+CGO_ENABLED=0 go run ./examples/08-inbox
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/inbox-menu.png">
+  <img src="docs/screenshots/inbox-dialog.png" alt="Archiving a selected letter in the Inbox desktop app">
+</picture>
+
 ## Reuse native components
 
 [Triage](examples/05-triage/ui.html) uses five optional widgets for search, paging, field labels, badges and empty states. Supply a [Go component library](docs/components.md) to the app to add your own tags, attributes and slots. Definitions expand into ordinary templates when loaded. A state update only needs the usual render pass.

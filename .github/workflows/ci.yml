@@ -36,7 +36,8 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/triage ./examples/05-triage
           go build -trimpath -ldflags="-s -w" -o /tmp/inventory ./examples/06-inventory
           go build -trimpath -ldflags="-s -w" -o /tmp/workbench ./examples/07-workbench
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench
+          go build -trimpath -ldflags="-s -w" -o /tmp/inbox ./examples/08-inbox
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox
           SIZE=$(stat -f%z /tmp/hello)
           echo "macos hello size: ${SIZE}B"
           test "$SIZE" -le 3145728
@@ -54,6 +55,7 @@ jobs:
           done
           printf "quit\n" | /tmp/inventory --bench | grep "READY pid="
           printf "quit\n" | WORKBENCH_DIR="$work/notes" /tmp/workbench --bench | grep "READY pid="
+          printf "quit\n" | /tmp/inbox --bench | grep "READY pid="
       - name: Compile iOS host and tests (arm64)
         run: |
           bash examples/ios-hello/build.sh
@@ -63,7 +65,7 @@ jobs:
           go vet . ./examples/ios-hello
           go test -c -o "$RUNNER_TEMP/ios.test" .
           mkdir -p "$RUNNER_TEMP/ios-components"
-          go test -c -o "$RUNNER_TEMP/ios-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./mobile
+          go test -c -o "$RUNNER_TEMP/ios-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./mobile
 
   linux:
     runs-on: ubuntu-latest
@@ -99,13 +101,15 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/triage ./examples/05-triage
           go build -trimpath -ldflags="-s -w" -o /tmp/inventory ./examples/06-inventory
           go build -trimpath -ldflags="-s -w" -o /tmp/workbench ./examples/07-workbench
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench
+          go build -trimpath -ldflags="-s -w" -o /tmp/inbox ./examples/08-inbox
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox
           SIZE=$(stat -c%s /tmp/hello)
           echo "linux hello size: ${SIZE}B"
           test "$SIZE" -le 2800000
           printf "quit\n" | TRIAGE_DEMO=1 timeout 15 xvfb-run -a /tmp/triage --bench | grep "READY pid="
           printf "quit\n" | timeout 15 xvfb-run -a /tmp/inventory --bench | grep "READY pid="
           printf "quit\n" | WORKBENCH_DIR="$RUNNER_TEMP/workbench-notes" timeout 15 xvfb-run -a /tmp/workbench --bench | grep "READY pid="
+          printf "quit\n" | timeout 15 xvfb-run -a /tmp/inbox --bench | grep "READY pid="
           OUT=$(printf "quit\n" | timeout 15 xvfb-run -a /tmp/hello --bench)
           echo "$OUT"
           echo "$OUT" | grep -q "READY pid="
@@ -138,11 +142,12 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\triage.exe" ./examples/05-triage
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\inventory.exe" ./examples/06-inventory
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\workbench.exe" ./examples/07-workbench
-          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe","$env:TEMP\inventory.exe","$env:TEMP\workbench.exe" | Select-Object Name,Length
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\inbox.exe" ./examples/08-inbox
+          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe","$env:TEMP\inventory.exe","$env:TEMP\workbench.exe","$env:TEMP\inbox.exe" | Select-Object Name,Length
           $sz = (Get-Item "$env:TEMP\hello.exe").Length
           Write-Host "windows hello size: ${sz}B"
           if ($sz -gt 2800000) { throw "hello.exe exceeds budget: $sz" }
-          foreach ($exe in @("hello.exe","triage.exe","inventory.exe","workbench.exe")) {
+          foreach ($exe in @("hello.exe","triage.exe","inventory.exe","workbench.exe","inbox.exe")) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = "$env:TEMP\$exe"
             $psi.Environment["TRIAGE_DEMO"] = "1"
@@ -185,7 +190,7 @@ jobs:
           export GOOS=android GOARCH=arm64 CGO_ENABLED=1
           export CC="$SDK/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
           mkdir -p "$RUNNER_TEMP/android-components"
-          go test -c -o "$RUNNER_TEMP/android-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./mobile
+          go test -c -o "$RUNNER_TEMP/android-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./mobile
       - name: Build Android Hello APK (arm64-v8a)
         run: |
           bash examples/android-hello/build.sh
