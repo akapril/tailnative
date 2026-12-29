@@ -23,6 +23,11 @@ var (
 	modDwmapi   = syscall.NewLazyDLL("dwmapi.dll")
 	modGdiplus  = syscall.NewLazyDLL("gdiplus.dll")
 	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
+	modImm32    = syscall.NewLazyDLL("imm32.dll")
+
+	procImmGetContext            = modImm32.NewProc("ImmGetContext")
+	procImmGetCompositionStringW = modImm32.NewProc("ImmGetCompositionStringW")
+	procImmReleaseContext        = modImm32.NewProc("ImmReleaseContext")
 
 	procRegGetValueW          = modAdvapi32.NewProc("RegGetValueW")
 	procRegisterClassExW      = modUser32.NewProc("RegisterClassExW")
@@ -1458,25 +1463,58 @@ func winKeyName(vk uintptr) string {
 	return ""
 }
 
+func (c *winControl) inputAction(vk uintptr, modified bool) string {
+	if c.node.Disabled || c.node.Tag != "input" {
+		return ""
+	}
+	if vk == vkReturn {
+		return c.events["submit"]
+	}
+	if !modified && (vk == vkUp || vk == vkDown || vk == vkEscape) {
+		return c.events[winKeyName(vk)]
+	}
+	return ""
+}
+
+// Most IME keystrokes already arrive as VK_PROCESSKEY. A plain Return,
+// arrow or Escape can still belong to the active composition.
+func winComposing(hwnd uintptr) bool {
+	const gcsCompStr = 0x0008
+	ctx, _, _ := procImmGetContext.Call(hwnd)
+	if ctx == 0 {
+		return false
+	}
+	size, _, _ := procImmGetCompositionStringW.Call(ctx, gcsCompStr, 0, 0)
+	procImmReleaseContext.Call(hwnd, ctx)
+	return int32(size) > 0
+}
+
 func (h *winHost) handleKeyMsg(msg *winMsg) bool {
 	if msg.message != wmKeyDown && msg.message != wmSysKeyDown {
 		return false
 	}
-	// Input submission is a template binding independent of global shortcuts.
-	if msg.wParam != vkReturn && !h.host.hasKeyHandlers() {
+	// Field bindings apply even when there are no window shortcuts.
+	inputKey := msg.wParam == vkReturn || msg.wParam == vkUp || msg.wParam == vkDown || msg.wParam == vkEscape
+	if !inputKey && !h.host.hasKeyHandlers() {
 		return false
 	}
 	focus, _, _ := procGetFocus.Call()
-	if c, ok := h.byHwnd[focus]; ok && !c.node.Disabled && (c.node.Tag == "input" || c.node.Tag == "textarea") {
-		if msg.wParam == vkReturn && c.node.Tag == "input" {
-			if evName, exists := c.events["submit"]; exists {
-				if h.host.emitEvent(evName, Event{Name: evName, Value: readHwndText(focus)}) {
-					_ = h.rerender()
-					return true
-				}
-			}
+	if c := h.byHwnd[focus]; c != nil && (c.node.Tag == "input" || c.node.Tag == "textarea") {
+		if !inputKey {
+			return false
 		}
-		return false
+		modified := msg.message == wmSysKeyDown || isDown(vkControl) || isDown(vkMenu) || isDown(vkShift)
+		name := c.inputAction(msg.wParam, modified)
+		if name == "" || h.inAction || winComposing(focus) {
+			return false
+		}
+		h.inAction = true
+		defer func() { h.inAction = false }()
+		if !h.host.emitEvent(name, Event{Name: name, Value: readHwndText(focus)}) {
+			return false
+		}
+		_ = h.rerender()
+		return true
 	}
 	key := winKeyName(msg.wParam)
 	if key == "" {

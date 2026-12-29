@@ -17,7 +17,7 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 	dec.AutoClose = xml.HTMLAutoClose
 	dec.Entity = xml.HTMLEntity
 
-	var stack []*Node
+	var stack, portals []*Node
 	var root *Node
 	for {
 		tok, err := dec.Token()
@@ -31,6 +31,7 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 		case xml.StartElement:
 			tag := strings.ToLower(t.Name.Local)
 			n := &Node{Tag: tag}
+			portal := false
 			for _, a := range t.Attr {
 				// Guard against xml.Decoder namespace stripping on "on:click".
 				if a.Name.Space == "on" && a.Name.Local != "" {
@@ -48,8 +49,13 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 					n.ID = a.Value
 				case name == "key":
 					n.Key = a.Value
+				case name == "portal":
+					if a.Value != "root" {
+						return nil, fmt.Errorf("unknown portal target %q", a.Value)
+					}
+					portal = true
 				case name == "overlay":
-					if len(stack) != 1 || tag != "div" || (a.Value != "dialog" && a.Value != "menu" && a.Value != "popover" && a.Value != "toast") {
+					if tag != "div" || (a.Value != "dialog" && a.Value != "menu" && a.Value != "popover" && a.Value != "toast") {
 						return nil, fmt.Errorf("overlay %q requires a direct child div and kind dialog, menu, popover or toast", a.Value)
 					}
 					n.Overlay = a.Value
@@ -88,9 +94,21 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 				}
 			}
 			n.Style = ParseStyle(n.Class, dark)
-			if len(stack) == 0 {
+			switch {
+			case portal:
+				if n.Overlay != "popover" || len(stack) == 0 || n.Anchor == "" {
+					return nil, fmt.Errorf("portal requires an anchored popover inside the root")
+				}
+				// Keep the trigger in its form. Defer the panel until all
+				// ordinary root children have stable sibling positions.
+				if portalVisible(stack, n) {
+					portals = append(portals, n)
+				}
+			case n.Overlay != "" && len(stack) != 1:
+				return nil, fmt.Errorf("overlay %q must be a root child or use an anchored portal", n.Overlay)
+			case len(stack) == 0:
 				root = n
-			} else {
+			default:
 				p := stack[len(stack)-1]
 				p.Children = append(p.Children, n)
 			}
@@ -116,5 +134,17 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 			}
 		}
 	}
+	if root != nil && len(portals) > 0 {
+		root.Children = append(root.Children, portals...)
+	}
 	return root, nil
+}
+
+func portalVisible(stack []*Node, panel *Node) bool {
+	for _, n := range stack {
+		if n.Style.Hidden || n.Disabled || (n.Style.HasOpacity && n.Style.Opacity == 0) {
+			return false
+		}
+	}
+	return !panel.Disabled && !panel.Style.Hidden
 }

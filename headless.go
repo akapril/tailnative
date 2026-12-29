@@ -92,8 +92,8 @@ func indexHeadless(nodes map[string]*Node, n *Node) {
 	}
 }
 
-// Send dispatches one named binding (click, contextmenu, change, submit or toggle), then
-// renders the result. The template selects the handler and the click value.
+// Send dispatches a named binding and renders the result. The template
+// selects the handler and the click value. Input keys receive the editor text.
 func (h *Headless) Send(id, event string, ev Event) error {
 	if err := h.checkDetached(); err != nil {
 		return err
@@ -113,6 +113,11 @@ func (h *Headless) Send(id, event string, ev Event) error {
 	switch event {
 	case "click", "contextmenu":
 		payload.Value = node.Value
+	case "up", "down", "escape":
+		if node.Tag != "input" {
+			return fmt.Errorf("headless: %s requires an input", event)
+		}
+		payload.Value = ev.Value
 	case "change", "submit":
 		payload.Value = ev.Value
 		if event == "change" && (node.Tag == "checkbox" || node.Tag == "toggle") {

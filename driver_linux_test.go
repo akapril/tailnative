@@ -380,3 +380,66 @@ func TestGTKBindContextOnlyOnDemand(t *testing.T) {
 		t.Fatalf("expected one context handler over successive patches, got %d", calls)
 	}
 }
+
+func TestGTKSingleLineNavigation(t *testing.T) {
+	a := New("test", 360, 120)
+	var got Event
+	for _, name := range []string{"prev", "next", "dismiss", "commit"} {
+		a.On(name, func(e Event) { got = e })
+	}
+	n := &Node{Tag: "input", Value: "old"}
+	ref := &gtkWidgetRef{node: n, widget: 11, events: map[string]string{"up": "prev", "down": "next", "escape": "dismiss", "submit": "commit"}}
+	h := gtkHost{host: a, refs: map[uintptr]*gtkWidgetRef{2: ref}}
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var ime bool
+	gtk = &gtkLib{
+		entryGetText: func(w uintptr) string {
+			if w != 11 {
+				t.Fatal("wrong widget")
+			}
+			return " 上海 "
+		},
+		entryFilterKey: func(_ uintptr, _ *gdkEventKey) int32 {
+			if ime {
+				return 1
+			}
+			return 0
+		},
+	}
+	for key, want := range map[uint32]string{0xff52: "prev", 0xff54: "next", 0xff1b: "dismiss", 0xff97: "prev", 0xff99: "next", 0xff0d: "", 0xff51: ""} {
+		got = Event{}
+		ev := &gdkEventKey{keyval: key}
+		if h.entryKey(2, ev) != (want != "") || got.Name != want || (want != "" && got.Value != " 上海 ") {
+			t.Fatalf("%#x fired %+v", key, got)
+		}
+	}
+	got = Event{}
+	ev := &gdkEventKey{keyval: 0xff54}
+	ime = true
+	if !h.entryKey(2, ev) || got.Name != "" {
+		t.Fatal("composing key escaped input method")
+	}
+	ime = false
+	ev.state = gdkShiftMask
+	if h.entryKey(2, ev) {
+		t.Fatal("stole selection key")
+	}
+	ev.state = 0
+	n.Disabled = true
+	if h.entryKey(2, ev) || h.entryAction(ref, "submit") {
+		t.Fatal("disabled action")
+	}
+	n.Disabled = false
+	if !h.entryAction(ref, "submit") || got != (Event{Name: "commit", Value: " 上海 "}) {
+		t.Fatalf("submit payload: %+v", got)
+	}
+	delete(ref.events, "down")
+	if h.entryKey(2, ev) || h.entryKey(9, ev) {
+		t.Fatal("unbound input intercepted")
+	}
+	n.Tag = "textarea"
+	if h.entryKey(2, &gdkEventKey{keyval: 0xff52}) {
+		t.Fatal("intercepted multiline")
+	}
+}

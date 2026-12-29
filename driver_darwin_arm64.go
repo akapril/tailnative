@@ -337,14 +337,31 @@ func (h *darwinHost) initAppKit() error {
 			}
 		}},
 		{Cmd: selector("control:textView:doCommandBySelector:"), Fn: func(self id, cmd sel, control, tv id, command sel) bool {
-			if activeHost != nil && command == selector("insertNewline:") {
-				if b, ok := activeHost.byView[control]; ok && b.node.Tag == "textarea" {
-					send(tv, "insertNewlineIgnoringFieldEditor:", control)
-					return true
-				}
-				return activeHost.handleSubmit(control)
+			h := activeHost
+			if h == nil {
+				return false
 			}
-			return false
+			b := h.byView[control]
+			if b == nil {
+				return false
+			}
+			if b.node.Tag == "textarea" && command == selector("insertNewline:") {
+				send(tv, "insertNewlineIgnoringFieldEditor:", control)
+				return true
+			}
+			// Let the text system interpret bindings and input methods first.
+			flags := objc.Send[uintptr](send(h.app, "currentEvent"), selector("modifierFlags"))
+			name := b.inputAction(command, objc.Send[bool](tv, selector("hasMarkedText")), flags)
+			if name == "" || h.inAction {
+				return false
+			}
+			h.inAction = true
+			defer func() { h.inAction = false }()
+			if !h.host.emitEvent(name, Event{Name: name, Value: str(send(tv, "string"))}) {
+				return false
+			}
+			_ = h.rerender(false)
+			return true
 		}},
 		{Cmd: selector("windowDidResize:"), Fn: func(self id, cmd sel, notif id) {
 			if activeHost == nil {
@@ -776,6 +793,8 @@ func (h *darwinHost) savePath(title, defaultName string) string {
 	return str(send(url, "path"))
 }
 
+const darwinEditModifiers = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) // Shift, Ctrl, Option, Command
+
 func (h *darwinHost) handleKeyEvent(ev id) bool {
 	if ev == 0 || !h.host.hasKeyHandlers() {
 		return false
@@ -784,8 +803,7 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 		return false
 	}
 	flags := objc.Send[uintptr](ev, selector("modifierFlags"))
-	const modifierMask = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) // Shift | Ctrl | Option | Command
-	if flags&modifierMask != 0 {
+	if flags&darwinEditModifiers != 0 {
 		return false
 	}
 	if h.win != 0 {
@@ -983,21 +1001,25 @@ func (h *darwinHost) handleTextViewChange(sender id) {
 	}
 }
 
-func (h *darwinHost) handleSubmit(sender id) bool {
-	b, ok := h.byView[sender]
-	if !ok || b.node.Disabled {
-		return false
+func (b *widgetBinding) inputAction(command sel, marked bool, flags uintptr) string {
+	if b.node.Tag != "input" || b.node.Disabled || marked {
+		return ""
 	}
-	name, exists := b.events["submit"]
-	if !exists {
-		return false
+	if command == selector("insertNewline:") {
+		return b.events["submit"]
 	}
-	val := str(send(sender, "stringValue"))
-	if !h.host.emitEvent(name, Event{Name: name, Value: val}) {
-		return false
+	if flags&darwinEditModifiers != 0 {
+		return ""
 	}
-	_ = h.rerender(false)
-	return true
+	switch command {
+	case selector("moveUp:"):
+		return b.events["up"]
+	case selector("moveDown:"):
+		return b.events["down"]
+	case selector("cancelOperation:"):
+		return b.events["escape"]
+	}
+	return ""
 }
 
 func (h *darwinHost) rerender(force bool) error {

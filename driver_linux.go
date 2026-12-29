@@ -125,6 +125,7 @@ type gtkLib struct {
 	entrySetWidthChars     func(e uintptr, chars int32)
 	entrySetText           func(e uintptr, text string)
 	entryGetText           func(e uintptr) string
+	entryFilterKey         func(e uintptr, event *gdkEventKey) int32
 	entrySetPlaceholder    func(e uintptr, text string)
 	entrySetVisibility     func(e uintptr, vis int32)
 	editableGetPos         func(e uintptr) int32
@@ -268,6 +269,7 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.entrySetWidthChars, gtkH, "gtk_entry_set_width_chars")
 		purego.RegisterLibFunc(&g.entrySetText, gtkH, "gtk_entry_set_text")
 		purego.RegisterLibFunc(&g.entryGetText, gtkH, "gtk_entry_get_text")
+		purego.RegisterLibFunc(&g.entryFilterKey, gtkH, "gtk_entry_im_context_filter_keypress")
 		purego.RegisterLibFunc(&g.entrySetPlaceholder, gtkH, "gtk_entry_set_placeholder_text")
 		purego.RegisterLibFunc(&g.entrySetVisibility, gtkH, "gtk_entry_set_visibility")
 		purego.RegisterLibFunc(&g.editableGetPos, gtkH, "gtk_editable_get_position")
@@ -356,6 +358,7 @@ type gtkWidgetRef struct {
 	css       uintptr
 	drawFixed bool
 	hasPress  bool
+	hasKeys   bool
 	nodeID    uint32
 	widget    uintptr
 	container uintptr
@@ -671,6 +674,50 @@ func (h *gtkHost) press(id uintptr, button uint32) bool {
 	return true
 }
 
+func (h *gtkHost) entryKey(rid uintptr, ev *gdkEventKey) bool {
+	ref := h.refs[rid]
+	if ref == nil || ref.node.Tag != "input" || ref.node.Disabled || ev.state&(gdkShiftMask|gdkControlMask|gdkMod1Mask) != 0 {
+		return false
+	}
+	var action string
+	switch ev.keyval {
+	case 0xff52, 0xff97:
+		action = "up" // GDK_KEY_Up, KP_Up
+	case 0xff54, 0xff99:
+		action = "down" // GDK_KEY_Down, KP_Down
+	case 0xff1b:
+		action = "escape"
+	default:
+		return false // Return uses GtkEntry::activate.
+	}
+	if ref.events[action] == "" {
+		return false
+	}
+	// GtkEntry has not run its default key handler yet. Give its input
+	// method first refusal, including candidate selection and cancellation.
+	if gtk.entryFilterKey(ref.widget, ev) != 0 {
+		return true
+	}
+	return h.entryAction(ref, action)
+}
+
+func (h *gtkHost) entryAction(ref *gtkWidgetRef, action string) bool {
+	if ref == nil || ref.node.Disabled || h.inAction {
+		return false
+	}
+	name := ref.events[action]
+	if name == "" {
+		return false
+	}
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	if !h.host.emitEvent(name, Event{Name: name, Value: gtk.entryGetText(ref.widget)}) {
+		return false
+	}
+	_ = h.rerender()
+	return true
+}
+
 func (h *gtkHost) initCallbacks() {
 	h.cbDraw = purego.NewCallback(func(w, cr, data uintptr) int32 {
 		var a gtkAllocation
@@ -748,19 +795,8 @@ func (h *gtkHost) initCallbacks() {
 		activeGtkHost.inAction = false
 	})
 	h.cbSubmit = purego.NewCallback(func(widget, data uintptr) {
-		if activeGtkHost == nil || activeGtkHost.inAction {
-			return
-		}
-		ref, ok := activeGtkHost.refs[data]
-		if !ok {
-			return
-		}
-		if name := ref.events["submit"]; name != "" {
-			activeGtkHost.inAction = true
-			if activeGtkHost.host.emitEvent(name, Event{Name: name, Value: gtk.entryGetText(widget)}) {
-				_ = activeGtkHost.rerender()
-			}
-			activeGtkHost.inAction = false
+		if h := activeGtkHost; h != nil {
+			h.entryAction(h.refs[data], "submit")
 		}
 	})
 	h.cbToggle = purego.NewCallback(func(widget, data uintptr) {
@@ -831,6 +867,12 @@ func (h *gtkHost) initCallbacks() {
 	})
 	h.cbKey = purego.NewCallback(func(widget uintptr, ev *gdkEventKey, data uintptr) int32 {
 		if activeGtkHost == nil || activeGtkHost.inAction || ev == nil {
+			return 0
+		}
+		if data != 0 {
+			if activeGtkHost.entryKey(data, ev) {
+				return 1
+			}
 			return 0
 		}
 		focus := gtk.windowGetFocus(activeGtkHost.mainWin)
@@ -1150,6 +1192,10 @@ func findGtkReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
 
 func (h *gtkHost) configureWidget(ref *gtkWidgetRef) {
 	n := ref.node
+	if n.Tag == "input" && !ref.hasKeys && (n.Events["up"] != "" || n.Events["down"] != "" || n.Events["escape"] != "") {
+		gtk.signalConnectData(ref.widget, "key-press-event", h.cbKey, ref.rid, 0, 0)
+		ref.hasKeys = true
+	}
 	// An existing button may gain a context action on a later patch.
 	if n.Tag == "button" && !ref.hasPress && n.Events["contextmenu"] != "" {
 		gtk.signalConnectData(ref.widget, "button-press-event", h.cbPress, ref.rid, 0, 0)

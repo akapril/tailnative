@@ -7,6 +7,8 @@ import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import dev.tailnative.TailNativeView;
 
 // Real button gestures, frame hit testing and handler replacement on Android.
@@ -76,9 +78,7 @@ public final class TailNativeActivity extends Activity implements TailNativeView
     private void testPanel(int i) {
         String[] kinds = {"dialog", "toast", "popover", "menu"};
         if (i == kinds.length) {
-            Log.i("OverlayCheck", "hold/A tap/A open/B changed/C ".equals(events)
-                ? "PASS long press, rebind, modal disable, four overlay hit tests" : "FAIL " + events);
-            finish();
+            testPicker();
             return;
         }
         // Recreate the background after the panel, then tap its covered part.
@@ -89,5 +89,45 @@ public final class TailNativeActivity extends Activity implements TailNativeView
                 touch(MotionEvent.ACTION_UP);
                 view.postDelayed(() -> testPanel(i+1), 100);
             }));
+    }
+
+    // Dialog-owned popovers are rooted beside the dialog. A disabled
+    // page-level popover must remain below it even when appended last.
+    private void testPicker() {
+        String modal = "{id:4,ov:dialog,w:300,h:220,ch:["
+            + "{id:5,t:button,w:180,h:60,v:d,ev:{click:dialog}},"
+            + "{id:6,t:input,y:80,w:180,h:48,ev:{change:edit,submit:accept}}]}";
+        String picker = "{id:7,ov:popover,w:180,h:60,ch:["
+            + "{id:8,t:button,w:180,h:60,v:p,ev:{click:pick}}]}";
+        show("{id:1,w:360,h:500,ch:[" + modal + "," + picker + "]}", () -> {
+            touch(MotionEvent.ACTION_DOWN);
+            touch(MotionEvent.ACTION_UP);
+            view.postDelayed(() -> show("[{op:u,id:7,n:{id:7,ov:popover,w:180,h:60,dis:true}},"
+                + "{op:u,id:8,n:{id:8,t:button,w:180,h:60,v:p,dis:true,ev:{click:pick}}}]", () -> {
+                touch(MotionEvent.ACTION_DOWN);
+                touch(MotionEvent.ACTION_UP);
+                view.postDelayed(this::testInput, 100);
+            }), 100);
+        });
+    }
+
+    private void testInput() {
+        EditText field = (EditText) view.findViewWithTag(6);
+        field.setShowSoftInputOnFocus(false);
+        field.requestFocus();
+        field.setText("ab");
+        field.setSelection(1);
+        String input = "{op:u,id:6,n:{id:6,t:input,y:80,w:180,h:48,ev:{change:edit,submit:accept}";
+        show("[" + input + ",v:ab}}]", () -> {
+            if (!field.hasFocus() || field.getSelectionStart() != 1) events += "lost-caret ";
+            field.onEditorAction(EditorInfo.IME_ACTION_DONE);
+            show("[" + input + "}}]", () -> {
+                if (view.findViewWithTag(6) != field || !field.hasFocus() || field.length() != 0
+                        || field.getSelectionStart() != 0) events += "failed-clear ";
+                Log.i("OverlayCheck", "hold/A tap/A open/B changed/C pick/p dialog/d edit/ab accept/ab ".equals(events)
+                    ? "PASS long press, rebind, modal disable, four overlay hit tests, picker, editor" : "FAIL " + events);
+                finish();
+            });
+        });
     }
 }

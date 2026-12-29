@@ -267,3 +267,28 @@ func TestWinMenuKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestWinInputKeyBindings(t *testing.T) {
+	c := &winControl{node: &Node{Tag: "input"}, events: map[string]string{"up": "prev", "down": "next", "escape": "dismiss", "submit": "commit"}}
+	for key, want := range map[uintptr]string{vkUp: "prev", vkDown: "next", vkEscape: "dismiss", vkReturn: "commit", vkSpace: "", 0xe5: "", 'Z': ""} {
+		if got := c.inputAction(key, false); got != want {
+			t.Errorf("key %#x: got %q, want %q", key, got, want)
+		}
+		if key != vkReturn && c.inputAction(key, true) != "" {
+			t.Errorf("stole modified key %#x", key)
+		}
+	}
+	delete(c.events, "down")
+	if c.inputAction(vkDown, false) != "" {
+		t.Fatal("unbound key consumed")
+	}
+	c.node.Disabled = true
+	if c.inputAction(vkReturn, false) != "" {
+		t.Fatal("disabled input submit")
+	}
+	c.node.Disabled = false
+	c.node.Tag = "textarea"
+	if c.inputAction(vkUp, false) != "" || c.inputAction(vkReturn, false) != "" {
+		t.Fatal("textarea cursor or newline stolen")
+	}
+}

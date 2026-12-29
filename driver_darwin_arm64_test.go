@@ -238,3 +238,39 @@ func TestDarwinOverlayFollowsInPlaceLayout(t *testing.T) {
 		t.Fatalf("frame after resize: %+v", b.frame)
 	}
 }
+
+func TestDarwinInputCommands(t *testing.T) {
+	b := &widgetBinding{node: &Node{Tag: "input"}, events: map[string]string{
+		"up": "prev", "down": "next", "escape": "dismiss", "submit": "commit",
+	}}
+	for cmd, want := range map[string]string{
+		"moveUp:": "prev", "moveDown:": "next", "cancelOperation:": "dismiss",
+		"insertNewline:": "commit", "moveUpAndModifySelection:": "", "moveLeft:": "",
+	} {
+		if got := b.inputAction(selector(cmd), false, 0); got != want {
+			t.Fatalf("%s routed to %q instead of %q", cmd, got, want)
+		}
+		if got := b.inputAction(selector(cmd), true, 0); got != "" {
+			t.Fatalf("%s intercepted marked text", cmd)
+		}
+	}
+	// Cocoa also translates Control-N and Control-P to moveDown: and moveUp:.
+	for _, flags := range []uintptr{1 << 17, 1 << 18, 1 << 19, 1 << 20} {
+		if b.inputAction(selector("moveDown:"), false, flags) != "" {
+			t.Fatal("intercepted a native editing shortcut")
+		}
+	}
+	delete(b.events, "down")
+	if b.inputAction(selector("moveDown:"), false, 0) != "" {
+		t.Fatal("unbound key intercepted")
+	}
+	b.node.Disabled = true
+	if b.inputAction(selector("moveUp:"), false, 0) != "" {
+		t.Fatal("disabled input action")
+	}
+	b.node.Disabled = false
+	b.node.Tag = "textarea"
+	if b.inputAction(selector("moveUp:"), false, 0) != "" {
+		t.Fatal("multiline action")
+	}
+}

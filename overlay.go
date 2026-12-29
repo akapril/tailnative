@@ -14,25 +14,41 @@ func layoutOverlays(root *Node, first int, width, height float64) {
 	}
 	root.Children = content
 	layoutNode(root, 0, 0, width, height)
-	modal := -1
-	for i, n := range panels {
-		if n.Style.Hidden {
+	var modal *Node
+	for _, n := range panels {
+		if !n.Style.Hidden && n.Overlay == "dialog" {
+			modal = n
+		}
+	}
+	// Only popovers anchored inside the active dialog may appear above it.
+	// Layout each panel after its host so an anchor can be inside a panel.
+	var owned []*Node
+	for _, n := range panels {
+		if n == modal {
 			continue
 		}
-		if n.Overlay == "dialog" {
-			modal = i
+		if modal != nil && n.Overlay == "popover" {
+			if a, _, _ := findAnchor(modal, n.Anchor, true); a != nil {
+				owned = append(owned, n)
+				continue
+			}
 		}
-		placeOverlay(root, n)
+		if !n.Style.Hidden {
+			placeOverlay(root, n)
+		}
+		root.Children = append(root.Children, n)
 	}
-	if modal >= 0 {
-		top := panels[modal]
-		copy(panels[modal:], panels[modal+1:])
-		panels[len(panels)-1] = top
-	}
-	root.Children = append(content, panels...)
-	if modal >= 0 {
-		for _, n := range root.Children[:len(root.Children)-1] {
+	if modal != nil {
+		for _, n := range root.Children {
 			blockBackground(n, true)
+		}
+		placeOverlay(root, modal)
+		root.Children = append(root.Children, modal)
+		for _, n := range owned {
+			if !n.Style.Hidden {
+				placeOverlay(root, n)
+			}
+			root.Children = append(root.Children, n)
 		}
 	}
 }
@@ -70,7 +86,7 @@ func placeOverlay(root, n *Node) {
 	case "toast":
 		y = root.H - h - 16
 	case "popover", "menu":
-		if a, ax, ay := findAnchor(root, n.Anchor); a != nil {
+		if a, ax, ay := findAnchor(root, n.Anchor, false); a != nil {
 			x, y = ax, ay+a.H+gap
 			if x+w > root.W-gap {
 				x = ax + a.W - w
@@ -87,8 +103,9 @@ func placeOverlay(root, n *Node) {
 
 // Scroll offsets belong to native hosts. Fall back to centered placement for
 // anchors inside scrolling content instead of guessing their current position.
-func findAnchor(parent *Node, id string) (*Node, float64, float64) {
-	if id == "" || parent.Style.ScrollY {
+// Modal ownership only needs the ID, so that lookup can cross scroll views.
+func findAnchor(parent *Node, id string, includeScrolled bool) (*Node, float64, float64) {
+	if id == "" || (parent.Style.ScrollY && !includeScrolled) {
 		return nil, 0, 0
 	}
 	for _, c := range parent.Children {
@@ -98,7 +115,7 @@ func findAnchor(parent *Node, id string) (*Node, float64, float64) {
 		if c.ID == id {
 			return c, c.X, c.Y
 		}
-		if a, x, y := findAnchor(c, id); a != nil {
+		if a, x, y := findAnchor(c, id, includeScrolled); a != nil {
 			return a, x + c.X, y + c.Y
 		}
 	}

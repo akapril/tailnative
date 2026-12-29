@@ -451,7 +451,11 @@ public class TailNativeView extends FrameLayout {
         if (!overlay.isEmpty()) {
             // Background siblings can be appended after the panel by a patch.
             // Keep the panel above them and eat taps in its padding.
-            v.setTranslationZ(dp("dialog".equals(overlay) ? 20 : 16));
+            // With a modal open, Go disables unrelated popovers. An enabled
+            // picker belongs to the dialog and must receive touches above it.
+            int z = "dialog".equals(overlay) ? 20 : 16;
+            if ("popover".equals(overlay) && !disabled) z = 24;
+            v.setTranslationZ(dp(z));
             v.setClickable(true);
         }
     }
