@@ -258,7 +258,7 @@ jobs:
           test -s dist/android/tailnotes.apk
 
   windows-native:
-    needs: [macos, linux, windows, android]
+    needs: windows
     runs-on: windows-latest
     timeout-minutes: 10
     env:

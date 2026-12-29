@@ -1003,7 +1003,13 @@ func setIOSImage(view iosID, src string) {
 	if strings.HasPrefix(src, "sf:") {
 		img = iosSend(iosClass("UIImage"), "systemImageNamed:", iosNS(src[3:]))
 	} else if src != "" {
-		img = iosSend(iosClass("UIImage"), "imageWithContentsOfFile:", iosNS(src))
+		// Require the exact local path before asking UIKit to resolve
+		// image resources. A missing file must clear the reused view.
+		path := iosNS(src)
+		manager := iosSend(iosClass("NSFileManager"), "defaultManager")
+		if objc.Send[bool](manager, iosSel("fileExistsAtPath:"), path) {
+			img = iosSend(iosClass("UIImage"), "imageWithContentsOfFile:", path)
+		}
 	}
 	// Assign nil on an invalid or empty source to clear reused cells.
 	iosSend(view, "setImage:", img)

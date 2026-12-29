@@ -212,7 +212,7 @@ func TestIOSClearReusedImage(t *testing.T) {
 	iosImageUpdate = func(img iosID) {
 		count++
 		if img != 0 {
-			t.Error("empty source must clear the view")
+			t.Error("empty or missing source must clear the view")
 		}
 	}
 	defer func() { iosImageUpdate = nil }()
@@ -222,5 +222,9 @@ func TestIOSClearReusedImage(t *testing.T) {
 	h.patchIOSBinding(b, &Node{Tag: "img"})
 	if count != 1 {
 		t.Fatalf("expected one clear, got %d", count)
+	}
+	h.patchIOSBinding(b, &Node{Tag: "img", Src: "/nonexistent/tailnative.png.absent"})
+	if count != 2 {
+		t.Fatalf("missing file must also clear the view, got %d updates", count)
 	}
 }

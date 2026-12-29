@@ -142,7 +142,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | `select` | `options="A\|B\|C"` (or newline-separated), `value`, `disabled`, `on:change`. |
 | `progress` | `progress="0..100"`; track via `bg-*`, fill via `text-*`. |
 | [`canvas`](canvas.md) | Drawing leaf. Bind the C1 scene to `value` and give it a viewport. The intrinsic size is 240 × 144. |
-| `img` | Local file path or `sf:<symbol>` (SF Symbols on macOS). |
+| `img` | Local file path or `sf:<symbol>` on macOS and iOS. On iOS use the exact file path including its extension. Clearing the path or supplying a missing file clears the image. |
 
 ## Tailwind Subset
 
@@ -192,7 +192,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | `App.Headless` | Go tests | Go tests | Go tests | Shared model tests on host | Shared model tests on host |
 | Triage example | AppKit and CLI | Win32 and CLI builds | GTK3 under Xvfb and CLI (arm64) | — | — |
 | Core widgets (`text`, `button`, `input`, `textarea`, `select`, `toggle`, `checkbox`, `progress`) | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Local `<img>` | ✅ | ✅ (GDI+) | ✅ | ✅ (`LruCache`) | ✅ |
+| Local `<img>` | ✅ | ✅ (GDI+) | ✅ | ✅ (`LruCache`) | ✅ (exact path, clear on missing file) |
 | SF Symbols (`sf:*`) | ✅ | Skipped | Fallback icon | Skipped | ✅ |
 | `OnPause` / `OnResume` | AppKit activation | `WM_ACTIVATEAPP` | GTK window and dialog focus | `HostActivity` | UIApplication activation |
 | Dark mode / `OnThemeChange` | Effective appearance | `AppsUseLightTheme`, light fallback | `GTK_THEME` override or GTK settings | `HostActivity` configuration | UIKit style traits |

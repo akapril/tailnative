@@ -123,10 +123,15 @@ static void verify(UIView *root, UITextField *field) {
         EXPECT(image.image.isSymbolImage && [image.tintColor isEqual:symbolTint] &&
                image == GET(UIImageView, "image"),
                "image.symbol-restored");
-        patch([png stringByAppendingString:@".absent"], NO);
-        EXPECT(!image.image && image == GET(UIImageView, "image") &&
-               [image.tintColor isEqual:image.superview.tintColor],
-               "image.missing-cleared");
+        NSString *missing = [png stringByAppendingString:@".absent"];
+        BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:missing];
+        patch(missing, NO);
+        BOOL resolves = [UIImage imageWithContentsOfFile:missing] != nil;
+        BOOL sameImageView = image == GET(UIImageView, "image") && NODE("image") == imageID;
+        BOOL inherited = [image.tintColor isEqual:image.superview.tintColor];
+        fprintf(stdout, "Image check: exists=%d resolves=%d cleared=%d reused=%d inherited=%d\n",
+                exists, resolves, image.image == nil, sameImageView, inherited);
+        EXPECT(!exists && !image.image && sameImageView && inherited, "image.missing-cleared");
         patch(png, NO);
         EXPECT(image.image && image == GET(UIImageView, "image") && NODE("image") == imageID &&
                GET(UITextField, "name") == field && caretAt(field, 2) &&
