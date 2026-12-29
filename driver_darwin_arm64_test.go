@@ -316,3 +316,27 @@ func TestDividerFirstMouse(t *testing.T) {
 		t.Fatal("disabled handle")
 	}
 }
+
+func TestModifiedShortcuts(t *testing.T) {
+	app := New("shortcuts", 200, 200)
+	h := darwinHost{host: app}
+	got := ""
+	for _, tc := range []struct {
+		raw, key string
+		flags    uintptr
+	}{
+		{"K", "cmd+k", 1 << 20},
+		{"\uf700", "cmd+up", 1 << 20},
+		{" ", "ctrl+alt+space", 1<<18 | 1<<19},
+		{"A", "cmd+ctrl+alt+shift+a", darwinEditModifiers},
+	} {
+		app.OnKey(tc.key, func(ev Event) { got = ev.Name })
+		if !h.emitModifiedShortcut(tc.raw, tc.flags) || got != tc.key {
+			t.Fatal(tc.key, got)
+		}
+	}
+	app.OnKey("s", func(ev Event) { t.Fatal("modified event dispatched as plain") })
+	if h.emitModifiedShortcut("s", 1<<20) {
+		t.Fatal("menu shortcut consumed")
+	}
+}

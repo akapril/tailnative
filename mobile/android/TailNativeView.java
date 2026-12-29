@@ -169,6 +169,8 @@ public class TailNativeView extends FrameLayout {
     private boolean dark = false;
     private boolean suppressEvents = false;
     private SplitDrag splitDrag;
+    private DropGesture dropGesture;
+    private boolean hasDropSources;
     private int nodeSeq = 0;
     private int rootNodeId = -1;
     private int lastPatchOps = 0;
@@ -247,6 +249,12 @@ public class TailNativeView extends FrameLayout {
         if (suppressEvents || name == null || name.isEmpty()) {
             return;
         }
+        sendEvent(name, value, checked);
+    }
+
+    // Direct pointer input can arrive while listener echoes from the last
+    // patch are suppressed. Its release and cancellation must still arrive.
+    private void sendEvent(String name, String value, boolean checked) {
         String json = bridge.event(name, value == null ? "" : value, checked, widthDp, heightDp, dark);
         if (json != null && !json.isEmpty()) {
             applyTree(json);
@@ -282,6 +290,7 @@ public class TailNativeView extends FrameLayout {
             JSONObject obj = new JSONObject(trimmed);
             suppressEvents = true;
             nodeSeq = 0;
+            hasDropSources = false;
             splitDrag = null;
             viewsById.clear();
             containersById.clear();
@@ -324,7 +333,7 @@ public class TailNativeView extends FrameLayout {
             removeAllViews();
             addView(tv);
         } finally {
-            post(() -> suppressEvents = false);
+            finishUpdate();
         }
     }
 
@@ -398,7 +407,20 @@ public class TailNativeView extends FrameLayout {
             Log.e("TailNative", "patch error: " + e.getMessage());
             render();
         } finally {
-            post(() -> suppressEvents = false);
+            finishUpdate();
+        }
+    }
+
+    private void finishUpdate() {
+        post(() -> suppressEvents = false);
+        // Remember a transient source replacement even if another patch
+        // restores the same action before the user's next pointer event.
+        DropGesture drag = dropGesture;
+        if (drag != null && !drag.valid()) {
+            drag.cancelled = true;
+            post(() -> {
+                if (dropGesture == drag) drag.cancel();
+            });
         }
     }
 
@@ -434,6 +456,11 @@ public class TailNativeView extends FrameLayout {
         JSONObject ev = n.optJSONObject("ev");
         JSONObject prev = old == null ? null : old.optJSONObject("ev");
         String overlay = n.optString("ov");
+        if (v instanceof DropBox) {
+            DropBox box = (DropBox) v;
+            box.bind(n, ev);
+            hasDropSources |= box.source;
+        }
         if (v instanceof ScrollContainer) {
             ((ScrollContainer) v).setHandlerName(ev == null || disabled ? "" : ev.optString("scroll"));
         }
@@ -781,6 +808,147 @@ public class TailNativeView extends FrameLayout {
             bitmapCache.put(path, bm);
         }
         return bm;
+    }
+
+    // Divs remember only drop metadata. Legacy full trees can omit node IDs.
+    private static final class DropBox extends FrameLayout {
+        boolean disabled, source, target;
+        String value, drop, over;
+
+        DropBox(Context context) { super(context); }
+
+        void bind(JSONObject node, JSONObject ev) {
+            disabled = node.optBoolean("dis");
+            boolean div = "div".equals(node.optString("t"));
+            source = div && "drag-source".equals(node.optString("ty"));
+            target = div && "drop-target".equals(node.optString("ty"));
+            if (!source && !target) return;
+            value = node.optString("v");
+            drop = ev == null ? "" : ev.optString("drop");
+            over = ev == null ? "" : ev.optString("dragover");
+        }
+
+        boolean valid() {
+            return !disabled && !drop.isEmpty() && !value.isEmpty()
+                && value.indexOf('\r') < 0 && value.indexOf('\n') < 0;
+        }
+    }
+
+    // Follow the frontmost path only. Matching Z values use the last
+    // sibling, including after a bringToFront patch. Native scrollers block
+    // this lookup. A child such as a label can belong to a larger target.
+    private DropBox dropHit(float x, float y, String handler) {
+        if (x < 0 || y < 0 || x >= getWidth() || y >= getHeight()) return null;
+        DropBox hit = null;
+        ViewGroup parent = this;
+        for (;;) {
+            View front = null;
+            for (int i = parent.getChildCount() - 1; i >= 0; i--) {
+                View child = parent.getChildAt(i);
+                if (child.getVisibility() != VISIBLE || child.getAlpha() == 0) continue;
+                float dx = x - child.getX(), dy = y - child.getY();
+                if (dx < 0 || dy < 0 || dx >= child.getWidth() || dy >= child.getHeight()) continue;
+                if (front == null || child.getZ() > front.getZ()) front = child;
+            }
+            if (front == null) return hit;
+            if (front instanceof ScrollView) return null;
+            if (front instanceof DropBox) {
+                DropBox box = (DropBox) front;
+                if (box.disabled && (hit == null || box.target)) return null;
+                if (handler == null && box.source) {
+                    if (!box.valid()) return null;
+                    hit = box;
+                } else if (handler != null && box.target) {
+                    if (!box.valid() || !handler.equals(box.drop)) return null;
+                    hit = box;
+                }
+            }
+            if (!(front instanceof ViewGroup)) return hit;
+            x -= front.getX();
+            y -= front.getY();
+            parent = (ViewGroup) front;
+        }
+    }
+
+    private final class DropGesture {
+        final DropBox grip;
+        final String value, handler, over;
+        final float startX, startY;
+        boolean active, cancelled;
+        String target = "";
+
+        DropGesture(DropBox grip, float x, float y) {
+            this.grip = grip;
+            value = grip.value;
+            handler = grip.drop;
+            over = grip.over;
+            startX = x;
+            startY = y;
+        }
+
+        boolean valid() {
+            if (cancelled || !grip.isShown() || !grip.source || !grip.valid() || !value.equals(grip.value)
+                    || !handler.equals(grip.drop) || !over.equals(grip.over)) return false;
+            for (View v = grip; v instanceof DropBox; v = (View) v.getParent()) {
+                if (((DropBox) v).disabled || v.getAlpha() == 0) return false;
+            }
+            return true;
+        }
+
+        void cancel() {
+            dropGesture = null;
+            if (!target.isEmpty() && !over.isEmpty()) sendEvent(over, value + "\n", false);
+        }
+
+        void update(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1 || !valid()) {
+                cancel();
+                return;
+            }
+            if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP) return;
+            float x = event.getX(), y = event.getY();
+            float dx = x - startX, dy = y - startY;
+            if (!active && dx*dx + dy*dy < 16*density*density) {
+                if (action == MotionEvent.ACTION_UP) cancel();
+                return;
+            }
+            active = true;
+            DropBox box = dropHit(x, y, handler);
+            String next = box == null ? "" : box.value;
+            if (action == MotionEvent.ACTION_UP) {
+                if (box == null) {
+                    cancel();
+                } else {
+                    dropGesture = null;
+                    sendEvent(handler, value + "\n" + next, false);
+                }
+            } else if (!target.equals(next)) {
+                target = next;
+                if (!over.isEmpty()) sendEvent(over, value + "\n" + next, false);
+            }
+        }
+    }
+
+    // Capture only dedicated grips. Every other touch stays with Android,
+    // including buttons inside targets and native split divider gestures.
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            if (dropGesture != null) dropGesture.cancel();
+            if (hasDropSources) {
+                float x = event.getX(), y = event.getY();
+                DropBox grip = dropHit(x, y, null);
+                if (grip != null) {
+                    dropGesture = new DropGesture(grip, x, y);
+                    requestDisallowInterceptTouchEvent(true);
+                    return true;
+                }
+            }
+        } else if (dropGesture != null) {
+            dropGesture.update(event);
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
     }
 
     // Keep the original axis and screen coordinate through layout patches.
@@ -1155,7 +1323,7 @@ public class TailNativeView extends FrameLayout {
             }
             default: {
                 boolean scrollY = n.optBoolean("sy", false);
-                FrameLayout box = new FrameLayout(ctx);
+                FrameLayout box = new DropBox(ctx);
                 JSONArray ch = n.optJSONArray("ch");
                 // A bound list already has a Go-managed window with spacers.
                 boolean bound = ev != null && !ev.optString("scroll").isEmpty();

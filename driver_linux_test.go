@@ -556,7 +556,7 @@ func TestGTKDividerGesture(t *testing.T) {
 	ref := &gtkWidgetRef{rid: 5, node: n, events: n.Events}
 	var got string
 	h := &gtkHost{refs: map[uintptr]*gtkWidgetRef{5: ref}, host: New("test", 360, 440).On("resize", func(e Event) { got += e.Value + " " })}
-	step := func(typ int32) bool { return h.dividerEvent(5, &gdkEvent{typ: typ}) }
+	step := func(typ int32) bool { return h.pointerEvent(5, &gdkEvent{typ: typ}) }
 	const press, motion, release, broken = 4, 3, 7, 35
 	x, y = 310, 85
 	button = 3
@@ -629,7 +629,7 @@ func TestGTKDividerInputWindow(t *testing.T) {
 		widgetSetSizeRequest: func(uintptr, int32, int32) {},
 		fixedPut:             func(uintptr, uintptr, int32, int32) {},
 	}
-	h := &gtkHost{cbDivider: 23, nextRef: 1, refs: map[uintptr]*gtkWidgetRef{}}
+	h := &gtkHost{cbPointer: 23, nextRef: 1, refs: map[uintptr]*gtkWidgetRef{}}
 	h.mountTree(2, &Node{Tag: "div", Type: "split-x", Events: map[string]string{"drag": "resize"}}, &h.mainRefs)
 	if above != 1 || signals < 4 || h.refs[1].widget != 6 {
 		t.Fatalf("above=%d signals=%d", above, signals)
@@ -665,18 +665,112 @@ func TestGTKSplitCursorFollowsBinding(t *testing.T) {
 	}
 	n := &Node{Tag: "div", Type: "split-x", Events: map[string]string{"drag": "resize"}}
 	r := &gtkWidgetRef{node: n}
-	setGTKSplitCursor(r)
+	setGTKPointerCursor(r)
 	if current != 108 {
 		t.Fatal("horizontal cursor")
 	}
 	n.Type = "split-y"
-	setGTKSplitCursor(r)
+	setGTKPointerCursor(r)
 	if current != 116 {
 		t.Fatal("vertical cursor")
 	}
 	n.Disabled = true
-	setGTKSplitCursor(r)
+	setGTKPointerCursor(r)
 	if current != 0 || released != 2 {
 		t.Fatal("disabled cursor or leak")
+	}
+}
+
+func TestGTKDropGesture(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var x, y float64
+	gtk = &gtkLib{
+		eventGetButton:      func(_ *gdkEvent, out *uint32) int32 { *out = 1; return 1 },
+		eventGetRootCoords:  func(_ *gdkEvent, px, py *float64) int32 { *px, *py = x, y; return 1 },
+		eventGetState:       func(_ *gdkEvent, out *uint32) int32 { *out = 1 << 8; return 1 },
+		widgetGetWindow:     func(w uintptr) uintptr { return w },
+		windowGetOrigin:     func(w uintptr, px, py *int32) int32 { *px, *py = -90, 100; return 1 },
+		widgetGetAllocation: func(w uintptr, a *gtkAllocation) { a.x, a.y = 10, 20 },
+	}
+	source := &Node{Tag: "div", Type: "drag-source", Value: "a", W: 32, H: 32, Events: map[string]string{"drop": "move", "dragover": "over"}}
+	target := &Node{Tag: "div", Type: "drop-target", Value: "b", X: 210, Y: 70, W: 60, H: 40, Events: map[string]string{"drop": "move"}}
+	root := &Node{Tag: "div", W: 300, H: 200, Children: []*Node{source, target}}
+	var got string
+	observe := func(e Event) { got += e.Name + "=" + e.Value + ";" }
+	h := &gtkHost{mainWin: 2, fixed: 3, host: New("test", 300, 200).On("move", observe).On("over", observe),
+		refs: map[uintptr]*gtkWidgetRef{5: {rid: 5, node: source, nodeID: 2, events: source.Events}}}
+	h.rec.Reconcile(root)
+	const press, motion, release, broken = 4, 3, 7, 35
+	step := func(typ int32) bool { return h.pointerEvent(5, &gdkEvent{typ: typ}) }
+	hover := func() {
+		x, y = -75, 125
+		if !step(press) {
+			t.Fatal("inactive source")
+		}
+		x, y = 132, 192
+		step(11) // GDK_LEAVE_NOTIFY may arrive before any motion.
+		step(motion)
+	}
+	hover()
+	step(release)
+	if step(motion) || got != "over=a\nb;move=a\nb;" {
+		t.Fatalf("drop result %q", got)
+	}
+	got = ""
+	hover()
+	step(broken)
+	step(release)
+	if got != "over=a\nb;over=a\n;" || h.drag.rid != 0 {
+		t.Fatalf("lost grab %q", got)
+	}
+	got = ""
+	hover()
+	changed := *source
+	changed.Value = "other"
+	h.patchGtkRef(h.refs[5], &changed)
+	h.patchGtkRef(h.refs[5], source)
+	step(release)
+	if got != "over=a\nb;over=a\n;" {
+		t.Fatalf("restored drag source %q", got)
+	}
+	got = ""
+	hover()
+	source.Disabled = true
+	if step(release) || step(press) || got != "over=a\nb;over=a\n;" {
+		t.Fatalf("disabled %q", got)
+	}
+}
+
+func TestGTKCommandFocusMountOnly(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var focus uintptr
+	gtk = &gtkLib{
+		entryNew:             func() uintptr { return 23 },
+		signalConnectData:    func(uintptr, string, uintptr, uintptr, uintptr, uint32) uint64 { return 1 },
+		widgetSetSizeRequest: func(uintptr, int32, int32) {},
+		widgetSetSensitive:   func(uintptr, int32) {},
+		fixedPut:             func(uintptr, uintptr, int32, int32) {},
+		widgetGrabFocus:      func(w uintptr) { focus = w },
+	}
+	h := &gtkHost{nextRef: 1, refs: map[uintptr]*gtkWidgetRef{}}
+	mount := func(typ string, disabled bool) {
+		h.mountTree(2, &Node{Tag: "input", Type: typ, Disabled: disabled}, &h.mainRefs)
+		h.focusCommand()
+	}
+	mount("text", false)
+	mount("search-command", true)
+	if focus != 0 {
+		t.Fatal("ordinary or disabled input stole focus")
+	}
+	mount("search-command", false)
+	if focus != 23 {
+		t.Fatal("new command field did not take focus")
+	}
+	focus = 41
+	h.focusCommand()
+	if focus != 41 {
+		t.Fatal("existing command field stole focus")
 	}
 }

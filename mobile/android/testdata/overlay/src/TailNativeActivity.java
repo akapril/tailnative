@@ -24,6 +24,10 @@ public final class TailNativeActivity extends Activity implements TailNativeView
     public String render(float w, float h, boolean dark) { return frame; }
     public String event(String name, String value, boolean checked, float w, float h, boolean dark) {
         events += name + "/" + value + " ";
+        if ("hover".equals(name) && !value.endsWith("\n")) {
+            // Rerender the source while the pointer is captured.
+            return "[{op:u,id:61,n:" + source("card", "hover", false) + "}]";
+        }
         if ("move".equals(name)) {
             // Replace the first row with a spacer and mount one more at the end.
             return "[{op:r,id:10,pid:9},{op:c,id:90,pid:9,n:{id:90,w:180,h:40}},"
@@ -277,8 +281,91 @@ public final class TailNativeActivity extends Activity implements TailNativeView
                         MotionEvent ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 1, 1, 0);
                         if (grip.dispatchTouchEvent(ev)) events += "detached-grip ";
                         ev.recycle();
-                        view.postDelayed(this::checkResults, 100);
+                        view.postDelayed(this::testDrop, 100);
                     });
+                });
+            });
+        });
+    }
+
+    private String source(String value, String over, boolean disabled) {
+        return "{id:61,t:div,ty:'drag-source',x:8,y:8,w:52,h:44,v:'" + value + "',dis:" + disabled
+            + ",ev:{drop:moveCard,dragover:'" + over + "'}}";
+    }
+
+    private String target(int id, int y, String value, String attrs) {
+        return "{id:" + id + ",t:div,ty:'drop-target',x:110,y:" + y + ",w:100,h:36,v:'"
+            + value + "',ev:{drop:moveCard}" + attrs + "}";
+    }
+
+    private void dragTo(int x, int y) {
+        touch(MotionEvent.ACTION_DOWN, 34, 38);
+        touch(MotionEvent.ACTION_MOVE, x, y);
+        touch(MotionEvent.ACTION_UP, x, y);
+    }
+
+    private void testDrop() {
+        String decorated = source("card", "hover", false);
+        decorated = decorated.substring(0, decorated.length() - 1)
+            + ",ch:[{id:62,t:div,w:52,h:44,bg:4294967295}]}";
+        String panel = "{id:70,ov:popover,w:100,h:36,x:110,y:280}";
+        // A nested source, a button covering the target and a panel drawn
+        // before another target exercise hit order, clipping and elevation.
+        show("{id:1,w:360,h:500,ch:[{id:60,t:div,ty:'drop-target',v:card,ev:{drop:moveCard},"
+            + "x:10,y:10,w:80,h:80,ch:[" + decorated + "]},"
+            + target(63, 0, "ready", ",ch:[{id:64,t:button,w:100,h:36}]") + ","
+            + target(65, 40, "blocked", ",dis:true") + ","
+            + target(66, 80, "wrong", "").replace("moveCard", "other") + ","
+            + target(67, 120, "", "") + ","
+            + target(68, 160, "bad\\nid", "") + ","
+            + target(69, 200, "hidden", ",hop:true,opac:0") + ","
+            + panel + "," + target(71, 280, "covered", "") + ","
+            + target(72, 320, "done", "") + "]}", () -> {
+                View grip = view.findViewWithTag(61);
+                dragTo(36, 38); // below the four-dp threshold
+                touch(MotionEvent.ACTION_DOWN, 34, 38);
+                touch(MotionEvent.ACTION_MOVE, 120, 20);
+                if (view.findViewWithTag(61) != grip) events += "lost-source ";
+                touch(MotionEvent.ACTION_MOVE, 125, 20);
+                touch(MotionEvent.ACTION_MOVE, 100, 20);
+                touch(MotionEvent.ACTION_MOVE, 120, 340);
+                touch(MotionEvent.ACTION_CANCEL, 120, 340);
+                dragTo(120, 20);
+                dragTo(50, 38); // source and destination may share a value
+                for (int y : new int[]{60, 100, 140, 180, 220, 300}) dragTo(120, y);
+                view.postDelayed(this::testDropRemoval, 100);
+            });
+    }
+
+    private void testDropRemoval() {
+        touch(MotionEvent.ACTION_DOWN, 34, 38);
+        touch(MotionEvent.ACTION_MOVE, 120, 340);
+        show("[{op:r,id:72,pid:1}]", () -> {
+            touch(MotionEvent.ACTION_UP, 120, 340);
+            // Reusing the same view for different data ends the old drag,
+            // even if the source is restored before the next pointer event.
+            touch(MotionEvent.ACTION_DOWN, 34, 38);
+            touch(MotionEvent.ACTION_MOVE, 120, 20);
+            show("[{op:u,id:61,n:" + source("other", "hover", false) + "}]", () ->
+                show("[{op:u,id:61,n:" + source("card", "hover", false) + "}]", () -> {
+                    touch(MotionEvent.ACTION_UP, 120, 20);
+                    testDropRebind();
+                }));
+        });
+    }
+
+    private void testDropRebind() {
+        touch(MotionEvent.ACTION_DOWN, 34, 38);
+        touch(MotionEvent.ACTION_MOVE, 120, 20);
+        show("[{op:u,id:61,n:" + source("card", "hover", true) + "}]", () -> {
+            touch(MotionEvent.ACTION_UP, 120, 20);
+            dragTo(120, 20);
+            show("[{op:u,id:61,n:" + source("new", "", false) + "}]", () -> {
+                dragTo(120, 20);
+                touch(MotionEvent.ACTION_DOWN, 34, 38);
+                show("[{op:r,id:61,pid:60}]", () -> {
+                    touch(MotionEvent.ACTION_UP, 120, 20);
+                    view.postDelayed(this::checkResults, 100);
                 });
             });
         });
@@ -286,9 +373,13 @@ public final class TailNativeActivity extends Activity implements TailNativeView
 
     private void checkResults() {
         String expected = "hold/A tap/A open/B changed/C pick/p dialog/d edit/ab accept/ab "
-            + "move/140 latest/600 restored/0 horizontal/110 horizontal/140 horizontal/120 vertical/4 vertical/0 ";
+            + "move/140 latest/600 restored/0 horizontal/110 horizontal/140 horizontal/120 vertical/4 vertical/0 "
+            + "hover/card\nready hover/card\n hover/card\ndone hover/card\n "
+            + "hover/card\nready moveCard/card\nready hover/card\ncard moveCard/card\ncard "
+            + "hover/card\ndone hover/card\n hover/card\nready hover/card\n "
+            + "hover/card\nready hover/card\n moveCard/new\nready ";
         Log.i("OverlayCheck", expected.equals(events)
-            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag" : "FAIL " + events);
+            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag, drop" : "FAIL " + events.replace("\n", "|"));
         finish();
     }
 }

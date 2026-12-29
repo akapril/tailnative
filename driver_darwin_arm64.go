@@ -83,6 +83,8 @@ type darwinHost struct {
 	target                id
 	flippedClass          id
 	dividerClass          id
+	commandFocus          id
+	drop                  dropGesture
 	dragged               *widgetBinding
 	dragStart, dragOrigin float64
 	dragLast              string
@@ -312,7 +314,10 @@ func (h *darwinHost) initAppKit() error {
 			case "y":
 				cursor = "resizeUpDownCursor"
 			default:
-				return
+				if !dropEnabled(b.node) {
+					return
+				}
+				cursor = "openHandCursor"
 			}
 			send(self, "addCursorRect:cursor:", objc.Send[rect](self, selector("bounds")), send(class("NSCursor"), cursor))
 		}},
@@ -847,9 +852,6 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 		return false
 	}
 	flags := objc.Send[uintptr](ev, selector("modifierFlags"))
-	if flags&darwinEditModifiers != 0 {
-		return false
-	}
 	if h.win != 0 {
 		if fr := send(h.win, "firstResponder"); fr != 0 {
 			if objc.Send[bool](fr, selector("isKindOfClass:"), class("NSTextView")) ||
@@ -859,7 +861,7 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 		}
 	}
 	chars := str(send(ev, "charactersIgnoringModifiers"))
-	if chars == "" || !h.emitShortcut(chars) {
+	if chars == "" || !h.emitModifiedShortcut(chars, flags) {
 		return false
 	}
 	_ = h.rerender(false)
@@ -867,10 +869,27 @@ func (h *darwinHost) handleKeyEvent(ev id) bool {
 }
 
 func (h *darwinHost) emitShortcut(chars string) bool {
+	return h.emitModifiedShortcut(chars, 0)
+}
+
+func (h *darwinHost) emitModifiedShortcut(chars string, flags uintptr) bool {
+	prefix := ""
+	if flags&(1<<20) != 0 {
+		prefix += "cmd+"
+	}
+	if flags&(1<<18) != 0 {
+		prefix += "ctrl+"
+	}
+	if flags&(1<<19) != 0 {
+		prefix += "alt+"
+	}
+	if flags&(1<<17) != 0 {
+		prefix += "shift+"
+	}
 	var name string
 	switch chars {
 	case " ":
-		return h.host.emitKey("space")
+		return h.host.emitKey(prefix + "space")
 	case "\x1b":
 		name = "escape"
 	case "\r", "\n", "\x03": // Return, newline, keypad Enter
@@ -881,7 +900,7 @@ func (h *darwinHost) emitShortcut(chars string) bool {
 		name = "down"
 	}
 	// Keep raw AppKit shortcuts working when no named binding handles a key.
-	return name != "" && h.host.emitKey(name) || h.host.emitKey(strings.ToLower(chars))
+	return name != "" && h.host.emitKey(prefix+name) || h.host.emitKey(prefix+strings.ToLower(chars))
 }
 
 func (h *darwinHost) processPending() {
@@ -1006,7 +1025,7 @@ func (h *darwinHost) acceptsDividerMouse(view id) bool {
 		return false
 	}
 	b := h.byView[view]
-	return b != nil && splitAxis(b.node) != ""
+	return b != nil && (splitAxis(b.node) != "" || dropEnabled(b.node))
 }
 
 // AppKit delivers a drag sequence to the original hit view. Use window
@@ -1018,6 +1037,10 @@ func dividerMouse(self id, cmd sel, ev id) {
 	}
 	b := h.byView[self]
 	if b == nil || h.inAction {
+		return
+	}
+	if dragSource(b.node) {
+		h.handleLocalDrag(b, cmd, ev)
 		return
 	}
 	axis := splitAxis(b.node)
@@ -1050,6 +1073,35 @@ func dividerMouse(self id, cmd sel, ev id) {
 	defer func() { h.inAction = false }()
 	name := b.events["drag"]
 	if h.host.emitEvent(name, Event{Name: name, Value: val}) {
+		_ = h.rerender(false)
+	}
+}
+
+func (h *darwinHost) handleLocalDrag(b *widgetBinding, cmd sel, ev id) {
+	if send(b.view, "window") != h.win {
+		return
+	}
+	pt := objc.Send[nsPoint](ev, selector("locationInWindow"))
+	pos := objc.Send[nsPoint](h.content, selector("convertPoint:fromView:"), pt, id(0))
+	if cmd == selector("mouseDown:") {
+		h.dragged = b
+		h.drop.begin(b.node, pos.x, pos.y)
+		return
+	}
+	if h.dragged != b {
+		return
+	}
+	release := cmd == selector("mouseUp:")
+	if release {
+		h.dragged = nil
+	}
+	e := h.drop.update(h.root, b.node, pos.x, pos.y, release)
+	if e.Name == "" {
+		return
+	}
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	if h.host.emitEvent(e.Name, e) {
 		_ = h.rerender(false)
 	}
 }
@@ -1283,6 +1335,15 @@ func setWindowBackground(win id, old *widgetBinding, root *Node) {
 }
 
 func (h *darwinHost) commitTree(root *Node, force bool) {
+	// Wait for all ancestors to be attached. Only a new command field
+	// requests focus, so typing and ordinary patches retain the editor.
+	h.commandFocus = 0
+	defer func() {
+		if tf := h.commandFocus; tf != 0 && h.win != 0 && send(tf, "window") == h.win {
+			send(h.win, "makeFirstResponder:", tf)
+		}
+		h.commandFocus = 0
+	}()
 	Layout(root, h.width, h.height)
 	h.root = root
 
@@ -1314,7 +1375,7 @@ func canPatch(b *widgetBinding, n *Node) bool {
 	if b == nil {
 		return false
 	}
-	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Overlay != n.Overlay || b.node.Style.ScrollY != n.Style.ScrollY || splitHandle(b.node) != splitHandle(n) {
+	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Overlay != n.Overlay || b.node.Style.ScrollY != n.Style.ScrollY || !sameGrip(b.node, n) {
 		return false
 	}
 	// These styles change the native control or its wrapper.
@@ -1369,8 +1430,12 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 	b.dark = h.dark
 	b.node = n
 	b.events = n.Events
-	if splitHandle(n) && (prev.Type != n.Type || prev.Disabled != n.Disabled || prev.Events["drag"] != n.Events["drag"]) {
-		if h.dragged == b {
+	if h.dragged == b && dragSource(n) {
+		h.drop.rebind(n)
+	}
+	if (splitHandle(n) && (splitAxis(prev) != splitAxis(n) || prev.Events["drag"] != n.Events["drag"])) ||
+		(dragSource(n) && dropEnabled(prev) != dropEnabled(n)) {
+		if h.dragged == b && splitHandle(n) {
 			h.dragged = nil
 		}
 		send(send(b.view, "window"), "invalidateCursorRectsForView:", b.view)
@@ -1664,6 +1729,7 @@ func (h *darwinHost) unmountBinding(b *widgetBinding) {
 		return
 	}
 	if h.dragged == b {
+		h.drop = dropGesture{}
 		h.dragged = nil
 	}
 	for _, k := range b.kids {
@@ -1831,6 +1897,9 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		}
 		send(parent, "addSubview:", tf)
 		b.view = tf
+		if n.Type == "search-command" && !n.Disabled && !n.Style.Hidden {
+			h.commandFocus = tf
+		}
 
 	case "textarea":
 		ls := h.textareaLayerStyle(n.Style)
@@ -2060,7 +2129,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 			break
 		}
 		viewClass := h.flippedClass
-		if splitHandle(n) {
+		if splitHandle(n) || dragSource(n) {
 			viewClass = h.dividerClass
 		}
 		v := send(send(viewClass, "alloc"), "initWithFrame:", frame)

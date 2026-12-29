@@ -361,6 +361,67 @@ func TestWinScrollRangeAfterChildOnlyPatch(t *testing.T) {
 	}
 }
 
+func TestWinCommandFocusMountOnly(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	parent, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0, 0, 0, 0, 320, 160, 0, 0, 0, 0)
+	if parent == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(parent)
+	h := &winHost{dpi: 96, mainHwnd: parent, byHwnd: map[uintptr]*winControl{}, byID: map[uint16]*winControl{}, fontCache: map[winFontKey]uintptr{}}
+	defer h.cleanupGDI()
+	mount := func(typ string, disabled bool) *winControl {
+		t.Helper()
+		n := &Node{Tag: "input", Type: typ, Disabled: disabled, W: 200, H: 32}
+		before := len(h.ctrls)
+		h.mountTree(parent, nil, n, Color{}, &h.ctrls)
+		if len(h.ctrls) != before+1 {
+			t.Fatal("EDIT was not mounted")
+		}
+		return h.ctrls[before]
+	}
+	mount("text", false)
+	mount("search-command", true)
+	if h.cmdFocus != 0 {
+		t.Fatal("ordinary or disabled input requested focus")
+	}
+	c := mount("search-command", false)
+	if h.cmdFocus != c.hwnd {
+		t.Fatal("new command input did not request focus")
+	}
+	h.cmdFocus = 0
+	next := *c.node
+	next.Value = "demo"
+	h.patchWinControl(c, &next)
+	if h.cmdFocus != 0 {
+		t.Fatal("editing requested focus a second time")
+	}
+}
+
+func TestWinDropRebind(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hwnd, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0, 0, 0, 0, 40, 32, 0, 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(hwnd)
+	n := &Node{Tag: "div", Type: "drag-source", Value: "a", W: 40, H: 32, Events: map[string]string{"drop": "move", "dragover": "over"}}
+	target := &Node{Tag: "div", Type: "drop-target", Value: "b", W: 40, H: 32, Events: n.Events}
+	c := &winControl{hwnd: hwnd, node: n, events: n.Events}
+	h := &winHost{dpi: 96}
+	h.startPointer(c, winPoint{})
+	h.drag.drop.update(target, n, 24, 24, false)
+	changed := *n
+	changed.Disabled = true
+	h.patchWinControl(c, &changed)
+	h.patchWinControl(c, n)
+	if ev := h.drag.drop.update(target, n, 24, 24, true); ev.Name != "over" || ev.Value != "a\n" {
+		t.Fatalf("restored source delivered stale drop: %+v", ev)
+	}
+}
+
 func TestWinDividerDrag(t *testing.T) {
 	var got string
 	h := &winHost{dpi: 144, host: New("test", 400, 310).On("resize", func(e Event) { got += e.Value + " " }), byHwnd: map[uintptr]*winControl{}}
@@ -368,30 +429,59 @@ func TestWinDividerDrag(t *testing.T) {
 	c := &winControl{node: n, hwnd: 1, events: n.Events}
 	h.byHwnd[1] = c
 	h.byHwnd[2] = &winControl{node: &Node{Tag: "div"}, parent: c, hwnd: 2}
-	if h.splitTarget(2) != c || h.splitTarget(3) != nil {
+	if h.pointerTarget(2) != c || h.pointerTarget(3) != nil {
 		t.Fatal("decoration should reach its containing splitter")
 	}
-	h.startSplit(c, winPoint{x: -500, y: 24})
-	h.moveSplit(winPoint{x: -350, y: 40})
+	h.startPointer(c, winPoint{x: -500, y: 24})
+	h.movePointer(winPoint{x: -350, y: 40}, false)
 	n.X = 222 // application clamped the position
-	h.moveSplit(winPoint{x: -335, y: 50})
-	h.moveSplit(winPoint{x: -335, y: 60})
+	h.movePointer(winPoint{x: -335, y: 50}, false)
+	h.movePointer(winPoint{x: -335, y: 60}, false)
 	if got != "244 254 " {
 		t.Fatalf("horizontal values %q", got)
 	}
 	n.Disabled = true
-	if h.splitTarget(1) != nil {
+	if h.pointerTarget(1) != nil {
 		t.Fatal("disabled splitter")
 	}
-	h.moveSplit(winPoint{x: 40})
+	h.movePointer(winPoint{x: 40}, false)
 	n.Disabled = false
 	n.Type = "split-y"
-	h.startSplit(c, winPoint{x: 10, y: 30})
-	h.moveSplit(winPoint{x: 80, y: 105})
-	h.moveSplit(winPoint{x: 40, y: -90})
+	h.startPointer(c, winPoint{x: 10, y: 30})
+	h.movePointer(winPoint{x: 80, y: 105}, false)
+	h.movePointer(winPoint{x: 40, y: -90}, false)
 	delete(h.byHwnd, 1)
-	h.moveSplit(winPoint{y: 240})
+	h.movePointer(winPoint{y: 240}, false)
 	if got != "244 254 100 0 " {
 		t.Fatalf("vertical and stale drag %q", got)
+	}
+}
+
+func TestWinDropGesture(t *testing.T) {
+	source := &Node{Tag: "div", Type: "drag-source", Value: "a", W: 32, H: 32, Events: map[string]string{"drop": "move", "dragover": "over"}}
+	target := &Node{Tag: "div", Type: "drop-target", Value: "b", X: 210, Y: 70, W: 60, H: 40, Events: map[string]string{"drop": "move"}}
+	root := &Node{Tag: "div", W: 300, H: 200, Children: []*Node{source, target}}
+	var got string
+	observe := func(e Event) { got += e.Name + "=" + e.Value + ";" }
+	c := &winControl{node: source, hwnd: 1, events: source.Events}
+	h := &winHost{dpi: 144, root: root, host: New("test", 300, 200).On("move", observe).On("over", observe),
+		byHwnd: map[uintptr]*winControl{1: c, 2: {node: &Node{Tag: "div"}, parent: c, hwnd: 2}}}
+	if h.pointerTarget(2) != c {
+		t.Fatal("decoration blocked drag")
+	}
+	h.startPointer(c, winPoint{x: 12, y: 22})
+	h.movePointer(winPoint{x: 320, y: 109}, false)
+	h.movePointer(winPoint{x: 330, y: 120}, false)
+	h.movePointer(winPoint{x: 330, y: 120}, true)
+	if got != "over=a\nb;move=a\nb;" {
+		t.Fatalf("150%% DPI drop result %q", got)
+	}
+	got = ""
+	h.startPointer(c, winPoint{x: 8, y: 8})
+	h.movePointer(winPoint{x: 324, y: 120}, false)
+	source.Disabled = true
+	h.movePointer(winPoint{x: 324, y: 120}, true)
+	if h.pointerTarget(2) != nil || got != "over=a\nb;over=a\n;" {
+		t.Fatalf("disabled result %q", got)
 	}
 }

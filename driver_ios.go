@@ -55,6 +55,7 @@ const (
 type iosBinding struct {
 	nodeID     uint32
 	pan        iosID
+	drop       dropGesture
 	panOrigin  float64
 	panLast    string
 	lastScroll int
@@ -443,6 +444,10 @@ func (h *iosHost) handleDividerPan(sender iosID) {
 	if b == nil || h.inAction || b.pan != sender {
 		return
 	}
+	if dragSource(b.node) {
+		h.handleLocalPan(b, sender)
+		return
+	}
 	axis := splitAxis(b.node)
 	if axis == "" {
 		return
@@ -473,6 +478,33 @@ func (h *iosHost) handleDividerPan(sender iosID) {
 	defer func() { h.inAction = false }()
 	if h.host.emitEvent(name, Event{Name: name, Value: value}) {
 		_ = h.rerender()
+	}
+}
+
+func (h *iosHost) handleLocalPan(b *iosBinding, sender iosID) {
+	root := h.rec.Prev()
+	if root == nil {
+		return
+	}
+	state := objc.Send[int](sender, iosSel("state"))
+	pt := objc.Send[iosPoint](sender, iosSel("locationInView:"), h.rootView)
+	var ev Event
+	switch state {
+	case 1, 2, 3:
+		if state == 1 {
+			d := objc.Send[iosPoint](sender, iosSel("translationInView:"), h.rootView)
+			b.drop.begin(b.node, pt.x-d.x, pt.y-d.y)
+		}
+		ev = b.drop.update(root.Node, b.node, pt.x, pt.y, state == 3)
+	default:
+		ev = b.drop.cancel()
+	}
+	if ev.Name != "" {
+		h.inAction = true
+		defer func() { h.inAction = false }()
+		if h.host.emitEvent(ev.Name, ev) {
+			_ = h.rerender()
+		}
 	}
 }
 
@@ -610,10 +642,13 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 			}
 		}
 	default:
-		if b.pan != 0 && splitAxis(n) != splitAxis(old) {
-			iosSend(b.pan, "setEnabled:", false)
-			if splitAxis(n) != "" {
-				iosSend(b.pan, "setEnabled:", true)
+		if b.pan != 0 {
+			b.drop.rebind(n)
+			if splitAxis(n) != splitAxis(old) || dropEnabled(n) != dropEnabled(old) {
+				iosSend(b.pan, "setEnabled:", false)
+				if splitAxis(n) != "" || dropEnabled(n) {
+					iosSend(b.pan, "setEnabled:", true)
+				}
 			}
 		}
 		if n.Style.ScrollY && (n.Events["scroll"] != "") != (old.Events["scroll"] != "") {
@@ -915,9 +950,9 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 		}
 		iosSend(parent, "addSubview:", v)
 		b := &iosBinding{view: v, node: n, events: n.Events}
-		if splitHandle(n) {
+		if splitHandle(n) || dragSource(n) {
 			g := iosSend(iosSend(iosClass("UIPanGestureRecognizer"), "alloc"), "initWithTarget:action:", h.target, iosSel("onDividerPan:"))
-			iosSend(g, "setEnabled:", splitAxis(n) != "")
+			iosSend(g, "setEnabled:", splitAxis(n) != "" || dropEnabled(n))
 			iosSend(v, "addGestureRecognizer:", g)
 			b.pan = g
 			iosSend(g, "release")

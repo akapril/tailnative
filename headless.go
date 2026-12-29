@@ -143,3 +143,20 @@ func (h *Headless) Send(id, event string, ev Event) error {
 	}
 	return h.Render()
 }
+
+// Drop dispatches an in-window drop between two enabled template IDs. It
+// reuses the native endpoint contract without synthesizing mouse coordinates.
+func (h *Headless) Drop(sourceID, targetID string) error {
+	if err := h.checkDetached(); err != nil {
+		return err
+	}
+	source, target := h.Find(sourceID), h.Find(targetID)
+	if !dropEnabled(source) || target == nil || target.Tag != "div" || target.Type != "drop-target" || !dropEndpoint(target) || target.Events["drop"] != source.Events["drop"] {
+		return fmt.Errorf("headless: incompatible drop from %q to %q", sourceID, targetID)
+	}
+	name := source.Events["drop"]
+	if !h.app.emitEvent(name, Event{Name: name, Value: source.Value + "\n" + target.Value}) {
+		return fmt.Errorf("headless: no handler registered for %q", name)
+	}
+	return h.Render()
+}

@@ -46,6 +46,7 @@ var (
 	procLoadCursorW           = modUser32.NewProc("LoadCursorW")
 	procSetCursor             = modUser32.NewProc("SetCursor")
 	procGetCursorPos          = modUser32.NewProc("GetCursorPos")
+	procScreenToClient        = modUser32.NewProc("ScreenToClient")
 	procSetCapture            = modUser32.NewProc("SetCapture")
 	procGetCapture            = modUser32.NewProc("GetCapture")
 	procReleaseCapture        = modUser32.NewProc("ReleaseCapture")
@@ -232,6 +233,7 @@ const (
 	idcArrow        = 32512
 	idcSizeWE       = 32644
 	idcSizeNS       = 32645
+	idcSizeAll      = 32646
 	colorWindow     = 5
 	transparentMode = 1
 	psSolid         = 0
@@ -461,7 +463,8 @@ type winHost struct {
 	bitmapCache map[string]winCachedBitmap
 	gdipToken   uintptr
 	editSeq     int
-	drag        winSplitDrag
+	cmdFocus    uintptr
+	drag        winPointerDrag
 }
 
 var activeWinHost *winHost
@@ -905,7 +908,7 @@ func (h *winHost) clearBitmaps() {
 func (h *winHost) clearControls(list []*winControl) {
 	for _, c := range list {
 		if h.drag.control == c {
-			h.releaseSplit()
+			h.releasePointer()
 		}
 		delete(h.byHwnd, c.hwnd)
 		delete(h.byID, c.id)
@@ -955,7 +958,7 @@ func (h *winHost) detachRemoved(ops []PatchOp, root *ReconciledNode) []uintptr {
 			continue
 		}
 		if h.drag.control == c {
-			h.releaseSplit()
+			h.releasePointer()
 		}
 		delete(h.byNodeID, c.nodeID)
 		if h.byHwnd[c.hwnd] == c {
@@ -975,8 +978,12 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 	c.node = n
 	c.events = n.Events
 	c.boxStyle = n.Style
-	if h.drag.control == c && (splitAxis(n) != h.drag.axis || c.events["drag"] != h.drag.name) {
-		h.releaseSplit()
+	if h.drag.control == c {
+		if dragSource(n) {
+			h.drag.drop.rebind(n)
+		} else if splitAxis(n) != h.drag.axis || c.events["drag"] != h.drag.name {
+			h.releasePointer()
+		}
 	}
 
 	c.textRGB = h.textColor(n.Style)
@@ -1223,6 +1230,14 @@ func (h *winHost) rerender() error {
 			} else {
 				h.applyWinOps(ops, rn)
 			}
+			// A new command overlay takes focus after native stacking and old
+			// selection restoration. Patching results leaves editing focus alone.
+			if hwnd := h.cmdFocus; hwnd != 0 {
+				h.cmdFocus = 0
+				if c := h.byHwnd[hwnd]; c != nil && !c.node.Disabled {
+					procSetFocus.Call(hwnd)
+				}
+			}
 		}
 	}
 	for _, sw := range h.subWins {
@@ -1362,6 +1377,9 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		if sw == nil {
 			h.editSeq++
 			ctrl.editOrd = h.editSeq
+			if n.Type == "search-command" && !n.Disabled {
+				h.cmdFocus = hwnd
+			}
 		}
 	case "img":
 		if strings.HasPrefix(n.Src, "sf:") || n.Src == "" {
@@ -1977,7 +1995,8 @@ func (h *winHost) deliverScroll(hwnd uintptr) {
 	}
 }
 
-type winSplitDrag struct {
+type winPointerDrag struct {
+	drop             dropGesture
 	control          *winControl
 	axis, name, last string
 	origin           float64
@@ -1985,28 +2004,46 @@ type winSplitDrag struct {
 }
 
 // A grip may have a child HWND that paints the decorative line.
-func (h *winHost) splitTarget(hwnd uintptr) *winControl {
+func (h *winHost) pointerTarget(hwnd uintptr) *winControl {
 	for c := h.byHwnd[hwnd]; c != nil; c = c.parent {
-		if splitAxis(c.node) != "" {
+		if splitAxis(c.node) != "" || c.subWin == nil && dropEnabled(c.node) {
 			return c
 		}
 	}
 	return nil
 }
 
-func (h *winHost) startSplit(c *winControl, pos winPoint) {
+func (h *winHost) logicalPoint(pos winPoint) (float64, float64) {
+	return float64(pos.x) * 96 / float64(h.dpi), float64(pos.y) * 96 / float64(h.dpi)
+}
+
+func (h *winHost) startPointer(c *winControl, pos winPoint) {
+	if dropEnabled(c.node) {
+		h.drag = winPointerDrag{control: c}
+		x, y := h.logicalPoint(pos)
+		h.drag.drop.begin(c.node, x, y)
+		return
+	}
 	axis := splitAxis(c.node)
 	origin, start := c.node.X, pos.x
 	if axis == "y" {
 		origin, start = c.node.Y, pos.y
 	}
-	h.drag = winSplitDrag{control: c, axis: axis, name: c.events["drag"], origin: origin, start: start, last: dragValue(origin, 0)}
+	h.drag = winPointerDrag{control: c, axis: axis, name: c.events["drag"], origin: origin, start: start, last: dragValue(origin, 0)}
 }
 
-func (h *winHost) moveSplit(pos winPoint) {
+func (h *winHost) movePointer(pos winPoint, release bool) {
 	d := &h.drag
 	c := d.control
-	if c == nil || h.inAction || h.byHwnd[c.hwnd] != c || splitAxis(c.node) != d.axis || c.events["drag"] != d.name {
+	if c == nil || h.inAction || h.byHwnd[c.hwnd] != c {
+		return
+	}
+	if dragSource(c.node) {
+		x, y := h.logicalPoint(pos)
+		h.sendPointer(d.drop.update(h.root, c.node, x, y, release))
+		return
+	}
+	if splitAxis(c.node) != d.axis || c.events["drag"] != d.name {
 		return
 	}
 	screen := pos.x
@@ -2018,28 +2055,46 @@ func (h *winHost) moveSplit(pos winPoint) {
 		return
 	}
 	d.last = value
+	h.sendPointer(Event{Name: d.name, Value: value})
+}
+
+func (h *winHost) sendPointer(ev Event) {
+	if h.inAction || h.closed || ev.Name == "" {
+		return
+	}
 	h.inAction = true
 	defer func() { h.inAction = false }()
-	if h.host.emitEvent(d.name, Event{Name: d.name, Value: value}) {
+	if h.host.emitEvent(ev.Name, ev) {
 		_ = h.rerender()
 	}
 }
 
-func (h *winHost) releaseSplit() {
+func (h *winHost) releasePointer() {
 	c := h.drag.control
 	if c == nil {
 		return
 	}
-	h.drag = winSplitDrag{}
+	h.drag = winPointerDrag{}
 	// Capture may have been transferred to a menu or another control.
 	if owner, _, _ := procGetCapture.Call(); owner == c.hwnd {
 		procReleaseCapture.Call()
 	}
 }
 
-func winCursorPosition() (winPoint, bool) {
+func (h *winHost) cancelPointer() {
+	ev := h.drag.drop.cancel()
+	h.releasePointer()
+	h.sendPointer(ev)
+}
+
+// Split uses stable screen deltas. Drops need coordinates relative to
+// the client area of the main window, excluding the native title and menu.
+func (h *winHost) cursorPosition(c *winControl) (winPoint, bool) {
 	var p winPoint
 	ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
+	if ok != 0 && dragSource(c.node) {
+		ok, _, _ = procScreenToClient.Call(h.mainHwnd, uintptr(unsafe.Pointer(&p)))
+	}
 	return p, ok != 0
 }
 
@@ -2051,10 +2106,12 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	}
 	switch msg {
 	case wmSetCursor:
-		if c := h.splitTarget(hwnd); c != nil {
+		if c := h.pointerTarget(hwnd); c != nil {
 			cursor := uintptr(idcSizeWE)
 			if splitAxis(c.node) == "y" {
 				cursor = idcSizeNS
+			} else if dropEnabled(c.node) {
+				cursor = idcSizeAll
 			}
 			if handle, _, _ := procLoadCursorW.Call(0, cursor); handle != 0 {
 				procSetCursor.Call(handle)
@@ -2062,11 +2119,11 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 		}
 	case wmLButtonDown:
-		if c := h.splitTarget(hwnd); c != nil && !h.inAction {
-			if pos, ok := winCursorPosition(); ok {
+		if c := h.pointerTarget(hwnd); c != nil && !h.inAction {
+			if pos, ok := h.cursorPosition(c); ok {
 				procSetCapture.Call(c.hwnd)
 				if owner, _, _ := procGetCapture.Call(); owner == c.hwnd {
-					h.startSplit(c, pos)
+					h.startPointer(c, pos)
 				}
 			}
 			return 0
@@ -2075,21 +2132,23 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if c := h.drag.control; c != nil && c.hwnd == hwnd {
 			const mkLButton = 1
 			if wParam&mkLButton == 0 {
-				h.releaseSplit()
-			} else if pos, ok := winCursorPosition(); ok {
-				h.moveSplit(pos)
+				h.cancelPointer()
+			} else if pos, ok := h.cursorPosition(c); ok {
+				h.movePointer(pos, false)
+			} else {
+				h.cancelPointer()
 			}
 			return 0
 		}
 	case wmCaptureChanged:
 		if c := h.drag.control; c != nil && c.hwnd == hwnd {
-			h.drag = winSplitDrag{}
+			h.cancelPointer()
 		}
 	case wmCancelMode:
-		h.releaseSplit()
+		h.cancelPointer()
 	case wmActivateApp:
 		if wParam == 0 {
-			h.releaseSplit()
+			h.cancelPointer()
 		}
 		// Windows broadcasts to each top-level window on the UI thread.
 		if hwnd == h.mainHwnd && !h.closed {
@@ -2230,10 +2289,12 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 	case wmLButtonUp:
 		if c := h.drag.control; c != nil && c.hwnd == hwnd {
-			if pos, ok := winCursorPosition(); ok {
-				h.moveSplit(pos)
+			if pos, ok := h.cursorPosition(c); ok {
+				h.movePointer(pos, true)
+				h.releasePointer()
+			} else {
+				h.cancelPointer()
 			}
-			h.releaseSplit()
 			return 0
 		}
 		if c, ok := h.byHwnd[hwnd]; ok && !c.node.Disabled && !h.inAction {
@@ -2410,7 +2471,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		if c := h.drag.control; c != nil && c.hwnd == hwnd {
-			h.releaseSplit()
+			h.releasePointer()
 		}
 		if hwnd == h.mainHwnd {
 			h.closed = true
