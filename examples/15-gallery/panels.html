@@ -1,0 +1,25 @@
+<div>
+ {{if .Basic.Open}}
+ {{if eq .Tag "ui-dialog"}}
+ <ui-dialog id="dialog" title="归档这份手记？" cancel-label="取消" confirm-label="确认归档" on:confirm="archive" on:cancel="dismiss">
+  <p class="text-slate-700 dark:text-slate-200">你可以随时将它恢复到草稿箱。</p>
+ </ui-dialog>
+ {{else if eq .Tag "ui-toast"}}
+ <ui-toast id="toast" message="手记已移至归档" on:close="dismiss">
+  <button id="undo" on:click="restore" class="w-16 h-8 text-sm text-white bg-indigo-600 rounded-lg">撤销</button>
+ </ui-toast>
+ {{else if eq .Tag "ui-popover"}}
+ <ui-popover id="popup" anchor="trigger" title="选择标记颜色" on:close="dismiss">
+  <div class="flex-row h-9 gap-2">
+   <button id="blue" on:click="mark" value="blue" class="flex-1 bg-blue-600 text-white rounded-lg">蓝色</button>
+   <button id="green" on:click="mark" value="green" class="flex-1 bg-emerald-600 text-white rounded-lg">绿色</button>
+  </div>
+ </ui-popover>
+ {{else if eq .Tag "ui-context-menu"}}
+ <ui-context-menu id="menu" anchor="trigger" title="手记操作" on:select="mark" on:close="dismiss"/>
+ {{end}}
+ {{end}}
+ {{if eq .Tag "ui-command-palette"}}
+ <ui-command-palette id="cmd" title="跳转组件" placeholder="输入组件名称" empty-label="没有匹配的组件" close-label="关闭" on:query="cmd-query" on:select="cmd-select" on:action="cmd-action" on:up="cmd-prev" on:down="cmd-next" on:submit="cmd-enter" on:escape="cmd-close"/>
+ {{end}}
+</div>

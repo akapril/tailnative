@@ -5,6 +5,8 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [Gallery](examples/15-gallery/) brings all 38 optional widgets into a desktop app with searchable examples, reset and copyable template calls. The catalog test tracks the widget registry.
+- [Local verification notes](docs/release-check.md) record platform coverage, Hello budgets, Gallery measurements and remaining checks.
 - [Chart](docs/chart.md) draws multi-series lines and grouped bars with native category selection. [Graph and Diagram](docs/graph.md) route directed arrows around native nodes and provide relationship and dependency layouts.
 - [NodeEditor](docs/nodeeditor.md) adds grid placement, local drag and drop, edge edits and bounded undo history. [Flow](examples/14-flow/) shares selections, counts and a saved workflow across all four views.
 - [RichText and Markdown](docs/richtext.md) lay out native labels, styled runs and link buttons. [CodeEditor](docs/codeeditor.md) adds search, replacement, line operations, history and a separate Go token preview.
@@ -33,6 +35,12 @@ All notable changes to TailNative are recorded here.
 - **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- Keyed sibling moves and insertions replay in order. Switching between plain and secure text inputs creates a compatible native control.
+- A failed mobile render keeps the last encoded tree. Android updates offscreen virtual rows, removes stale event bindings and respects insertion indices.
+- Template expressions handle single quotes, nil embedded pointers, non-string keys and cyclic pointer chains. Explicit private fields evaluate to an empty value. Invalid repeated `else` branches fail early.
+- Text measurement rejects stale cache writes when a measurer changes. AppKit bounds native font and color caches, and Apple views clear missing or removed images.
+- Desktop window teardown releases native references. GTK dispatches switch notifications with the correct signature and releases owned strings.
+- The optional browser preview serializes rendering with event handlers and dispatch work. Window updates from an event no longer deadlock.
 - GTK3 multiline fields apply the requested font, padding and dark theme colors to the text area.
 - macOS now dispatches modifier combinations to registered window shortcuts while preserving text editing shortcuts.
 - Column layouts use the capped child width for center and end alignment. This keeps a narrow preview centered as its pane grows.

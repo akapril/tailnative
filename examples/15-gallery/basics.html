@@ -1,0 +1,50 @@
+<div class="flex-1 items-center justify-center gap-5 rounded-xl bg-[#f4f7fc] dark:bg-slate-800">
+ {{if eq .Tag "ui-empty-state"}}
+ {{if .Basic.Created}}
+ <h2 class="text-xl font-bold text-slate-800 dark:text-white">第一份手记已创建</h2>
+ <button id="remove" on:click="reset" class="w-28 h-9 rounded-lg bg-indigo-600 text-white">移除草稿</button>
+ {{else}}
+ <ui-empty-state title="草稿箱是空的" description="写下今天的第一段旅行见闻。">
+  <slot name="actions">
+   <button id="create" on:click="create" class="w-28 h-9 text-sm rounded-lg bg-indigo-600 text-white">创建手记</button>
+  </slot>
+ </ui-empty-state>
+ {{end}}
+ {{else if eq .Tag "ui-search"}}
+ <h2 class="text-xl font-bold text-slate-900 dark:text-white">查找手记</h2>
+ <ui-search id="search" submit-id="submit" clear-id="erase" value="{{.Basic.Search}}" placeholder="试试「手记」或「夜色」" submit-label="搜索" clear-label="清空" on:change="search-text" on:submit="search-submit" on:clear="search-clear" class="w-100 flex-row items-center h-10 gap-2" input-class="flex-1 h-9 text-sm rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white"/>
+ <span id="result" class="text-slate-600 dark:text-slate-200">{{.Basic.Result}}</span>
+ {{else if eq .Tag "ui-field"}}
+ <ui-field class="w-92 h-20 gap-2" label="手记标题">
+  <input id="title" value="{{.Basic.Text}}" on:change="title" class="h-10 bg-white dark:bg-slate-700 text-slate-900 dark:text-white rounded-lg"/>
+ </ui-field>
+ <span id="echo" class="w-92 truncate text-slate-600 dark:text-slate-200">预览   /   {{.Basic.Text}}</span>
+ {{else if eq .Tag "ui-pager"}}
+ <h2 id="story" class="text-2xl font-semibold text-slate-900 dark:text-white">{{if eq .Basic.Page 1}}北岸手记{{else if eq .Basic.Page 2}}港口手记{{else}}城市夜色{{end}}</h2>
+ <ui-pager label="第 {{.Basic.Page}} 页，共 3 页" prev-id="prev" next-id="next" prev-disabled="{{if eq .Basic.Page 1}}true{{else}}false{{end}}" next-disabled="{{if eq .Basic.Page 3}}true{{else}}false{{end}}" on:prev="page-prev" on:next="page-next" class="w-60 flex-row items-center h-10 gap-3 justify-center"/>
+ {{else if eq .Tag "ui-command-palette"}}
+ <h2 class="text-xl font-semibold text-slate-800 dark:text-white">快速前往任意组件</h2>
+ <button id="commands" on:click="commands" class="w-36 h-10 text-sm rounded-lg bg-indigo-600 text-white">打开命令面板</button>
+ {{else}}
+ <div class="w-104 h-50 p-6 gap-4 justify-center rounded-xl bg-white dark:bg-slate-900">
+  <div class="h-10 flex-row items-center gap-3">
+   <h2 class="flex-1 text-2xl font-semibold text-slate-900 dark:text-white">北岸手记</h2>
+   {{if eq .Tag "ui-badge"}}
+   <ui-badge id="approval" tone="{{if .Basic.Approved}}bg-emerald-100 text-emerald-700{{else}}bg-amber-100 text-amber-700{{end}}">{{.Basic.Note}}</ui-badge>
+   {{else}}
+   <span id="color" class="text-sm font-medium {{if eq .Basic.Color "蓝色"}}text-blue-600 dark:text-blue-400{{else}}text-emerald-700 dark:text-emerald-400{{end}}">{{.Basic.Color}}标记</span>
+   {{end}}
+  </div>
+  <span id="folder" class="text-sm text-slate-500 dark:text-slate-300">旅行文集   /   {{if .Basic.Archived}}已归档{{else}}草稿箱{{end}}</span>
+  {{if eq .Tag "ui-badge"}}
+  <button id="approve" on:click="approve" class="w-28 h-9 rounded-lg bg-indigo-600 text-white text-sm">{{if .Basic.Approved}}撤回审核{{else}}通过审核{{end}}</button>
+  {{else if .Basic.Archived}}
+  <button id="restore" on:click="restore" class="w-28 h-9 rounded-lg bg-indigo-600 text-white text-sm">恢复草稿</button>
+  {{else if eq .Tag "ui-toast"}}
+  <button id="trigger" on:click="archive" class="w-28 h-9 rounded-lg bg-indigo-600 text-white text-sm">归档手记</button>
+  {{else}}
+  <button id="trigger" on:click="show" on:contextmenu="show" class="w-28 h-9 rounded-lg bg-indigo-600 text-white text-sm">{{if eq .Tag "ui-dialog"}}归档手记{{else if eq .Tag "ui-popover"}}设置标记{{else}}更多操作{{end}}</button>
+  {{end}}
+ </div>
+ {{end}}
+</div>

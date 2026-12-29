@@ -9,6 +9,21 @@
 
 TailNative maps a focused HTML and Tailwind subset to AppKit, Win32, GTK3, Android Views and UIKit. Desktop builds use `CGO_ENABLED=0` without a WebView, JavaScript engine or Node build step.
 
+## Explore 38 native components
+
+Run [Gallery](examples/15-gallery/) to try the built-in widgets in one desktop window. Select **Chart** to explore ferry traffic or **NodeEditor** to rearrange a workflow. Search by English name, Chinese label or tag. View and copy the component call, then follow the [binding examples](examples/15-gallery/README.md) to connect the Go model and events.
+
+```sh
+CGO_ENABLED=0 go run ./examples/15-gallery
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/gallery-dark.png">
+  <img src="docs/screenshots/gallery.png" alt="Native Gallery showing two chart series and a selectable weekday">
+</picture>
+
+See the [current platform checks and budgets](docs/release-check.md) and the [API support matrix](docs/api.md#cross-platform-feature-matrix).
+
 ## Try Triage
 
 [Triage](examples/05-triage/) is a local task board. Start with seven in-memory tasks, select two unfinished rows and choose **批量完成**. Compare each change, confirm once, then undo the whole batch. Run without `demo` to keep a local board.
@@ -161,7 +176,9 @@ Run `go test ./component -run ExampleLibrary -v` for a working custom component 
 | :---: | :---: | :---: | :---: |
 | ![Menubar Dark](docs/screenshots/menubar-dark.png) | ![System Pulse Dark](docs/screenshots/sysmon-dark.png) | ![ImageKit Light](docs/screenshots/imagekit-light.png) | ![Hello Dark](docs/screenshots/hello-dark.png) |
 
-## Benchmark: TailNative vs WKWebView (Apple M4)
+## Historical TailNative and WKWebView benchmark on Apple M4
+
+These measurements describe the earlier benchmark builds. The [current local measurements](docs/release-check.md) compare Hello with the preceding source revision and include Gallery.
 
 Measured on macOS 15.8.3 (`darwin/arm64`), Go 1.27.5, `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"`. `otool -L` confirms TailNative binaries link only `libSystem.B.dylib` and `libresolv.9.dylib`.
 
@@ -238,7 +255,9 @@ app.On("greet", func(tailnative.Event) { s.Greeting = "Hello, " + s.Name + "!" }
 app.Run(ui, s)
 ```
 
-## Cross-Platform Matrix (v0.3.0)
+## Historical platform measurements for v0.3.0
+
+The following table records the v0.3.0 binaries. Refer to the [current verification record](docs/release-check.md) for the unreleased changes.
 
 | Platform | Backend | CGO | Artifact Size (`01-hello`) | Measured Memory / Launch | Verification |
 | --- | --- | :---: | ---: | --- | --- |
@@ -252,15 +271,14 @@ Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + S
 
 ## Framework features
 
-- **Tags:** `div`, `section`, `h1`–`h3`, `p`, `span`, `label`, `input` (`type="password"`, `placeholder`), `textarea`, `button`, `checkbox`, `toggle` (`NSSwitch`), `select` (`NSPopUpButton`), `progress`, `img` (local files or `sf:<symbol>` SF Symbols)
+- **Tags:** `div`, `section`, `h1`–`h3`, `p`, `span`, `label`, `input` (`type="password"`, `placeholder`), `textarea`, `button`, `checkbox`, `toggle` (`NSSwitch`), `select` (`NSPopUpButton`), `progress`, `canvas`, `img` (local files or `sf:<symbol>` SF Symbols)
 - **Tailwind subset:** `flex`, `flex-row`, `flex-col`, `flex-1`, `grid`, `grid-cols-*`, `gap-*`, `p/px/py/pt/pr/pb/pl-*`, `w/h/min-w/min-h/max-w-*`, `w-full`, `h-full`, `items-*`, `justify-*`, `overflow-y-auto`, `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `backdrop-blur`, `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `opacity-*`, `hidden`, `dark:*`
 - **Zero-bloat template engine:** lightweight built-in `{{.Field}}`, `{{if [not] .Cond}}...{{else if ...}}...{{else}}...{{end}}`, `{{if eq/ne .A .B}}`, and `{{range .Slice}}...{{end}}` with automatic XML escaping (no `html/template`, `net/url`, or `encoding/json`)
 - **Native integration:** menubar status-bar popovers (`app.Menubar(icon, title)` + `app.SetMenubarTitle`), frosted-glass vibrancy (`app.Vibrancy(true)` via `NSVisualEffectView`), live window resize re-layout (`MinSize` / `Resize` / `SetTitle`), secondary windows (`app.OpenWindow`), automatic dark mode (`effectiveAppearance`), Tailwind-styled primary buttons via `CALayer`, scrollable `NSTextView` `textarea`, styled & auto-virtualized `overflow-y-auto` containers, native menu declarations (`app.Menu`), file drag-and-drop (`app.OnDrop`), system clipboard (`CopyText` / `PasteText`), native dialogs (`Alert` / `Confirm`), native `⌘Q / ⌘C / ⌘V / ⌘X / ⌘A` menu, window shortcuts (`app.OnKey` / `app.OnKeyWhen`), permissionless global hotkeys (`app.OnGlobalKey` via Carbon), `NSOpenPanel` / `NSSavePanel` (`app.PickFolder` / `app.PickFile` / `app.SaveFile`), race-free `app.Dispatch(fn)` for background goroutines, in-place view patching
 
-## What This Is NOT
+## Scope
 
-- **Not a browser.** Arbitrary HTML, CSS Grid spanning, keyframes, pseudo-elements, and JavaScript are intentionally out of scope.
-- **Not a replacement for Wails/Tauri/MyGo** if you need full web ecosystems or mature enterprise widget suites today.
+The supported tags and styles target native forms, productivity tools and local dashboards. Arbitrary HTML, grid spanning, CSS keyframes, pseudo-elements and JavaScript remain out of scope.
 
 ## Roadmap
 
@@ -275,15 +293,16 @@ Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + S
 
 **Next (driven by real issues & use cases)**
 - Verify the native Triage workflow on Windows and test keyboard navigation across all desktop hosts.
-- Build reusable form validation and keyboard-accessible data tables around real application workflows.
+- Verify focus order and screen-reader announcements in the existing form, table and overlay workflows.
 - Connect Android text measurement to Go layout and test keyed list recycling across hosts.
 
 **Non-goals**
 - Full browser CSS/DOM parity or JavaScript runtime
-- Custom GPU widget rendering (staying on real AppKit keeps binaries ~2.5 MB and controls native)
+- A custom GPU control toolkit. Canvas delegates drawing to system APIs.
 
 ## Documentation
 
+- [Gallery](examples/15-gallery/) and [local checks for v0.4.0](docs/release-check.md)
 - [Using and sharing components](docs/components.md)
 - [Reversible actions and headless tests](docs/actions.md)
 - [Triage desktop and CLI guide](examples/05-triage/)
@@ -291,7 +310,7 @@ Optional offline browser preview backend (`-tags tailnative_web`, `net/http` + S
 - [Mobile Guide (Android & iOS)](docs/mobile.md) — `mobile` JSON tree protocol, reusable `TailNativeView.java` SDK, and iOS `c-archive` build notes.
 - [Roadmap](docs/roadmap.md) — P0–P4 evolution plan and non-goals.
 - [Engineering Rules](AGENTS.md) — Size budgets, multi-platform rules, and DoD.
-- [Changelog](CHANGELOG.md) — Release history (`v0.2.0` – `v0.3.0`).
+- [Changelog](CHANGELOG.md) — Unreleased changes and release history.
 
 ## Development
 

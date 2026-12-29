@@ -8,6 +8,8 @@ Try the [runnable ticket example](../component/example_test.go) from the reposit
 GOWORK=off CGO_ENABLED=0 go test -count=1 -v ./component -run '^ExampleLibrary$'
 ```
 
+Browse all 38 built-in tags with `go run ./examples/15-gallery`. [Gallery](../examples/15-gallery/) links each working example to its guide and exposes the template call for copying. The corresponding Go model and event handlers live in the example package.
+
 ## Use a library
 
 Save this program in a new directory inside the module. Run `go run .` from that directory. Type in the field to update the badge.
@@ -134,7 +136,7 @@ Import the package in the app, then use `lib := append(widgets.All(), controls.A
 
 ### Static checks for custom libraries
 
-`tailnative-check` recognizes the nine built-in widgets. For a third-party library, export its definitions from a separate development command so the checker can inspect them without executing the app. Replace the import path below with your module path.
+`tailnative-check` recognizes all definitions returned by `widgets.All()`. For a third-party library, export its definitions from a separate development command so the checker can inspect them without executing the app. Replace the import path below with your module path.
 
 ```go
 package main

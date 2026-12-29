@@ -1,0 +1,148 @@
+<div class="flex-1">
+ {{if eq .Tag "ui-app-shell"}}
+ <ui-app-shell id="sh-desk" class="flex-1 bg-slate-50 dark:bg-slate-800 rounded-xl" main-class="p-6 gap-4 justify-center">
+  <slot name="header">
+   <div class="h-14 flex-row px-5 items-center gap-3 bg-[#1a3756]">
+    <span class="flex-1 text-white text-lg font-bold">海岸漫游</span>
+    <button id="sh-next" value="{{if eq .Shell.Nav.Selected "pier"}}tower{{else}}pier{{end}}" on:click="sh-nav" class="w-24 h-8 rounded-lg text-sm bg-[#9fe6d2] text-[#14453c]">切换站点</button>
+   </div>
+  </slot>
+  <slot name="sidebar">
+   <div class="w-40 h-full p-4 gap-3 bg-slate-100 dark:bg-slate-900">
+    <span class="h-7 text-xs font-semibold text-slate-500 dark:text-slate-300">北岸路线</span>
+    <button id="sh-pier" value="pier" on:click="sh-nav" class="h-10 rounded-lg text-sm {{if eq .Shell.Nav.Selected "pier"}}bg-indigo-600 text-white{{else}}bg-white text-slate-700 dark:bg-slate-700 dark:text-white{{end}}">渡轮码头</button>
+    <button id="sh-tower" value="tower" on:click="sh-nav" class="h-10 rounded-lg text-sm {{if eq .Shell.Nav.Selected "tower"}}bg-indigo-600 text-white{{else}}bg-white text-slate-700 dark:bg-slate-700 dark:text-white{{end}}">白色灯塔</button>
+   </div>
+  </slot>
+  <span id="sh-heading" class="h-10 text-2xl font-bold text-slate-800 dark:text-white">{{.Shell.Greeting}}</span>
+  <span class="h-9 text-sm text-slate-600 dark:text-slate-300">{{.Shell.Caption}}</span>
+  <slot name="footer">
+   <div class="h-10 px-5 flex-row items-center bg-[#def3ed] dark:bg-[#173d42]">
+    <span class="text-sm text-[#186354] dark:text-[#a5eedb]">当前站点　/　{{.Shell.Nav.Label}}</span>
+   </div>
+  </slot>
+ </ui-app-shell>
+ {{end}}
+
+ {{if eq .Tag "ui-sidebar"}}
+ <div class="flex-1 flex-row gap-4">
+  <ui-sidebar id="sh-side" data=".Shell.Nav" title="沿岸地图" on:select="sh-nav" on:toggle="sh-toggle" class="w-50 h-full p-4 rounded-xl gap-2 bg-slate-100 dark:bg-slate-800" item-class="bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-100"/>
+  <div class="flex-1 h-full justify-center p-6 gap-4">
+   <span id="sh-page" class="h-7 text-sm font-semibold text-indigo-600 dark:text-indigo-100">{{.Shell.Nav.Label}}</span>
+   <span class="h-10 text-2xl font-bold text-slate-800 dark:text-white">{{.Shell.Greeting}}</span>
+   <span class="h-8 text-sm text-slate-600 dark:text-slate-300">{{.Shell.Caption}}</span>
+  </div>
+ </div>
+ {{end}}
+
+ {{if eq .Tag "ui-breadcrumb"}}
+ <div class="flex-1 p-6 gap-4 justify-center">
+  <ui-breadcrumb id="sh-path" data=".Shell.Nav" on:select="sh-nav" item-class="w-24 h-8 rounded-lg text-sm font-medium text-indigo-700 bg-indigo-50 dark:text-indigo-100 dark:bg-indigo-900"/>
+  <div class="h-40 rounded-xl bg-[#183754] p-6 justify-center gap-3">
+   <span class="h-10 text-2xl font-semibold text-white">{{.Shell.Greeting}}</span>
+   <span class="h-8 text-sm text-[#c1dedf]">{{.Shell.Caption}}</span>
+  </div>
+  <div class="h-10 flex-row items-center gap-3">
+   <span class="flex-1 text-sm text-slate-500 dark:text-slate-300">点击路径中的上级目录，或直接跳转到站点。</span>
+   <button id="sh-jump" value="{{if eq .Shell.Nav.Selected "market"}}pier{{else}}market{{end}}" on:click="sh-nav" class="w-32 h-9 rounded-lg text-sm font-medium bg-indigo-600 text-white">{{if eq .Shell.Nav.Selected "market"}}前往渡轮码头{{else}}前往周末市集{{end}}</button>
+  </div>
+ </div>
+ {{end}}
+
+ {{if eq .Tag "ui-toolbar"}}
+ <div class="flex-1 p-6 justify-center gap-3">
+  <ui-toolbar id="sh-tools" data=".Shell.Toolbar" on:action="sh-action" class="h-12 flex-row gap-2 items-center">
+   <span class="flex-1 text-lg font-bold text-slate-800 dark:text-white">航线卡片</span>
+  </ui-toolbar>
+  <div id="sh-card" class="h-52 rounded-2xl p-7 justify-center gap-4 {{if .Shell.Night}}bg-[#152b4a]{{else}}bg-[#d6f3eb]{{end}}">
+   <span id="sh-time" class="h-10 font-bold text-2xl {{if .Shell.Night}}text-white{{else}}text-[#144947]{{end}}">{{if .Shell.Night}}20:30　夜航{{else}}07:30　早班{{end}}</span>
+   <div class="h-5 flex-row items-center gap-1">
+    <div class="w-4 h-4 rounded-full bg-[#0f9f92]"></div>
+    <div class="flex-1 h-1 bg-[#0f9f92]"></div>
+    <div class="w-4 h-4 rounded-full bg-[#e88d4e]"></div>
+   </div>
+   {{if .Shell.Labels}}
+   <div class="h-7 flex-row items-center">
+    <span id="sh-start" class="flex-1 text-sm font-semibold {{if .Shell.Night}}text-white{{else}}text-[#144947]{{end}}">北岸码头</span>
+    <span class="text-sm font-semibold {{if .Shell.Night}}text-white{{else}}text-[#144947]{{end}}">南岸码头</span>
+   </div>
+   {{end}}
+  </div>
+ </div>
+ {{end}}
+
+ {{if eq .Tag "ui-split-pane"}}
+ <div class="flex-1 gap-4 p-4">
+  <div class="h-10 flex-row gap-2 items-center">
+   <span class="flex-1 text-sm text-slate-600 dark:text-slate-200">拖动分隔条调整版面</span>
+   <button id="sh-shrink" value="smaller" on:click="sh-resize" class="w-20 h-9 rounded-lg text-sm bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-white">缩窄</button>
+   <button id="sh-grow" value="larger" on:click="sh-resize" class="w-20 h-9 rounded-lg text-sm bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-white">加宽</button>
+   <button id="sh-restore" value="reset" on:click="sh-resize" class="w-20 h-9 rounded-lg text-sm bg-indigo-600 text-white">复位</button>
+  </div>
+  <ui-split-pane id="sh-panels" data=".Shell.Split" on:drag="sh-resize" class="flex-1" first-class="bg-[#d9f5ed] rounded-xl items-center justify-center gap-3" second-class="bg-[#203852] rounded-xl items-center justify-center gap-3" grip-class="bg-indigo-500">
+   <slot name="first">
+    <span class="h-8 w-full text-center text-lg font-bold text-[#105a4a]">路线清单</span>
+    <span id="sh-size" class="h-7 w-full text-center text-sm font-mono text-[#177767]">{{.Shell.Split.Size}} pt</span>
+   </slot>
+   <slot name="second">
+    <span class="h-8 w-full text-center text-lg font-bold text-white">地图预览</span>
+    <span class="h-7 w-full text-center text-sm text-[#a7dddc]">跟随可用宽度调整</span>
+   </slot>
+  </ui-split-pane>
+ </div>
+ {{end}}
+
+ {{if eq .Tag "ui-sortable-list"}}
+ <div class="flex-1 justify-center p-5 gap-4">
+  <span class="h-8 text-lg font-bold text-slate-800 dark:text-white">周末路线　·　4 站</span>
+  <ui-sortable-list id="sh-list" data=".Shell.List" on:select="sh-select" on:up="sh-up" on:down="sh-down" on:dragover="sh-preview" on:drop="sh-sort" item-class="bg-slate-50 dark:bg-slate-800" label-class="h-9 flex-1 rounded-lg text-sm font-medium bg-white text-slate-700 dark:bg-slate-700 dark:text-slate-100">
+    <span id="sh-position-{{.ID}}" class="w-14 h-8 text-center text-sm text-slate-500 dark:text-slate-300">第 {{.Number}} 站</span>
+  </ui-sortable-list>
+  <span id="sh-current" class="h-8 text-sm text-slate-500 dark:text-slate-300">已选中「{{.Shell.Selected}}」，拖动横线或点击箭头调整顺序。</span>
+ </div>
+ {{end}}
+
+ {{if eq .Tag "ui-drag-handle"}}
+ <div class="flex-1 p-6 gap-4 justify-center">
+  <span class="h-8 text-lg font-semibold text-slate-800 dark:text-white">挑选封面照片</span>
+  <div class="h-20 flex-row gap-4 items-center p-4 bg-slate-100 dark:bg-slate-800 rounded-xl">
+   <ui-drag-handle id="sh-grip" value="photo" on:drop="sh-drop" on:dragover="sh-hover" class="w-12 h-12 rounded-xl bg-indigo-600" bar-class="bg-white"/>
+   <div class="flex-1 gap-1 justify-center">
+    <span class="h-6 font-semibold text-slate-800 dark:text-white">黎明的码头.jpg</span>
+    <span class="h-5 text-xs text-slate-500 dark:text-slate-300">按住左侧手柄，拖到下方封面。</span>
+   </div>
+   {{if .Shell.Destination}}
+   <button id="sh-remove" value="" on:click="sh-place" class="w-24 h-9 rounded-lg text-sm text-indigo-700 bg-indigo-100">撤回</button>
+   {{else}}
+   <button id="sh-cover" value="cover" on:click="sh-place" class="w-24 h-9 rounded-lg text-sm text-white bg-indigo-600">设为封面</button>
+   {{end}}
+  </div>
+  <div type="drop-target" id="sh-handle-zone" value="cover" on:drop="sh-drop" class="h-40 rounded-xl justify-center gap-3 p-6 {{if .Shell.Hover}}bg-teal-700{{else if .Shell.Destination}}bg-[#11564e]{{else}}bg-[#203852]{{end}}">
+   <span class="h-6 text-sm text-[#bdeada]">海岸漫游　/　封面</span>
+   <span id="sh-cover-title" class="h-10 text-xl font-bold text-white">{{if .Shell.Hover}}松开手柄，更新封面{{else if .Shell.Destination}}黎明的码头.jpg{{else}}将照片拖到这里{{end}}</span>
+  </div>
+ </div>
+ {{end}}
+
+ {{if eq .Tag "ui-drop-target"}}
+ <div class="flex-1 p-6 gap-4 justify-center">
+  <span class="h-8 text-lg font-semibold text-slate-800 dark:text-white">编辑旅行手册</span>
+  <div class="flex-row h-48 gap-4">
+   <ui-drop-target id="sh-zone" value="index" on:drop="sh-drop" class="flex-1 h-full p-6 rounded-xl gap-4 justify-center {{if eq .Shell.Hover "index"}}bg-emerald-700{{else}}bg-[#194d52]{{end}}">
+    <span class="h-8 text-xl text-white font-semibold">01　目录页</span>
+    <span id="sh-index-photo" class="h-8 text-sm text-[#c0f4ed]">{{if eq .Shell.Hover "index"}}松开，放入目录{{else if eq .Shell.Destination "index"}}黎明的码头.jpg{{else}}拖到这里添加插图{{end}}</span>
+   </ui-drop-target>
+   <ui-drop-target id="sh-front" value="cover" on:drop="sh-drop" class="flex-1 h-full p-6 rounded-xl gap-4 justify-center {{if eq .Shell.Hover "cover"}}bg-emerald-700{{else}}bg-[#203852]{{end}}">
+    <span class="h-8 text-xl text-white font-semibold">02　封面页</span>
+    <span id="sh-front-photo" class="h-8 text-sm text-[#cedff6]">{{if eq .Shell.Hover "cover"}}松开，设为封面{{else if eq .Shell.Destination "cover"}}黎明的码头.jpg{{else}}拖到这里设置封面{{end}}</span>
+   </ui-drop-target>
+  </div>
+  <div class="h-16 flex-row items-center gap-3">
+   <ui-drag-handle id="sh-picture" value="photo" on:drop="sh-drop" on:dragover="sh-hover" class="w-12 h-12 rounded-xl bg-indigo-600" bar-class="bg-white"/>
+   <span class="flex-1 text-sm text-slate-700 dark:text-white">黎明的码头.jpg　·　拖动手柄或点击按钮</span>
+   <button id="sh-index" value="index" on:click="sh-place" class="w-24 h-9 text-sm text-indigo-700 bg-indigo-100 rounded-lg">放入目录</button>
+   <button id="sh-front-place" value="cover" on:click="sh-place" class="w-24 h-9 text-sm text-white bg-indigo-600 rounded-lg">设为封面</button>
+  </div>
+ </div>
+ {{end}}
+</div>

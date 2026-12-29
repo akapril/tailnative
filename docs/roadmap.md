@@ -1,14 +1,16 @@
 # TailNative Roadmap
 
-Goal: evolve TailNative into a general-purpose, multi-platform native UI framework capable of complex apps while keeping desktop binaries ~2–3 MB, RAM ~15–20 MiB, zero WebView, and zero CGO on desktop.
+TailNative targets native applications with shared Go logic and optional, reusable components. The [Hello size budgets](../AGENTS.md) protect the minimal desktop build. Track larger examples and their memory use separately in the [verification record](release-check.md).
 
 ## Architecture Principle
 
-Put logic, layout, and diffing in pure Go; borrow text measurement, native controls, and GPU-accelerated animations directly from each OS.
+Keep logic, layout and diffing in pure Go. Use system text measurement, native controls and platform animations.
 
 ## Phases
 
 ### P0 — Unified Diff/Patch Engine (`Reconciler`)
+- [x] Replay all 4,225 ordered subset pairs of four keyed siblings, including removals, moves and insertions. Verify Android view order and offscreen list recovery on Pixel 6a.
+- [x] Keep the last encoded mobile tree on render errors and remount controls when the secure input class changes.
 - [x] `reconcile.go`: stable `(Tag, Key)` ID assignment and minimal `PatchOp` diff (`x`, `c`, `r`, `m`, `u`).
 - [x] `mobile/protocol.go`: `Session` (`RenderFull` / `RenderPatch`) and `PatchOp` wire format.
 - [x] Android `TailNativeView.java`: in-place view patching verified on Pixel 6a (`patch ops=2..5`, focus preserved).
@@ -17,7 +19,7 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] iOS `driver_ios.go`: in-place `Reconciler` patching verified on iPhone 13.
 
 ### P1 — Native Text Measurement & Golden Layout Tests
-- [x] Add `MeasureText` interface with bounded LRU cache (`measure.go`, `512` entries).
+- [x] Add `MeasureText` interface with bounded cache (`measure.go`, `512` entries).
 - [x] Wire native OS measurers on macOS and iOS (`NSString.boundingRectWithSize:`), Windows (`GDI DrawTextW`) and Linux (`Pango`).
 - [ ] Connect the Android `StaticLayout` helper in `TailNativeView.java` to Go layout and measure JNI overhead.
 - [x] Add cross-platform Golden JSON snapshot tests (`golden_test.go`, `testdata/golden/*.json`) covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
@@ -39,6 +41,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Add a bounded [Canvas](canvas.md) command stream for lines, filled rectangles and ellipses with five native renderers.
 
 ### P4 — Application workflows
+- [x] Provide a searchable [Gallery](../examples/15-gallery/) with live controls, template inspection and reset for every registered widget.
+- [ ] Complete the [remaining release checks](release-check.md) on Windows, iOS and hosted CI.
 - [x] Share [Go component libraries](components.md) with attributes, default and named slots, event forwarding, and load-time expansion.
 - [x] Use five optional widgets in Triage and check expanded application templates through `tailnative-check`.
 - [ ] Verify component-driven updates on physical Android and iOS devices, including focus and IME preservation.

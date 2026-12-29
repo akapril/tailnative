@@ -26,6 +26,10 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Gallery
+
+Run `go run ./examples/15-gallery` to explore the [38 widget definitions](components.md) and inspect their template calls. Use `GALLERY_WIDGET=ui-data-table` to choose a starting example. The [Gallery guide](../examples/15-gallery/) maps each group to its Go state and event handlers.
+
 ### Charts and node diagrams
 
 All four widgets combine a [canvas](canvas.md) with native controls. [Flow](../examples/14-flow/) uses the same graph for manual positions, two automatic layouts and live counts.
@@ -120,7 +124,7 @@ Native hooks run on the host UI thread. Keep them short. Custom shells can call 
 
 Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/json` in desktop core):
 
-- Interpolation: `{{.Field}}` (XML-escaped automatically)
+- `{{.Field}}` reads exported Go fields and compatible map keys. Values are XML-escaped for text and quoted attributes. Missing fields and nil embedded pointers yield an empty string. A second unconditional `else` is invalid.
 - Conditionals: `{{if .Cond}}...{{else if .Other}}...{{else}}...{{end}}`, `{{if not .Cond}}`, `{{if eq .A .B}}`, `{{if ne .A .B}}`
 - Loops: `{{range .Slice}}...{{end}}`
 
@@ -152,6 +156,8 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | Feature | macOS (`AppKit`) | Windows (`Win32`) | Linux (`GTK3`) | Android (`mobile/android`) | iOS (`UIKit`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
+| [Gallery desktop example](../examples/15-gallery/) | Light and dark interaction | amd64 and arm64 builds | GTK3 arm64 under Xvfb | Desktop example only | Desktop example only |
+| [Sibling patch indices](mobile.md#incremental-updates) | Shared matching, AppKit bindings | Shared patch stream | Shared patch stream | Indexed insert and move on Pixel 6a | Shared patch stream, build only |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
 | [Chart](chart.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a scaled renderer | Go protocol tests and UIKit build |
 | [Graph and Diagram](graph.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer | Go protocol tests and UIKit build |

@@ -24,7 +24,9 @@ jobs:
       - name: Race Detector
         env:
           CGO_ENABLED: "1"
-        run: go test -race ./...
+        run: |
+          go test -race ./...
+          go test -race -count=1 -tags tailnative_web .
       - name: Build Examples (CGO_ENABLED=0)
         env:
           CGO_ENABLED: "0"
@@ -43,7 +45,8 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/queue ./examples/12-queue
           go build -trimpath -ldflags="-s -w" -o /tmp/ink ./examples/13-ink
           go build -trimpath -ldflags="-s -w" -o /tmp/flow ./examples/14-flow
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof /tmp/queue /tmp/ink /tmp/flow
+          go build -trimpath -ldflags="-s -w" -o /tmp/gallery ./examples/15-gallery
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof /tmp/queue /tmp/ink /tmp/flow /tmp/gallery
           SIZE=$(stat -f%z /tmp/hello)
           echo "macos hello size: ${SIZE}B"
           test "$SIZE" -le 3145728
@@ -68,6 +71,7 @@ jobs:
           printf "quit\n" | QUEUE_FILE="$work/schedule.json" /tmp/queue --bench | grep "READY pid="
           printf "quit\n" | INK_FILE="$work/report.json" /tmp/ink --bench | grep "READY pid="
           printf "quit\n" | FLOW_FILE="$work/network.json" /tmp/flow --bench | grep "READY pid="
+          printf "quit\n" | /tmp/gallery --bench | grep "READY pid="
       - name: Compile iOS host and tests (arm64)
         run: |
           bash examples/ios-hello/build.sh
@@ -101,7 +105,13 @@ jobs:
       - name: Race Detector
         env:
           CGO_ENABLED: "1"
-        run: go test -race ./...
+        run: |
+          go test -race ./...
+          go test -race -count=1 -tags tailnative_web .
+      - name: Exercise native GTK controls under Xvfb
+        env:
+          CGO_ENABLED: "0"
+        run: xvfb-run -a go test -count=1 -run '^TestGTKNative' .
       - name: Build Examples & Smoke Launch under Xvfb
         env:
           CGO_ENABLED: "0"
@@ -120,7 +130,8 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/queue ./examples/12-queue
           go build -trimpath -ldflags="-s -w" -o /tmp/ink ./examples/13-ink
           go build -trimpath -ldflags="-s -w" -o /tmp/flow ./examples/14-flow
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof /tmp/queue /tmp/ink /tmp/flow
+          go build -trimpath -ldflags="-s -w" -o /tmp/gallery ./examples/15-gallery
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof /tmp/queue /tmp/ink /tmp/flow /tmp/gallery
           SIZE=$(stat -c%s /tmp/hello)
           echo "linux hello size: ${SIZE}B"
           test "$SIZE" -le 2800000
@@ -134,6 +145,7 @@ jobs:
           printf "quit\n" | QUEUE_FILE="$RUNNER_TEMP/schedule.json" timeout 15 xvfb-run -a /tmp/queue --bench | grep "READY pid="
           printf "quit\n" | INK_FILE="$RUNNER_TEMP/report.json" timeout 15 xvfb-run -a /tmp/ink --bench | grep "READY pid="
           printf "quit\n" | FLOW_FILE="$RUNNER_TEMP/network.json" timeout 15 xvfb-run -a /tmp/flow --bench | grep "READY pid="
+          printf "quit\n" | timeout 15 xvfb-run -a /tmp/gallery --bench | grep "READY pid="
           OUT=$(printf "quit\n" | timeout 15 xvfb-run -a /tmp/hello --bench)
           echo "$OUT"
           echo "$OUT" | grep -q "READY pid="
@@ -173,11 +185,12 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\queue.exe" ./examples/12-queue
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\ink.exe" ./examples/13-ink
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\flow.exe" ./examples/14-flow
-          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe","$env:TEMP\inventory.exe","$env:TEMP\workbench.exe","$env:TEMP\inbox.exe","$env:TEMP\planner.exe","$env:TEMP\folio.exe","$env:TEMP\proof.exe","$env:TEMP\queue.exe","$env:TEMP\ink.exe","$env:TEMP\flow.exe" | Select-Object Name,Length
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\gallery.exe" ./examples/15-gallery
+          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe","$env:TEMP\inventory.exe","$env:TEMP\workbench.exe","$env:TEMP\inbox.exe","$env:TEMP\planner.exe","$env:TEMP\folio.exe","$env:TEMP\proof.exe","$env:TEMP\queue.exe","$env:TEMP\ink.exe","$env:TEMP\flow.exe","$env:TEMP\gallery.exe" | Select-Object Name,Length
           $sz = (Get-Item "$env:TEMP\hello.exe").Length
           Write-Host "windows hello size: ${sz}B"
           if ($sz -gt 2800000) { throw "hello.exe exceeds budget: $sz" }
-          foreach ($exe in @("hello.exe","triage.exe","inventory.exe","workbench.exe","inbox.exe","planner.exe","folio.exe","proof.exe","queue.exe","ink.exe","flow.exe")) {
+          foreach ($exe in @("hello.exe","triage.exe","inventory.exe","workbench.exe","inbox.exe","planner.exe","folio.exe","proof.exe","queue.exe","ink.exe","flow.exe","gallery.exe")) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = "$env:TEMP\$exe"
             $psi.Environment["TRIAGE_DEMO"] = "1"

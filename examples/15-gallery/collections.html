@@ -1,0 +1,168 @@
+<div class="flex-1">
+  {{if eq .Tag "ui-data-table"}}
+    <div class="flex-1 gap-3">
+      <span class="text-lg font-semibold text-slate-900 dark:text-white">城市体验   ·   8 条路线</span>
+      <ui-data-table id="ls-table" data=".Lists.Table" on:sort="list-sort" on:toggle="list-toggle" on:all="list-all" on:open="list-open" on:prev="list-prev" on:next="list-next" open-label="查看">
+        <span class="text-sm font-medium text-emerald-700 dark:text-emerald-300">已选 {{.Lists.Selected}} 条</span>
+        <span id="ls-detail" class="text-sm text-slate-600 dark:text-slate-300">{{if .Lists.Detail}}{{.Lists.Detail}}{{else}}点列头排序，勾选结果可跨页保留{{end}}</span>
+      </ui-data-table>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-tree-view"}}
+    <div class="flex-1 flex-row gap-6">
+      <div class="w-76 gap-3">
+        <span class="text-base font-semibold text-slate-900 dark:text-white">地区目录</span>
+        <ui-tree-view id="ls-tree" data=".Lists.Tree" on:toggle="list-expand" on:select="list-select" on:prev="list-tree-prev" on:next="list-tree-next">
+          <span class="text-sm text-slate-500 dark:text-slate-300">共 {{.Lists.Tree.Count}} 项可见</span>
+        </ui-tree-view>
+      </div>
+      <div class="flex-1 rounded-xl p-5 gap-3 bg-slate-50 dark:bg-slate-800">
+        <span class="text-sm text-slate-500 dark:text-slate-300">当前路径</span>
+        <span id="ls-path" class="text-xl font-semibold text-violet-700 dark:text-violet-200">{{.Lists.Path}}</span>
+        <span class="text-sm text-slate-600 dark:text-slate-300">点加号展开，点名称选中地区或城市。</span>
+      </div>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-tabs"}}
+    <div class="flex-1 gap-4">
+      <ui-tabs id="ls-tabs" data=".Lists.Tabs" on:change="list-tab" on:close="list-tab-close" on:prev="list-tab-prev" on:next="list-tab-next"/>
+      <div class="flex-1 rounded-xl bg-slate-50 dark:bg-slate-800 p-6 gap-3">
+        <span class="text-base font-medium text-indigo-600 dark:text-indigo-300">{{.Lists.Trip.City}}   /   城市体验</span>
+        <span id="ls-tour" class="text-2xl font-bold text-slate-900 dark:text-white">{{.Lists.Trip.Tour}}</span>
+        <span class="text-sm text-slate-600 dark:text-slate-300">剩余 {{.Lists.Trip.Seats}} 个名额</span>
+        <div class="flex-1"></div>
+        <span class="text-sm text-slate-500 dark:text-slate-300">杭州为固定页。左右箭头切换城市，点 × 关闭其他标签。</span>
+      </div>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-virtual-list"}}
+    <div class="flex-1 gap-3">
+      <span class="text-base font-semibold text-slate-900 dark:text-white">路线库   ·   {{.Lists.List.Total}} 条</span>
+      <ui-virtual-list id="ls-list" data=".Lists.List" on:scroll="list-scroll">
+        <div class="h-11 flex-row items-center gap-3 px-3">
+          <span class="flex-1 text-base text-slate-700 dark:text-slate-200">{{.Data}}</span>
+          <button id="ls-pin-{{.Index}}" on:click="list-pin" value="{{.Data}}" class="w-18 h-8 text-sm rounded-lg bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-200">选用</button>
+        </div>
+      </ui-virtual-list>
+      <span id="ls-pinned" class="text-sm text-indigo-700 dark:text-indigo-300">{{if .Lists.Pinned}}已选   ·   {{.Lists.Pinned}}{{else}}滚动浏览，只挂载视口及附近的行。{{end}}</span>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-pagination"}}
+    <div class="flex-1 gap-3">
+      <span class="text-base font-semibold text-slate-900 dark:text-white">推荐路线   ·   第 {{.Lists.Pages.Page}} / {{.Lists.Pages.Pages}} 页</span>
+      <div class="h-60 rounded-xl p-3 gap-1 bg-slate-50 dark:bg-slate-800">
+        {{range .Lists.PageRows}}<span class="text-base h-9 text-slate-700 dark:text-slate-200">{{.}}</span>{{end}}
+      </div>
+      <ui-pagination id="ls-pages" data=".Lists.Pages" jump="true" jump-label="跳至页" on:action="list-page"/>
+      <span id="ls-page-error" class="text-sm {{if .Lists.PageError}}text-rose-600 dark:text-rose-300{{else}}text-slate-500 dark:text-slate-300{{end}}">{{if .Lists.PageError}}{{.Lists.PageError}}{{else}}共 {{.Lists.Pages.Total}} 条，输入页码并回车跳转。{{end}}</span>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-form-field"}}
+    <div class="w-100 gap-3">
+      <span class="text-lg font-semibold text-slate-900 dark:text-white">沿湖骑行   ·   报名校验</span>
+      <ui-form-field label="联系人" error="{{.Lists.NameError}}" error-id="ls-name-error">
+        <input id="ls-name" value="{{.Lists.Name}}" placeholder="请输入姓名" on:change="list-name" on:submit="list-validate" class="h-9 text-base bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"/>
+      </ui-form-field>
+      <ui-form-field label="同行人数   ·   1 到 8 人" error="{{.Lists.CountError}}" error-id="ls-count-error">
+        <input id="ls-count" value="{{.Lists.Count}}" on:change="list-count" on:submit="list-validate" class="h-9 text-base bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"/>
+      </ui-form-field>
+      <button id="ls-validate" on:click="list-validate" class="h-10 rounded-lg bg-indigo-600 text-white font-semibold">检查报名信息</button>
+      <span id="ls-confirm" class="text-sm text-emerald-700 dark:text-emerald-300">{{.Lists.Confirmation}}</span>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-tree-select"}}
+    <div class="flex-1 flex-row gap-6">
+      <div class="w-80 gap-3">
+        <span class="text-base font-semibold text-slate-900 dark:text-white">目的地分类</span>
+        <ui-tree-select id="ls-category" data=".Lists.Category" placeholder="选择地区或城市"
+          clear-label="清空" close-label="完成" on:action="list-category" search-label="搜索地区或城市" empty-label="没有匹配的分类" on:query="list-category-query" on:toggle="list-category-toggle" on:select="list-category-pick" on:up="list-up" on:down="list-down" on:submit="list-accept" on:escape="list-escape"/>
+      </div>
+      <div class="flex-1 h-36 p-4 gap-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <span class="text-sm text-slate-500 dark:text-slate-300">当前值</span>
+        <span id="ls-category-value" class="text-lg truncate font-semibold text-indigo-700 dark:text-indigo-200">{{if .Lists.Category.Label}}{{.Lists.Category.Label}}{{else}}未设置{{end}}</span>
+        <span class="text-sm text-slate-600 dark:text-slate-300">展开地区查看城市，也可直接搜索名称。</span>
+      </div>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-cascader"}}
+    <div class="flex-1 flex-row gap-6">
+      <div class="w-80 gap-3">
+        <span class="text-base font-semibold text-slate-900 dark:text-white">按地区选城市</span>
+        <ui-cascader id="ls-area" data=".Lists.Area" placeholder="选择目的地"
+          clear-label="清空" close-label="完成" on:action="list-area" root-label="选择地区" back-label="‹ 返回" empty-label="暂无城市" on:select="list-area-pick"/>
+      </div>
+      <div class="flex-1 h-36 p-4 gap-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <span class="text-sm text-slate-500 dark:text-slate-300">当前值</span>
+        <span id="ls-area-value" class="text-lg truncate font-semibold text-indigo-700 dark:text-indigo-200">{{if .Lists.Area.Label}}{{.Lists.Area.Label}}{{else}}未设置{{end}}</span>
+        <span class="text-sm text-slate-600 dark:text-slate-300">选择地区，再点城市。可返回上一级。</span>
+      </div>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-date-picker"}}
+    <div class="flex-1 flex-row gap-6">
+      <div class="w-80 gap-3">
+        <span class="text-base font-semibold text-slate-900 dark:text-white">出发日期</span>
+        <ui-date-picker id="ls-date" data=".Lists.Date" placeholder="选择出发日期"
+          today-label="今天" clear-label="清除" on:toggle="list-date" on:prev="list-date-prev" on:next="list-date-next" on:select="list-date-pick" on:today="list-today" on:clear="list-date-clear"/>
+      </div>
+      <div class="flex-1 h-36 p-4 gap-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <span class="text-sm text-slate-500 dark:text-slate-300">当前值</span>
+        <span id="ls-date-value" class="text-lg truncate font-semibold text-indigo-700 dark:text-indigo-200">{{if .Lists.Date.Value}}{{.Lists.Date.Value}}{{else}}未设置{{end}}</span>
+        <span class="text-sm text-slate-600 dark:text-slate-300">单箭头切换月份，双箭头切换年份。</span>
+      </div>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-combo-box"}}
+    <div class="flex-1 flex-row gap-6">
+      <div class="w-80 gap-3">
+        <span class="text-base font-semibold text-slate-900 dark:text-white">出发城市</span>
+        <ui-combo-box id="ls-combo" data=".Lists.Combo" placeholder="选择一个城市"
+          clear-label="清空" close-label="完成" on:action="list-combo" search-label="城市名或拼音" empty-label="找不到城市" on:query="list-query" on:select="list-pick" on:up="list-up" on:down="list-down" on:submit="list-accept" on:escape="list-escape"/>
+      </div>
+      <div class="flex-1 h-36 p-4 gap-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <span class="text-sm text-slate-500 dark:text-slate-300">当前值</span>
+        <span id="ls-combo-value" class="text-lg truncate font-semibold text-indigo-700 dark:text-indigo-200">{{if .Lists.Combo.Label}}{{.Lists.Combo.Label}}{{else}}未设置{{end}}</span>
+        <span class="text-sm text-slate-600 dark:text-slate-300">输入拼音筛选，例如 su。选择一项生效。</span>
+      </div>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-auto-complete"}}
+    <div class="flex-1 flex-row gap-6">
+      <div class="w-80 gap-3">
+        <span class="text-base font-semibold text-slate-900 dark:text-white">自定目的地</span>
+        <ui-auto-complete id="ls-auto" data=".Lists.Auto" placeholder="输入城市名或拼音"
+          clear-label="清空" close-label="完成" on:action="list-auto" empty-label="可直接保留自填内容" on:query="list-query" on:select="list-pick" on:up="list-up" on:down="list-down" on:submit="list-accept" on:escape="list-escape"/>
+      </div>
+      <div class="flex-1 h-36 p-4 gap-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <span class="text-sm text-slate-500 dark:text-slate-300">当前值</span>
+        <span id="ls-auto-value" class="text-lg truncate font-semibold text-indigo-700 dark:text-indigo-200">{{if .Lists.Auto.Label}}{{.Lists.Auto.Label}}{{else}}未设置{{end}}</span>
+        <span class="text-sm text-slate-600 dark:text-slate-300">点选建议或保留自填内容，例如大理。</span>
+      </div>
+    </div>
+  {{end}}
+
+  {{if eq .Tag "ui-multi-select"}}
+    <div class="flex-1 flex-row gap-6">
+      <div class="w-80 gap-3">
+        <span class="text-base font-semibold text-slate-900 dark:text-white">旅行清单</span>
+        <ui-multi-select id="ls-multi" data=".Lists.Multi" placeholder="可选 3 个城市"
+          clear-label="清空" close-label="完成" on:action="list-multi" search-label="城市名或拼音" empty-label="找不到城市" limit-label="已选满 3 个，可取消已选项" on:query="list-query" on:select="list-pick" on:up="list-up" on:down="list-down" on:submit="list-accept" on:escape="list-escape"/>
+      </div>
+      <div class="flex-1 h-36 p-4 gap-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <span class="text-sm text-slate-500 dark:text-slate-300">当前值</span>
+        <span id="ls-multi-value" class="text-lg truncate font-semibold text-indigo-700 dark:text-indigo-200">{{if .Lists.Multi.Label}}{{.Lists.Multi.Label}}{{else}}未设置{{end}}</span>
+        <span class="text-sm text-slate-600 dark:text-slate-300">再次点选可移除，清空后可重新选择。</span>
+      </div>
+    </div>
+  {{end}}
+</div>
