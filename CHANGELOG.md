@@ -5,6 +5,8 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [CommandPalette and ShortcutManager](docs/commands.md) support searchable commands, scoped bindings, platform-specific modifier labels and a desktop editor that takes focus on opening.
+- [DragDrop and SortableList](docs/dragdrop.md) add local drag handles, drop targets, hover feedback, ordered rows with step buttons and `Headless.Drop`. [Queue](examples/12-queue/) uses all four features for conference scheduling and local undo.
 - [AppShell and Toolbar](docs/shell.md), [Sidebar and Breadcrumb](docs/sidebar.md) and [SplitPane](docs/splitpane.md) support a resizable workspace with hierarchical navigation, grouped actions and a native divider. [Proof](examples/11-proof/) combines them in a local magazine cover editor.
 - [VirtualList](docs/virtuallist.md) builds a fixed-height window of rows from a Go callback. Native scroll containers can send `on:scroll` offsets. AppKit and Android leave windowing to bound lists.
 - [TreeSelect, Cascader](docs/hierarchy.md) and [Pagination](docs/pagination.md) support searchable categories, path navigation and numbered page jumps. [Folio](examples/10-folio/) combines all four widgets in a local catalog of 100,000 simulated issues.
@@ -27,6 +29,7 @@ All notable changes to TailNative are recorded here.
 - **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- macOS now dispatches modifier combinations to registered window shortcuts while preserving text editing shortcuts.
 - Column layouts use the capped child width for center and end alignment. This keeps a narrow preview centered as its pane grows.
 - Android preserves the full scroll extent when a large native list mounts only its first rows. Win32 positions newly patched children relative to the current scroll offset.
 - AppKit updates panel positions after resize and releases native views after dismissal. Desktop hosts keep overlays above new background controls and block actions behind a dialog.

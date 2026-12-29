@@ -26,6 +26,12 @@ Key `RenderNode` fields:
 
 Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
 
+### Commands and local drag and drop
+
+The [command palette](commands.md) uses a search input, native buttons and pagination. Choose a page size that leaves room for the software keyboard. Provide visible actions on touch devices. Window shortcut dispatch and automatic search focus target the desktop. [Protocol tests](../mobile/commands_test.go) check a 360 × 740 layout and preserve the editor ID across queries.
+
+[DragDrop and SortableList](dragdrop.md) use `drag-source` and `drop-target` in `ty`. Both endpoints carry a value and the same `ev.drop` binding. Decode the source and target in Go with `dragdrop.Decode`. Use `ev.dragover` for transient feedback and update the order only on a valid release. Keep grips outside scroll containers and offer button controls. [Session tests](../mobile/dragdrop_test.go) check row identities across moves. Pixel 6a tests covered the Android renderer with isolated frames. The UIKit path has build coverage only.
+
 ### Split layouts
 
 [AppShell and Toolbar](shell.md) and [Sidebar and Breadcrumb](sidebar.md) expand into existing views. Pick compact widths or collapse the sidebar when space is limited. [SplitPane](splitpane.md) adds a divider with type `split-x` or `split-y` and an `ev.drag` binding. Pass the decimal position to `Pane.Action`, refresh the snapshot and return a patch. Provide buttons to adjust the split without dragging.

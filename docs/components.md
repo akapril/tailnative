@@ -51,6 +51,10 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | `widgets.Field` · `ui-field` | `label` | Place an input, select or other control in the default slot. The caller owns its ID and events. |
 | `widgets.Search` · `ui-search` | `on:change`, `on:submit`, `on:clear` | Bind `value` to the query. Return and the search button use the same submit handler. Read the current query from the model. |
 | `widgets.Pager` · `ui-pager` | `label`, `on:prev`, `on:next` | Set `prev-disabled` and `next-disabled` at page boundaries. The default slot precedes the page label. |
+| [`widgets.CommandPalette()`](commands.md) · `ui-command-palette` | `id`, `on:query`, `on:select`, `on:action`, `on:up`, `on:down`, `on:submit`, `on:escape` | Bind `.Palette`. Search and choose commands in a modal panel. |
+| [`widgets.DragHandle()`](dragdrop.md) · `ui-drag-handle` | `id`, `value`, `on:drop` | Dedicated grip with optional `on:dragover` feedback. |
+| [`widgets.DropTarget()`](dragdrop.md) · `ui-drop-target` | `id`, `value`, `on:drop` | Wrap target content. Use the same drop handler as the source. |
+| [`widgets.SortableList()`](dragdrop.md) · `ui-sortable-list` | `id`, `on:select`, `on:up`, `on:down`, `on:drop` | Bind `.List`. Add metadata in the row slot and optional `on:dragover` highlighting. |
 | [`widgets.AppShell()`](shell.md) · `ui-app-shell` | None | The default slot fills the main area. Add `header`, `sidebar`, `footer` and `overlays` slots as needed. |
 | [`widgets.Sidebar()`](sidebar.md) · `ui-sidebar` | `id`, `on:select`, `on:toggle` | Bind `.Nav`. Collapse the hierarchy to a compact list of shortcuts. |
 | [`widgets.Breadcrumb()`](sidebar.md) · `ui-breadcrumb` | `id`, `on:select` | Share `.Nav` with Sidebar. Select an ancestor by ID. |

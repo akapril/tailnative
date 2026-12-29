@@ -52,6 +52,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Use [TreeView and Tabs](navigation.md) in [Workbench](../examples/07-workbench/) with live filtering, independent drafts and per-document file conflict checks.
 - [x] Add [Dialog, Toast, Popover and ContextMenu](overlays.md) with shared placement, guarded actions and a [desktop inbox](../examples/08-inbox/).
 - [x] Deliver [DatePicker](datepicker.md), [ComboBox, AutoComplete and MultiSelect](choice.md) in [Planner](../examples/09-planner/) with paged results, desktop input bindings and local validation.
+- [x] Use [CommandPalette and ShortcutManager](commands.md) alongside [DragDrop and SortableList](dragdrop.md) in [Queue](../examples/12-queue/). Verify schedule edits, keyboard commands, undo and reopening on macOS and Linux arm64.
+- [ ] Verify dragging and command input on Windows hardware and a compact touch layout on iOS. Evaluate scroll-aware targets and edge scrolling separately.
 - [x] Build [Proof](../examples/11-proof/) with [AppShell and Toolbar](shell.md), [Sidebar and Breadcrumb](sidebar.md) and [SplitPane](splitpane.md). Preserve drafts across navigation and persist the layout with the document.
 - [ ] Verify divider capture on Windows at multiple display scales and on iOS hardware. Exercise a compact mobile editor with the keyboard open.
 - [x] Combine [TreeSelect and Cascader](hierarchy.md), [Pagination](pagination.md) and a fixed-height window in [Folio](../examples/10-folio/). Verify the full search and reading list flow on macOS and Linux arm64.

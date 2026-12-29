@@ -1,0 +1,82 @@
+<div class="bg-[#f3f4f7] dark:bg-[#10141c]">
+  <div class="h-18 flex-row items-center px-6 gap-3 bg-white dark:bg-[#1a1f2a]">
+    <div class="w-10 h-10 gap-1 p-2 rounded-xl bg-[#143e37]">
+      <div class="h-1 mt-1 bg-[#c5f46b] rounded-sm"></div>
+      <div class="h-1 w-4 bg-white rounded-sm"></div>
+      <div class="h-1 w-3 bg-white rounded-sm"></div>
+    </div>
+    <span class="font-bold text-2xl text-[#183632] dark:text-white">Queue</span>
+    <span class="flex-1 text-sm text-slate-500 dark:text-slate-300">会议排程台</span>
+    <button id="open" value="open" on:click="run" class="w-42 h-10 text-sm font-medium rounded-xl bg-[#edf1f5] text-slate-700 dark:bg-slate-700 dark:text-white">搜索命令　{{.Hint}}</button>
+    <button id="undo" value="undo" on:click="run" disabled="{{.NoUndo}}" class="w-20 h-10 text-sm font-medium rounded-xl bg-[#edf1f5] text-slate-700 dark:bg-slate-700 dark:text-white">撤销</button>
+    <button id="save" value="save" on:click="run" disabled="{{.Clean}}" class="w-26 h-10 text-sm font-semibold rounded-xl bg-[#146755] text-white dark:bg-[#48d7ad] dark:text-[#123b34]">保存排程</button>
+  </div>
+  <div class="flex-1 p-6 gap-5 flex-row">
+    <div class="flex-1 h-full bg-white dark:bg-[#1b222f] p-4 rounded-2xl gap-2">
+      <div class="h-9 flex-row items-center gap-3">
+        <span class="text-xl font-bold text-slate-800 dark:text-white">主会议程</span>
+        <span class="flex-1 text-sm text-slate-500 dark:text-slate-300">{{.Count}} 个环节</span>
+        <span class="text-sm font-medium text-[#146755] dark:text-[#6bdaba]">09:00 至 {{.End}}　·　{{.Total}} 分钟</span>
+      </div>
+      <div class="flex-row h-6 items-center pl-14 pr-3 gap-2">
+        <span class="flex-1 text-xs font-medium text-slate-500 dark:text-slate-300">环节名称</span>
+        <span class="w-18 text-xs text-center text-slate-500 dark:text-slate-300">类型</span>
+        <span class="w-16 text-xs text-center text-slate-500 dark:text-slate-300">开始</span>
+        <span class="w-16 text-xs text-center text-slate-500 dark:text-slate-300">时长</span>
+        <span class="w-18 text-xs text-center text-slate-500 dark:text-slate-300">排序</span>
+      </div>
+      <ui-sortable-list id="plan" on:drop="drop" on:dragover="hover" on:select="select" on:up="up" on:down="down"
+        class="gap-2" row-class="h-12 px-2 gap-2 rounded-xl" item-class="bg-[#f5f6fa] dark:bg-[#262e3d]" active-class="bg-[#d5f3e6] dark:bg-[#174a40]" hover-class="bg-[#e1faaa] dark:bg-[#465b23]"
+        label-class="flex-1 h-10 rounded-lg text-sm font-semibold bg-white dark:bg-slate-700 text-[#193d38] dark:text-white"
+        button-class="w-8 h-8 rounded-lg text-base font-medium bg-white dark:bg-slate-600 text-slate-700 dark:text-white"
+        empty-label="从候场区加入第一个环节">
+        <span class="w-18 text-center text-xs text-slate-500 dark:text-slate-300">{{.Data.Kind}}</span>
+        <span id="at-{{.ID}}" class="w-16 text-center text-sm font-mono font-medium text-[#156457] dark:text-[#7ee7c8]">{{.Data.Time}}</span>
+        <span class="w-16 text-center text-sm text-slate-500 dark:text-slate-200">{{.Data.Minutes}} 分</span>
+      </ui-sortable-list>
+      <ui-drop-target id="append" value="agenda" on:drop="drop" class="h-11 items-center justify-center rounded-xl {{if .AppendHover}}bg-[#cef783] dark:bg-[#465b23]{{else}}bg-[#edf6f3] dark:bg-[#1c3532]{{end}}">
+        <span class="text-center text-sm font-medium text-[#196d5b] dark:text-[#96e0cd]">{{if .AppendHover}}松开以加入议程{{else}}＋　将候场环节拖到这里，追加到末尾{{end}}</span>
+      </ui-drop-target>
+      <div class="flex-1"></div>
+      <div class="h-9 flex-row items-center gap-2">
+        <span class="flex-1 text-sm text-slate-600 dark:text-slate-300">{{if .Empty}}暂无选中环节{{else}}已选　{{.Selected}}{{end}}</span>
+        <button id="remove" value="remove" on:click="run" disabled="{{.Empty}}" class="w-29 h-9 text-sm rounded-lg font-medium text-[#7a4b2d] bg-[#faeadb] dark:bg-[#54392a] dark:text-[#ffdfbf]">移回候场区</button>
+      </div>
+    </div>
+    <div class="w-78 h-full gap-3">
+      <div class="h-24 p-4 gap-2 bg-[#153e37] dark:bg-[#20493f] rounded-2xl">
+        <span class="text-xs font-bold text-[#caf67a]">STUDIO　 /　 01</span>
+        <span class="text-2xl font-bold text-white">产品与设计分享会</span>
+      </div>
+      <ui-drop-target id="waiting" value="waiting" on:drop="drop" class="flex-1 p-4 gap-2 rounded-2xl {{if .WaitingHover}}bg-[#e1faaa] dark:bg-[#465b23]{{else}}bg-white dark:bg-[#1b222f]{{end}}">
+        <div class="h-8 flex-row items-center">
+          <span class="flex-1 font-semibold text-lg text-slate-800 dark:text-white">候场区</span>
+          <span class="text-xs text-slate-500 dark:text-slate-300">{{if .WaitingHover}}松开移回这里{{else}}拖入或点加入{{end}}</span>
+        </div>
+        {{if .Waiting}}
+        {{range .Waiting}}
+        <div key="wait-{{.ID}}" class="h-12 flex-row items-center gap-1 pr-2 rounded-xl bg-[#f4f6f9] dark:bg-[#293242]">
+          <ui-drag-handle id="pick-{{.ID}}" value="{{.ID}}" on:drop="drop" on:dragover="hover" class="w-8 h-10"/>
+          <div class="flex-1 gap-1">
+            <span class="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">{{.Title}}</span>
+            <span class="text-xs text-slate-500 dark:text-slate-300">{{.Kind}}　·　{{.Minutes}} 分钟</span>
+          </div>
+          <button id="add-{{.ID}}" on:click="run" value="{{.ID}}" class="w-14 h-8 rounded-lg bg-[#ddede8] text-[#176a58] dark:bg-[#235248] dark:text-[#86e1c2] font-semibold text-sm">加入</button>
+        </div>
+        {{end}}
+        {{else}}
+        <span class="h-13 text-sm text-slate-500 dark:text-slate-300 text-center">所有环节都已加入议程</span>
+        {{end}}
+        <div class="flex-1"></div>
+        <span class="text-xs text-slate-500 dark:text-slate-300">拖住双横线调整顺序或移回候场区</span>
+      </ui-drop-target>
+    </div>
+  </div>
+  <div class="h-12 flex-row items-center px-6 gap-3 bg-white dark:bg-[#1a1f2a]">
+    <span id="state" class="text-sm font-medium text-[#146755] dark:text-[#7ee7c8]">{{if .Clean}}暂无更改{{else}}有未保存的更改{{end}}</span>
+    <span id="message" class="flex-1 text-sm truncate {{if .Failed}}text-rose-600 dark:text-rose-300{{else}}text-slate-500 dark:text-slate-300{{end}}">{{if .Message}}{{.Message}}{{else}}关闭前请保存排程。{{end}}</span>
+    <span class="text-xs text-slate-500 dark:text-slate-300">{{.Hint}}　打开命令面板</span>
+  </div>
+  <ui-command-palette id="cmd" active-class="bg-[#146755] dark:bg-[#226354] text-white" title="搜索命令" placeholder="输入命令或环节名称" empty-label="没有匹配的命令" close-label="关闭"
+    on:query="search" on:select="choose" on:action="act" on:up="prevCmd" on:down="nextCmd" on:submit="submit" on:escape="escape"/>
+</div>

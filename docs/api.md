@@ -26,6 +26,12 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Commands and local drag and drop
+
+[CommandPalette and ShortcutManager](commands.md) use command IDs. Bind `commandpalette.Palette.View()` to the panel and register `shortcut.Manager.Bind` once before `App.Run`. Use named scopes to suspend board shortcuts while a panel is open. `Mod+K` maps to Cmd+K on macOS and Ctrl+K on Windows and Linux. Desktop command inputs request focus on creation. The editor handles arrow keys, Return and Escape through its own input bindings.
+
+[DragDrop and SortableList](dragdrop.md) use dedicated handles and matching `on:drop` handler names. `dragdrop.Decode(e.Value)` reads the source and destination. Use `on:dragover` for optional feedback and `Headless.Drop(sourceID, targetID)` to test a release. Use visible controls in the main window outside scroll containers. System file drops continue to use `App.OnDrop`.
+
 ### Window layout and navigation
 
 [AppShell](shell.md) arranges a flexible main area, header, sidebar, footer and overlays. Bind [Sidebar and Breadcrumb](sidebar.md) to one `sidebar.View` and pass destination IDs to `Model.Select`. [Toolbar](shell.md) sends action IDs to `Bar.Invoke`. Refresh the view after changing either model.
@@ -123,6 +129,10 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [CommandPalette](commands.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Go protocol tests | Go protocol tests and UIKit build |
+| [ShortcutManager](commands.md) window bindings | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Tap actions | Tap actions |
+| [DragDrop and SortableList](dragdrop.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer with sample frames | UIKit build |
+| [Queue](../examples/12-queue/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [AppShell, Toolbar](shell.md), [Sidebar, Breadcrumb](sidebar.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Go protocol tests | UIKit build |
 | [SplitPane](splitpane.md) and `on:drag` | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test with sample frames | UIKit build |
 | [Proof](../examples/11-proof/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
