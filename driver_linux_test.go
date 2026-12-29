@@ -774,3 +774,75 @@ func TestGTKCommandFocusMountOnly(t *testing.T) {
 		t.Fatal("existing command field stole focus")
 	}
 }
+
+func TestGTKCanvasPatchesRetainDrawingArea(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	draws, queued := 0, 0
+	gtk = &gtkLib{
+		drawingAreaNew: func() uintptr { return 23 },
+		signalConnectData: func(w uintptr, signal string, cb, id, _ uintptr, _ uint32) uint64 {
+			if w == 23 && signal == "draw" && cb == 8 && id == 1 {
+				draws++
+			}
+			return 1
+		},
+		widgetSetSizeRequest: func(uintptr, int32, int32) {},
+		fixedPut:             func(uintptr, uintptr, int32, int32) {},
+		widgetQueueDraw: func(w uintptr) {
+			if w != 23 {
+				t.Fatal("wrong widget")
+			}
+			queued++
+		},
+	}
+	h := &gtkHost{cbDraw: 8, nextRef: 1, refs: map[uintptr]*gtkWidgetRef{}}
+	n := &Node{Tag: "canvas", W: 200, H: 100, Value: "C1 100 100\nE 10 20 30 40 0 112233"}
+	h.mountTree(2, n, &h.mainRefs)
+	ref := h.refs[1]
+	if draws != 1 || ref.scene == nil || len(ref.scene.Ops) != 1 || ref.scene.Ops[0].Kind != 'E' {
+		t.Fatal("missing drawing area or scene")
+	}
+	first := ref.scene
+	next := *n
+	next.W = 400
+	h.patchGtkRef(ref, &next)
+	if queued != 1 || ref.scene != first {
+		t.Fatal("resize should reuse the decoded scene")
+	}
+	invalid := next
+	invalid.Value += "\ninvalid"
+	h.patchGtkRef(ref, &invalid)
+	if queued != 2 || ref.scene != nil {
+		t.Fatal("invalid patch retained stale drawing")
+	}
+	h.patchGtkRef(ref, n)
+	if queued != 3 || draws != 1 || ref.scene == nil || ref.widget != 23 {
+		t.Fatal("scene not restored on existing widget")
+	}
+}
+
+func TestGTKTextareaStylesReachTextNode(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var target uintptr
+	var css string
+	gtk = &gtkLib{
+		widgetSetName:         func(w uintptr, _ string) { target = w },
+		widgetGetStyleContext: func(w uintptr) uintptr { return w },
+		cssProviderNew:        func() uintptr { return 1 },
+		styleAddProvider:      func(uintptr, uintptr, uint32) {},
+		objectUnref:           func(uintptr) {},
+		cssLoadFromData:       func(_ uintptr, s string, _ int64, _ uintptr) int32 { css = s; return 1 },
+	}
+	ref := &gtkWidgetRef{rid: 5, widget: 8, focusable: 9, node: &Node{Tag: "textarea", Style: ParseStyle("p-3 font-mono bg-slate-900 text-white", false)}}
+	h := &gtkHost{}
+	h.configureWidget(ref)
+	if target != ref.focusable || !strings.Contains(css, "#tn-w-5 text") || !strings.Contains(css, "padding:12px 12px 12px 12px") || !strings.Contains(css, "font-family:monospace") {
+		t.Fatalf("target=%d CSS=%s", target, css)
+	}
+	h.patchGtkRef(ref, &Node{Tag: "textarea"})
+	if css != "" {
+		t.Fatalf("removed style retained %q", css)
+	}
+}

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/akapril/tailnative/canvas"
 )
 
 var (
@@ -89,6 +91,13 @@ var (
 	procSelectObject          = modGdi32.NewProc("SelectObject")
 	procDeleteObject          = modGdi32.NewProc("DeleteObject")
 	procRoundRect             = modGdi32.NewProc("RoundRect")
+	procSaveDC                = modGdi32.NewProc("SaveDC")
+	procRestoreDC             = modGdi32.NewProc("RestoreDC")
+	procGetStockObject        = modGdi32.NewProc("GetStockObject")
+	procSetDCBrushColor       = modGdi32.NewProc("SetDCBrushColor")
+	procEllipse               = modGdi32.NewProc("Ellipse")
+	procMoveToEx              = modGdi32.NewProc("MoveToEx")
+	procLineTo                = modGdi32.NewProc("LineTo")
 	procSetBkMode             = modGdi32.NewProc("SetBkMode")
 	procSetBkColor            = modGdi32.NewProc("SetBkColor")
 	procSetTextColor          = modGdi32.NewProc("SetTextColor")
@@ -411,6 +420,7 @@ type winControl struct {
 	isBadge    bool
 	isOwner    bool
 	isProgress bool
+	scene      *canvas.Scene
 	isImage    bool
 	imgPath    string
 	editOrd    int
@@ -1091,6 +1101,11 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 				procEnableWindow.Call(c.hwnd, 1)
 			}
 		}
+	case "canvas":
+		if old.Value != n.Value {
+			c.scene = winCanvas(n.Value)
+		}
+		procInvalidateRect.Call(c.hwnd, 0, 0)
 	case "progress":
 		procInvalidateRect.Call(c.hwnd, 0, 0)
 	case "img":
@@ -1427,8 +1442,11 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		if n.Disabled {
 			procEnableWindow.Call(hwnd, 0)
 		}
-	case "progress":
-		ctrl.isProgress = true
+	case "progress", "canvas":
+		ctrl.isProgress = n.Tag == "progress"
+		if n.Tag == "canvas" {
+			ctrl.scene = winCanvas(n.Value)
+		}
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winBoxClassName))), 0,
 			winChildStyle, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 		ctrl.hwnd = hwnd
@@ -2098,6 +2116,60 @@ func (h *winHost) cursorPosition(c *winControl) (winPoint, bool) {
 	return p, ok != 0
 }
 
+func winCanvas(value string) *canvas.Scene {
+	scene, err := canvas.Decode(value)
+	if err != nil {
+		return nil
+	}
+	return &scene
+}
+
+// The client rect is in device pixels, so Fit already includes DPI scaling.
+// Use a DC brush for arbitrary scene colors to avoid growing the host cache.
+func drawWinCanvas(dc uintptr, scene *canvas.Scene, w, h float64) {
+	scale, ox, oy := scene.Fit(w, h)
+	if scale <= 0 || len(scene.Ops) == 0 {
+		return
+	}
+	state, _, _ := procSaveDC.Call(dc)
+	if state == 0 {
+		return
+	}
+	defer procRestoreDC.Call(dc, state)
+	const dcBrush, nullPen = 18, 8
+	brush, _, _ := procGetStockObject.Call(dcBrush)
+	noOutline, _, _ := procGetStockObject.Call(nullPen)
+	procSelectObject.Call(dc, brush)
+	procSelectObject.Call(dc, noOutline)
+	px := func(x int) int32 { return int32(ox + float64(x)*scale + 0.5) }
+	py := func(y int) int32 { return int32(oy + float64(y)*scale + 0.5) }
+	for _, op := range scene.Ops {
+		color := uintptr(op.RGB>>16 | op.RGB&0xff00 | (op.RGB&0xff)<<16)
+		x, y := px(op.X), py(op.Y)
+		if op.Kind == 'L' {
+			width := max(1, int(scale*float64(op.Width)+0.5))
+			pen, _, _ := procCreatePen.Call(psSolid, uintptr(width), color)
+			if pen == 0 {
+				continue
+			}
+			procSelectObject.Call(dc, pen)
+			procMoveToEx.Call(dc, uintptr(x), uintptr(y), 0)
+			procLineTo.Call(dc, uintptr(px(op.A)), uintptr(py(op.B)))
+			procSelectObject.Call(dc, noOutline)
+			procDeleteObject.Call(pen)
+			continue
+		}
+		procSetDCBrushColor.Call(dc, color)
+		right, bottom := max(x+1, px(op.X+op.A)), max(y+1, py(op.Y+op.B))
+		if op.Kind == 'R' {
+			rect := winRect{left: x, top: y, right: right, bottom: bottom}
+			procFillRect.Call(dc, uintptr(unsafe.Pointer(&rect)), brush)
+		} else {
+			procEllipse.Call(dc, uintptr(x), uintptr(y), uintptr(right), uintptr(bottom))
+		}
+	}
+}
+
 func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	h := activeWinHost
 	if h == nil {
@@ -2399,6 +2471,9 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				procSelectObject.Call(hdc, oldB)
 				procSelectObject.Call(hdc, oldP)
 				procDeleteObject.Call(pen)
+			}
+			if c.scene != nil {
+				drawWinCanvas(hdc, c.scene, float64(rc.right), float64(rc.bottom))
 			}
 			if c.isBadge && c.node.Text != "" {
 				font := h.getFont(s.FontSize, s.FontWeight, s.Mono)

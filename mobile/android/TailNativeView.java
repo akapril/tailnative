@@ -6,7 +6,9 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.Drawable;
@@ -689,6 +691,14 @@ public class TailNativeView extends FrameLayout {
                 }
                 break;
             }
+            case "canvas": {
+                String value = n.optString("v", "");
+                if (old == null || !value.equals(old.optString("v", ""))) {
+                    ((SceneView) v).setScene(value);
+                }
+                if (styleChanged) v.setBackground(makeBg(n, Color.TRANSPARENT));
+                break;
+            }
             case "img": {
                 ImageView iv = (ImageView) v;
                 String oldSrc = old != null ? old.optString("src", "") : "";
@@ -808,6 +818,97 @@ public class TailNativeView extends FrameLayout {
             bitmapCache.put(path, bm);
         }
         return bm;
+    }
+
+    // Decode C1 once per value change. Keep the same size, operation and
+    // field limits as canvas.Decode. An invalid scene clears all operations.
+    private static final class SceneView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int width, height;
+        private int[] ops;
+
+        SceneView(Context context) { super(context); }
+
+        void setScene(String value) {
+            ops = decode(value);
+            invalidate();
+        }
+
+        private static int number(String field) {
+            if (field.isEmpty() || field.length() > 4) return -1;
+            int result = 0;
+            for (int i = 0; i < field.length(); i++) {
+                int d = field.charAt(i) - '0';
+                if (d < 0 || d > 9) return -1;
+                result = 10 * result + d;
+            }
+            return result;
+        }
+
+        private int[] decode(String value) {
+            if (value.length() > 65536 || !value.startsWith("C1 ")) return null;
+            String[] lines = value.split("\n", 1026);
+            if (lines.length > 1025) return null;
+            String[] size = lines[0].split(" ", 4);
+            if (size.length != 3) return null;
+            width = number(size[1]);
+            height = number(size[2]);
+            if (width < 1 || width > 8192 || height < 1 || height > 8192) return null;
+            int[] result = new int[(lines.length - 1) * 7];
+            for (int row = 1, i = 0; row < lines.length; row++, i += 7) {
+                String[] fields = lines[row].split(" ", 8);
+                if (fields.length != 7 || fields[0].length() != 1 || fields[6].length() != 6) return null;
+                char kind = fields[0].charAt(0);
+                int x = number(fields[1]), y = number(fields[2]);
+                int a = number(fields[3]), b = number(fields[4]), stroke = number(fields[5]);
+                if (x < 0 || x > width || y < 0 || y > height) return null;
+                if (kind == 'L') {
+                    if (a < 0 || a > width || b < 0 || b > height || stroke < 1 || stroke > 64) return null;
+                } else if (kind == 'R' || kind == 'E') {
+                    if (a <= 0 || a > width - x || b <= 0 || b > height - y || stroke != 0) return null;
+                    a += x;
+                    b += y;
+                } else return null;
+                int rgb = 0;
+                for (int k = 0; k < 6; k++) {
+                    char c = fields[6].charAt(k);
+                    int digit = Character.digit(c, 16);
+                    if (c > 127 || digit < 0) return null;
+                    rgb = (rgb << 4) | digit;
+                }
+                result[i] = kind;
+                result[i+1] = x;
+                result[i+2] = y;
+                result[i+3] = a;
+                result[i+4] = b;
+                result[i+5] = stroke;
+                result[i+6] = 0xff000000 | rgb;
+            }
+            return result;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (ops == null || ops.length == 0 || getWidth() == 0 || getHeight() == 0) return;
+            float scale = Math.min((float) getWidth() / width, (float) getHeight() / height);
+            int save = canvas.save();
+            // Edge strokes may extend into the margins of a fitted scene.
+            canvas.clipRect(0, 0, getWidth(), getHeight());
+            canvas.translate((getWidth() - width * scale) / 2, (getHeight() - height * scale) / 2);
+            canvas.scale(scale, scale);
+            for (int i = 0; i < ops.length; i += 7) {
+                paint.setColor(ops[i+6]);
+                int x = ops[i+1], y = ops[i+2], right = ops[i+3], bottom = ops[i+4];
+                switch (ops[i]) {
+                    case 'L':
+                        paint.setStrokeWidth(ops[i+5]);
+                        canvas.drawLine(x, y, right, bottom, paint);
+                        break;
+                    case 'R': canvas.drawRect(x, y, right, bottom, paint); break;
+                    case 'E': canvas.drawOval(x, y, right, bottom, paint); break;
+                }
+            }
+            canvas.restoreToCount(save);
+        }
     }
 
     // Divs remember only drop metadata. Legacy full trees can omit node IDs.
@@ -1309,6 +1410,13 @@ public class TailNativeView extends FrameLayout {
                 pb.setProgressDrawable(makeProgressDrawable(n));
                 pb.setProgress((int) Math.max(0, Math.min(100, n.optDouble("pr", 0))));
                 v = pb;
+                break;
+            }
+            case "canvas": {
+                SceneView scene = new SceneView(ctx);
+                scene.setBackground(makeBg(n, Color.TRANSPARENT));
+                scene.setScene(n.optString("v", ""));
+                v = scene;
                 break;
             }
             case "img": {

@@ -1,6 +1,8 @@
 package dev.tailnative.overlaycheck;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
@@ -11,6 +13,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.ScrollView;
 import dev.tailnative.TailNativeView;
+import org.json.JSONObject;
 
 // Real button gestures, frame hit testing and handler replacement on Android.
 // Every input event is sent directly to this Activity's own view hierarchy.
@@ -365,10 +368,74 @@ public final class TailNativeActivity extends Activity implements TailNativeView
                 touch(MotionEvent.ACTION_DOWN, 34, 38);
                 show("[{op:r,id:61,pid:60}]", () -> {
                     touch(MotionEvent.ACTION_UP, 120, 20);
-                    view.postDelayed(this::checkResults, 100);
+                    view.postDelayed(this::testCanvas, 100);
                 });
             });
         });
+    }
+
+    private String drawing(int w, int h, String value) {
+        return "{id:71,t:canvas,w:" + w + ",h:" + h + ",v:" + JSONObject.quote(value) + "}";
+    }
+
+    private String updateDrawing(int w, int h, String value) {
+        return "[{op:u,id:71,n:" + drawing(w, h, value) + "}]";
+    }
+
+    private Bitmap renderCanvas(View scene) {
+        Bitmap out = Bitmap.createBitmap(scene.getWidth(), scene.getHeight(), Bitmap.Config.ARGB_8888);
+        scene.draw(new Canvas(out));
+        return out;
+    }
+
+    private void testCanvas() {
+        String shapes = "C1 100 100\nR 0 0 100 100 0 eE0000\nE 0 0 50 50 0 00ee00\nL 10 80 90 80 4 0000ee"
+            + "\nL 0 10 0 90 12 66aa22";
+        show("{id:1,w:360,h:300,ch:[" + drawing(200,100,shapes) + "]}", () -> {
+            View scene = view.findViewWithTag(71);
+            Bitmap frame = renderCanvas(scene);
+            if (frame.getPixel(dp(15),dp(50)) != 0 || frame.getPixel(dp(75),dp(25)) != 0xff00ee00
+                    || frame.getPixel(dp(55),dp(5)) != 0xffee0000
+                    || frame.getPixel(dp(100),dp(80)) != 0xff0000ee) events += "bad-shapes ";
+            // The left edge maps to x=50. Both halves of its 12-point stroke
+            // must remain visible, with transparent space beyond x=44.
+            if (frame.getPixel(dp(47),dp(50)) != 0xff66aa22 || frame.getPixel(dp(53),dp(50)) != 0xff66aa22
+                    || frame.getPixel(dp(42),dp(50)) != 0) events += "clipped-edge ";
+            frame.recycle();
+            show(updateDrawing(100,200,shapes), () -> {
+                Bitmap resized = renderCanvas(scene);
+                if (scene != view.findViewWithTag(71) || scene.getHeight() != dp(200)
+                        || resized.getPixel(dp(25),dp(25)) != 0
+                        || resized.getPixel(dp(25),dp(75)) != 0xff00ee00) events += "bad-resize ";
+                resized.recycle();
+                StringBuilder many = new StringBuilder("C1 8192 8192");
+                for (int i = 0; i < 1024; i++) many.append("\nR 0 0 8192 8192 0 2288bb");
+                show(updateDrawing(100,200,many.toString()), () -> {
+                    Bitmap patched = renderCanvas(scene);
+                    if (scene != view.findViewWithTag(71)
+                            || patched.getPixel(dp(25),dp(75)) != 0xff2288bb) events += "bad-redraw ";
+                    patched.recycle();
+                    // A bad final operation must clear the entire previous scene.
+                    for (String bad : new String[] { "L 0 0 90 90 0 ff0000", "L 0 0 0 101 1 aabbcc",
+                            "L 0 0 100 90 65 ff0000", "R 1 1 100 30 0 000000", "R 0 0 10 10 1 000000",
+                            "E 0 0 0 12 0 112233", "E 1 2 3 4 0 0000zz", "E 1 2 3 4 0 001122 ", "" }) {
+                        rejectDrawing(scene, shapes + "\n" + bad);
+                    }
+                    rejectDrawing(scene, many + "\nL 0 0 1 1 1 000000");
+                    rejectDrawing(scene, "C1 8193 8192\nR 0 0 8192 8192 0 ee0000");
+                    checkResults();
+                });
+            });
+        });
+    }
+
+    private void rejectDrawing(View scene, String invalid) {
+        frame = updateDrawing(100,200,invalid);
+        view.render();
+        Bitmap cleared = renderCanvas(scene);
+        if (scene != view.findViewWithTag(71)
+                || cleared.getPixel(dp(25),dp(75)) != 0) events += "bad-rejection ";
+        cleared.recycle();
     }
 
     private void checkResults() {
@@ -379,7 +446,7 @@ public final class TailNativeActivity extends Activity implements TailNativeView
             + "hover/card\ndone hover/card\n hover/card\nready hover/card\n "
             + "hover/card\nready hover/card\n moveCard/new\nready ";
         Log.i("OverlayCheck", expected.equals(events)
-            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag, drop" : "FAIL " + events.replace("\n", "|"));
+            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag, drop, canvas" : "FAIL " + events.replace("\n", "|"));
         finish();
     }
 }

@@ -1613,6 +1613,13 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 		if n.Value != "" && (prev.Value != n.Value || prev.Options != n.Options) {
 			send(b.view, "selectItemWithTitle:", ns(n.Value))
 		}
+	case "canvas":
+		if prev.Style != n.Style || heightChanged {
+			patchLayer(b.view, prev.Style, n.Style, n.H)
+		}
+		if prev.Value != n.Value || widthChanged || heightChanged {
+			drawAppleCanvas(b.view, n, "NSColor")
+		}
 	case "img":
 		if strings.HasPrefix(n.Src, "sf:") && prev.Style.TextColor != n.Style.TextColor {
 			var tint id
@@ -2039,6 +2046,14 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 		send(parent, "addSubview:", track)
 		b.view = track
 		b.extra = fill
+
+	case "canvas":
+		v := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
+		send(v, "setWantsLayer:", true)
+		applyLayer(v, n.Style, n.H)
+		send(parent, "addSubview:", v)
+		drawAppleCanvas(v, n, "NSColor")
+		b.view = v
 
 	case "img":
 		iv := send(send(class("NSImageView"), "alloc"), "initWithFrame:", frame)

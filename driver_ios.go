@@ -626,6 +626,11 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 		if old.Style.Bg != n.Style.Bg {
 			iosSend(b.view, "setTrackTintColor:", uiColor(n.Style.Bg))
 		}
+	case "canvas":
+		patchIOSLayer(b.view, old.Style, n.Style, n.H)
+		if old.Value != n.Value || old.W != n.W || old.H != n.H {
+			drawAppleCanvas(b.view, n, "UIColor")
+		}
 	case "img":
 		if old.Style.TextColor != n.Style.TextColor {
 			iosSend(b.view, "setTintColor:", uiColor(n.Style.TextColor))
@@ -883,6 +888,10 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 		}
 		iosSend(pv, "setProgress:animated:", float32(max(0, min(1, n.Progress/100))), false)
 		v = pv
+	case "canvas":
+		v = iosSend(iosSend(iosClass("UIView"), "alloc"), "initWithFrame:", frame)
+		applyIOSLayer(v, n.Style, n.H)
+		drawAppleCanvas(v, n, "UIColor")
 	case "img":
 		iv := iosSend(iosSend(iosClass("UIImageView"), "alloc"), "initWithFrame:", frame)
 		iosSend(iv, "setContentMode:", uiViewContentModeScaleAspectFit)

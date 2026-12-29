@@ -5,6 +5,7 @@ package tailnative
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"github.com/akapril/tailnative/canvas"
 	"github.com/ebitengine/purego"
 )
 
@@ -51,8 +53,77 @@ const (
 	gdkMod1Mask           uint32 = 1 << 3
 )
 
+// GTK3 supplies a Cairo context for each draw signal. Resolve its native
+// drawing functions through the already-loaded GTK dependency tree.
+type gtkCairo struct {
+	save, restore, stroke, fill, newPath func(cr uintptr)
+	translate, scale, moveTo, lineTo     func(cr uintptr, x, y float64)
+	source                               func(cr uintptr, r, g, b float64)
+	width                                func(cr uintptr, width float64)
+	rectangle                            func(cr uintptr, x, y, w, h float64)
+	arc                                  func(cr uintptr, x, y, r, start, end float64)
+}
+
+func (c *gtkCairo) load(lib uintptr) {
+	purego.RegisterLibFunc(&c.save, lib, "cairo_save")
+	purego.RegisterLibFunc(&c.restore, lib, "cairo_restore")
+	purego.RegisterLibFunc(&c.stroke, lib, "cairo_stroke")
+	purego.RegisterLibFunc(&c.fill, lib, "cairo_fill")
+	purego.RegisterLibFunc(&c.newPath, lib, "cairo_new_path")
+	purego.RegisterLibFunc(&c.translate, lib, "cairo_translate")
+	purego.RegisterLibFunc(&c.scale, lib, "cairo_scale")
+	purego.RegisterLibFunc(&c.moveTo, lib, "cairo_move_to")
+	purego.RegisterLibFunc(&c.lineTo, lib, "cairo_line_to")
+	purego.RegisterLibFunc(&c.source, lib, "cairo_set_source_rgb")
+	purego.RegisterLibFunc(&c.width, lib, "cairo_set_line_width")
+	purego.RegisterLibFunc(&c.rectangle, lib, "cairo_rectangle")
+	purego.RegisterLibFunc(&c.arc, lib, "cairo_arc")
+}
+
+func gtkCanvas(value string) *canvas.Scene {
+	scene, err := canvas.Decode(value)
+	if err != nil {
+		return nil
+	}
+	return &scene
+}
+
+func (c *gtkCairo) draw(cr uintptr, scene *canvas.Scene, w, h float64) {
+	scale, ox, oy := scene.Fit(w, h)
+	if scale <= 0 || len(scene.Ops) == 0 {
+		return
+	}
+	c.save(cr)
+	c.newPath(cr)
+	c.translate(cr, ox, oy)
+	c.scale(cr, scale, scale)
+	for _, op := range scene.Ops {
+		c.source(cr, float64(op.RGB>>16)/255, float64(op.RGB>>8&255)/255, float64(op.RGB&255)/255)
+		x, y, a, b := float64(op.X), float64(op.Y), float64(op.A), float64(op.B)
+		switch op.Kind {
+		case 'L':
+			c.width(cr, float64(op.Width))
+			c.moveTo(cr, x, y)
+			c.lineTo(cr, a, b)
+			c.stroke(cr)
+		case 'R':
+			c.rectangle(cr, x, y, a, b)
+			c.fill(cr)
+		case 'E':
+			c.save(cr)
+			c.translate(cr, x+a/2, y+b/2)
+			c.scale(cr, a/2, b/2)
+			c.arc(cr, 0, 0, 1, 0, 2*math.Pi)
+			c.restore(cr)
+			c.fill(cr)
+		}
+	}
+	c.restore(cr)
+}
+
 type gtkLib struct {
 	initOnce sync.Once
+	cairo    gtkCairo
 	loadErr  error
 
 	// GLib
@@ -96,6 +167,8 @@ type gtkLib struct {
 	widgetSetOpacity       func(w uintptr, opacity float64)
 	widgetSetName          func(w uintptr, name string)
 	widgetGrabFocus        func(w uintptr)
+	drawingAreaNew         func() uintptr
+	widgetQueueDraw        func(w uintptr)
 	widgetAddEvents        func(w uintptr, events int32)
 	widgetGetWindow        func(w uintptr) uintptr
 	widgetShowAll          func(w uintptr)
@@ -249,6 +322,9 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.widgetSetOpacity, gtkH, "gtk_widget_set_opacity")
 		purego.RegisterLibFunc(&g.widgetSetName, gtkH, "gtk_widget_set_name")
 		purego.RegisterLibFunc(&g.widgetGrabFocus, gtkH, "gtk_widget_grab_focus")
+		purego.RegisterLibFunc(&g.drawingAreaNew, gtkH, "gtk_drawing_area_new")
+		purego.RegisterLibFunc(&g.widgetQueueDraw, gtkH, "gtk_widget_queue_draw")
+		g.cairo.load(gtkH)
 		purego.RegisterLibFunc(&g.widgetAddEvents, gtkH, "gtk_widget_add_events")
 		purego.RegisterLibFunc(&g.widgetGetWindow, gtkH, "gtk_widget_get_window")
 		purego.RegisterLibFunc(&g.widgetShowAll, gtkH, "gtk_widget_show_all")
@@ -374,6 +450,7 @@ type gdkEventKey struct {
 }
 
 type gtkWidgetRef struct {
+	scene     *canvas.Scene
 	rid       uintptr
 	css       uintptr
 	drawFixed bool
@@ -906,6 +983,11 @@ func (h *gtkHost) initCallbacks() {
 		gtk.widgetGetAllocation(w, &a)
 		ctx := gtk.widgetGetStyleContext(w)
 		gtk.renderBackground(ctx, cr, 0, 0, float64(a.width), float64(a.height))
+		if data != 0 && activeGtkHost != nil {
+			if ref := activeGtkHost.refs[data]; ref != nil && ref.widget == w && ref.scene != nil {
+				gtk.cairo.draw(cr, ref.scene, float64(a.width), float64(a.height))
+			}
+		}
 		gtk.renderFrame(ctx, cr, 0, 0, float64(a.width), float64(a.height))
 		return 0 // GTK still draws the children.
 	})
@@ -1387,8 +1469,15 @@ func applyGtkCSS(w uintptr, id uintptr, tag string, s Style, provider *uintptr) 
 		if s.Mono {
 			rules = append(rules, "font-family:monospace")
 		}
+		if tag == "textarea" && (s.PadTop > 0 || s.PadBottom > 0 || s.PadLeft > 0 || s.PadRight > 0) {
+			rules = append(rules, fmt.Sprintf("padding:%gpx %gpx %gpx %gpx", s.PadTop, s.PadRight, s.PadBottom, s.PadLeft))
+		}
 		if len(rules) > 0 {
 			css = fmt.Sprintf("#%s { %s; }", name, strings.Join(rules, "; "))
+			if tag == "textarea" {
+				// GtkTextView's text node paints its own theme colors.
+				css += fmt.Sprintf("#%s text { background-color:inherit; color:inherit; }", name)
+			}
 		} else if *provider == 0 {
 			return
 		}
@@ -1440,7 +1529,11 @@ func (h *gtkHost) configureWidget(ref *gtkWidgetRef) {
 		gtk.signalConnectData(ref.widget, "draw", h.cbDraw, 0, 0, 0)
 		ref.drawFixed = true
 	}
-	applyGtkCSS(ref.widget, ref.rid, n.Tag, n.Style, &ref.css)
+	target := ref.widget
+	if n.Tag == "textarea" && ref.focusable != 0 {
+		target = ref.focusable
+	}
+	applyGtkCSS(target, ref.rid, n.Tag, n.Style, &ref.css)
 }
 
 func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
@@ -1585,6 +1678,13 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 				sens = 0
 			}
 			gtk.widgetSetSensitive(ref.widget, sens)
+		}
+	case "canvas":
+		if old.Value != n.Value {
+			ref.scene = gtkCanvas(n.Value)
+		}
+		if old.Value != n.Value || old.W != n.W || old.H != n.H {
+			gtk.widgetQueueDraw(ref.widget)
 		}
 	case "progress":
 		if old.Progress != n.Progress {
@@ -1916,6 +2016,10 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 			gtk.widgetSetSensitive(w, 0)
 		}
 		gtk.signalConnectData(w, "changed", h.cbChange, rid, 0, 0)
+	case "canvas":
+		w = gtk.drawingAreaNew()
+		ref.scene = gtkCanvas(n.Value)
+		gtk.signalConnectData(w, "draw", h.cbDraw, rid, 0, 0)
 	case "progress":
 		w = gtk.progressBarNew()
 		gtk.progressSetFraction(w, max(0, min(1, n.Progress/100)))

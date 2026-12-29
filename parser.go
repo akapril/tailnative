@@ -29,6 +29,9 @@ func ParseHTML(src string, dark bool) (*Node, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if len(stack) > 0 && stack[len(stack)-1].Tag == "canvas" {
+				return nil, fmt.Errorf("canvas cannot contain controls")
+			}
 			tag := strings.ToLower(t.Name.Local)
 			n := &Node{Tag: tag}
 			portal := false

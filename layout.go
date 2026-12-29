@@ -136,6 +136,8 @@ func intrinsicHeight(n *Node, availW float64) float64 {
 		return 22
 	case "progress":
 		return max(6, s.PadTop+s.PadBottom+8)
+	case "canvas":
+		return 144
 	case "img":
 		if s.HasWidth {
 			return s.Width
@@ -234,6 +236,8 @@ func intrinsicWidth(n *Node) float64 {
 		return MeasureText(n.Text, s.FontSize, s.FontWeight, s.Mono, 0).Width + 26
 	case "select":
 		return max(96, s.MinWidth)
+	case "canvas":
+		return max(240, s.MinWidth)
 	case "img":
 		if s.HasHeight {
 			return s.Height

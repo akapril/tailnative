@@ -587,6 +587,8 @@ func renderNodeHTML(b *strings.Builder, n *Node, counter *int) {
 			maxVal = 1
 		}
 		fmt.Fprintf(b, `<progress data-tn-id="%s" value="%g" max="%g" style="%s"></progress>`, tid, n.Progress, maxVal, style)
+	case "canvas":
+		webCanvas(b, tid, style, n.Value)
 	case "img":
 		if strings.HasPrefix(n.Src, "sf:") {
 			fmt.Fprintf(b, `<span data-tn-id="%s" title="%s" style="%s;align-items:center;justify-content:center;font-size:11px;opacity:.75">●</span>`,

@@ -485,3 +485,65 @@ func TestWinDropGesture(t *testing.T) {
 		t.Fatalf("disabled result %q", got)
 	}
 }
+
+func TestWinCanvasPaintFitAndPatches(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	screen, _, _ := procGetDC.Call(0)
+	if screen == 0 {
+		t.Fatal("screen DC unavailable")
+	}
+	defer procReleaseDC.Call(0, screen)
+	dc, _, _ := procCreateCompatibleDC.Call(screen)
+	if dc == 0 {
+		t.Fatal("memory DC unavailable")
+	}
+	defer procDeleteDC.Call(dc)
+	bitmap, _, _ := modGdi32.NewProc("CreateCompatibleBitmap").Call(screen, 200, 100)
+	if bitmap == 0 {
+		t.Fatal("bitmap unavailable")
+	}
+	defer procDeleteObject.Call(bitmap)
+	old, _, _ := procSelectObject.Call(dc, bitmap)
+	defer procSelectObject.Call(dc, old)
+	rect := winRect{right: 200, bottom: 100}
+	bg, _, _ := procCreateSolidBrush.Call(0xffffff)
+	defer procDeleteObject.Call(bg)
+	procFillRect.Call(dc, uintptr(unsafe.Pointer(&rect)), bg)
+	pixel := modGdi32.NewProc("GetPixel")
+	check := func(x, y, want uintptr) {
+		t.Helper()
+		if got, _, _ := pixel.Call(dc, x, y); got != want {
+			t.Fatalf("pixel %d,%d=%06x want %06x", x, y, got, want)
+		}
+	}
+	n := &Node{Tag: "canvas", W: 200, H: 100, Value: "C1 50 50\nR 2 2 40 40 0 112233\nE 10 10 30 20 0 ff6600\nL 5 20 45 20 2 0000ff"}
+	scene := winCanvas(n.Value)
+	if scene == nil {
+		t.Fatal("invalid scene")
+	}
+	drawWinCanvas(dc, scene, 200, 100)
+	check(30, 40, 0xffffff)
+	check(60, 20, 0x332211)
+	check(100, 30, 0x0066ff)
+	check(100, 40, 0xff0000)
+	hwnd, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0, 0, 0, 0, 200, 100, 0, 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(hwnd)
+	h := &winHost{dpi: 96}
+	c := &winControl{hwnd: hwnd, node: n, scene: scene}
+	next := *n
+	next.W = 180
+	h.patchWinControl(c, &next)
+	if c.scene != scene {
+		t.Fatal("resize decoded scene again")
+	}
+	invalid := next
+	invalid.Value += "\ninvalid"
+	h.patchWinControl(c, &invalid)
+	if c.scene != nil {
+		t.Fatal("stale drawing after invalid patch")
+	}
+}
