@@ -24,6 +24,19 @@ CGO_ENABLED=0 go run ./examples/05-triage demo
 
 The CLI can preview a JSON plan and reject a saved review if the board or proposed result has changed. The window, CLI and [headless tests](examples/05-triage/ui_test.go) all use the [same Go actions](examples/05-triage/model.go). See the [review screen](docs/screenshots/triage-review.png), [CLI walkthrough](examples/05-triage/README.md) and [API examples](docs/actions.md).
 
+## Browse 100,000 journal issues
+
+[Folio](examples/10-folio/) combines [TreeSelect and Cascader](docs/hierarchy.md), [Pagination](docs/pagination.md) and a [VirtualList](docs/virtuallist.md). Filter a synthetic catalog by subject and city, jump to page 400 and save the last issue to a local reading list. The list builds 10 rows on the first frame and at most 13 while scrolling.
+
+```sh
+CGO_ENABLED=0 go run ./examples/10-folio
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/folio-area.png">
+  <img src="docs/screenshots/folio.png" alt="Folio journal catalog and selected issue">
+</picture>
+
 ## Explore 10,000 products
 
 [Inventory](examples/06-inventory/) pairs a [sortable data table](docs/datatable.md) with a [validated form](docs/form.md). Select rows across pages, sort by stock and edit a product by ID. The table formats only ten rows at a time. Set the reserved quantity above the stock level to see [inline errors](docs/screenshots/inventory-validation.png). All changes stay in memory.

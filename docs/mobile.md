@@ -26,11 +26,17 @@ Key `RenderNode` fields:
 
 Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
 
+### Windowed lists
+
+[VirtualList](virtuallist.md) sends a normal `sy` container with `ev.scroll` and a small set of rows between optional spacers. Each scroll event carries a decimal vertical offset in logical units. Keep the bound handler in place while a list is mounted. On the Android bridge, pass its value to `list.Scroll`, update the bound view and return a session patch. Call `Reset` after replacing the source so the native container starts at the top.
+
+The [mobile tests](../mobile/hierarchy_test.go) exercise hierarchy pickers in a 360 × 740 dialog and a paged list at 320 × 640. The Pixel 6a test checks the Android renderer independently with sample frames, including handler changes, disabled state and offsets after patches. The iOS scroll delegate has build coverage only.
+
 ## 2. Android (`mobile/android/TailNativeView.java`)
 
 Zero WebView, zero AndroidX. `dev.tailnative.TailNativeView` extends `FrameLayout` and renders `RenderNode` JSON directly into native Android Views:
 
-- `TextView` (text & pill badges, `wr`/`tr`), `Button` (`RippleDrawable`), `EditText` (single-line & multiline `textarea` with focus/selection preservation), `Spinner` (`select`), `Switch` (`toggle`), `CheckBox`, tinted `ProgressBar` (`LayerDrawable`), `ImageView` (bounded `LruCache<String, Bitmap>`), and `ScrollView` (viewport virtualization when `ch.length() > 24`, `160dp` overscan).
+- `TextView` (text & pill badges, `wr`/`tr`), `Button` (`RippleDrawable`), `EditText` (single-line & multiline `textarea` with focus/selection preservation), `Spinner` (`select`), `Switch` (`toggle`), `CheckBox`, tinted `ProgressBar` (`LayerDrawable`), `ImageView` (bounded `LruCache<String, Bitmap>`), and `ScrollView` (viewport virtualization for unbound lists when `ch.length() > 24`, `160dp` overscan).
 - `setInsets(topPx, bottomPx)` returns `boolean` so Activities only call `render()` when system bar insets actually change (avoids full rebuilds during IME animations).
 
 ### Activity lifecycle

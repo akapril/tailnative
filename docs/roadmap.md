@@ -23,6 +23,7 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Add cross-platform Golden JSON snapshot tests (`golden_test.go`, `testdata/golden/*.json`) covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
 
 ### P2 — Reusable Lists, Routing & Static Checker
+- [x] Bound Go row generation with [VirtualList](virtuallist.md), fixed heights, stable window keys and native vertical offset events.
 - [ ] Upgrade long `overflow-y-auto` lists to keyed view recycling pools with scroll anchoring.
 - [x] Add thin Go `Router` stack (`router.go`: `Push`, `Pop`, `Replace`, `Reset`, `OnChange`).
 - [x] Add `cmd/tailnative-check` static checker for HTML/Tailwind templates (unbalanced blocks, unsupported tags, unregistered `on:*` handlers).
@@ -51,6 +52,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Use [TreeView and Tabs](navigation.md) in [Workbench](../examples/07-workbench/) with live filtering, independent drafts and per-document file conflict checks.
 - [x] Add [Dialog, Toast, Popover and ContextMenu](overlays.md) with shared placement, guarded actions and a [desktop inbox](../examples/08-inbox/).
 - [x] Deliver [DatePicker](datepicker.md), [ComboBox, AutoComplete and MultiSelect](choice.md) in [Planner](../examples/09-planner/) with paged results, desktop input bindings and local validation.
+- [x] Combine [TreeSelect and Cascader](hierarchy.md), [Pagination](pagination.md) and a fixed-height window in [Folio](../examples/10-folio/). Verify the full search and reading list flow on macOS and Linux arm64.
+- [ ] Check windowed scrolling on Windows at multiple display scales, secondary desktop windows and physical iOS devices. Exercise dynamic type and screen readers.
 - [ ] Verify Planner on Windows with IME composition. Run the full picker workflow on Android and iOS, including keyboard insets and compact windows.
 - [ ] Verify overlay interactions on Windows and iOS devices. Test screen-reader focus, outside-click dismissal and scrolling anchors.
 - [ ] Check screen-reader announcements for selected tabs, tree depth and disclosure changes. Verify touch interaction on compact devices.

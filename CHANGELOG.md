@@ -5,6 +5,8 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [VirtualList](docs/virtuallist.md) builds a fixed-height window of rows from a Go callback. Native scroll containers can send `on:scroll` offsets. AppKit and Android leave windowing to bound lists.
+- [TreeSelect, Cascader](docs/hierarchy.md) and [Pagination](docs/pagination.md) support searchable categories, path navigation and numbered page jumps. [Folio](examples/10-folio/) combines all four widgets in a local catalog of 100,000 simulated issues.
 - [DatePicker](docs/datepicker.md) and [ComboBox, AutoComplete and MultiSelect](docs/choice.md) add calendar bounds, keyword search, free text and ordered selections. [Planner](examples/09-planner/) uses all four in a validated desktop form with local storage.
 - Anchored popovers can open from nested fields and dialogs using `portal="root"`. Single-line desktop editors support opt-in `on:up`, `on:down` and `on:escape` bindings.
 - [Dialog, Toast, Popover and ContextMenu](docs/overlays.md) with a shared Go model and an [offline inbox](examples/08-inbox/). Button context actions support right-click on desktops and long press on mobile.
@@ -24,6 +26,7 @@ All notable changes to TailNative are recorded here.
 - **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- Android preserves the full scroll extent when a large native list mounts only its first rows. Win32 positions newly patched children relative to the current scroll offset.
 - AppKit updates panel positions after resize and releases native views after dismissal. Desktop hosts keep overlays above new background controls and block actions behind a dialog.
 - Android refreshes click and long-press handlers after a patch and prevents taps through panel padding.
 - AppKit reuses compatible sibling views during structural changes and updates the focused search field when its value is cleared.

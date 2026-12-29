@@ -1,0 +1,106 @@
+<div class="flex-col bg-[#f2f3ee] dark:bg-[#101919]">
+  <div class="h-17 flex-row px-7 gap-3 items-center bg-[#183c37] dark:bg-[#132e2a]">
+    <div class="h-9 w-9 rounded-lg flex-row p-2 gap-1 bg-[#d5ee85]">
+      <div class="flex-1 h-full bg-[#183c37]"></div>
+      <div class="flex-1 h-full bg-[#183c37]"></div>
+      <div class="flex-1 h-4 bg-[#42765b]"></div>
+    </div>
+    <span class="text-2xl text-white font-bold">Folio</span>
+    <div class="h-5 w-[1px] bg-[#5a7871]"></div>
+    <span class="text-base font-medium text-[#dee9df]">期刊索引</span>
+    <div class="flex-1"></div>
+    <span class="text-sm text-[#b0c9bf]">100,000 条模拟馆藏</span>
+    <button id="shelf" class="w-32 h-9 rounded-lg text-sm font-semibold {{if .Shelf}}bg-[#d5ee85] text-[#15382d]{{else}}bg-[#325850] text-white{{end}}" on:click="shelf">{{if .Shelf}}返回全部{{else}}我的书单   {{.Count}}{{end}}</button>
+  </div>
+  <div class="flex-row px-7 gap-3 items-center h-21 bg-white dark:bg-[#182424]">
+    <input id="query" class="flex-1 h-10 text-sm rounded-lg border border-slate-200 text-slate-800 bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-white" value="{{.Query}}" placeholder="检索刊名、类别、城市或完整索书号" on:change="query" on:submit="submit"/>
+    <button id="search" class="w-18 h-10 rounded-lg text-sm font-semibold bg-[#246857] text-white" on:click="search">检索</button>
+    <div class="w-53">
+      <ui-tree-select id="category" data=".Category" placeholder="全部分类" clear-label="清空" close-label="关闭" empty-label="没有相关分类" search-label="搜索分类"
+         on:action="category" on:query="treeQuery" on:toggle="treeToggle" on:select="chooseCategory" on:up="up" on:down="down" on:submit="accept" on:escape="close"/>
+    </div>
+    <div class="w-53">
+      <ui-cascader id="area" data=".Area" placeholder="全部地区" root-label="选择地区" back-label="‹ 返回" clear-label="清空" close-label="关闭" empty-label="暂无地区" on:action="area" on:select="chooseArea"/>
+    </div>
+    <button id="reset" class="w-16 h-10 rounded-lg bg-[#eef3ef] text-[#275d4c] dark:bg-[#263c39] dark:text-[#beebd3] font-medium text-sm" on:click="reset">重置</button>
+  </div>
+  <div class="flex-1 p-6 flex-row gap-5">
+    <div class="flex-1 h-full rounded-2xl bg-white dark:bg-[#182424] px-5">
+      <div class="flex-row items-center gap-3 h-16">
+        <h1 class="text-lg font-semibold text-[#192e2b] dark:text-white">{{if .Shelf}}我的书单{{else}}馆藏目录{{end}}</h1>
+        <span class="w-21 h-6 rounded-full text-center font-medium text-sm bg-[#eaf2e8] text-[#31644f] dark:bg-[#26453e] dark:text-[#b3e5cd]">{{.Pages.Total}} 条</span>
+        <div class="flex-1"></div>
+        <span class="text-sm text-slate-500 dark:text-slate-400">第 {{.Pages.Page}} / {{.Pages.Pages}} 页</span>
+      </div>
+      <div class="h-9 flex-row items-center px-3 gap-3 rounded-lg bg-[#f3f5f1] dark:bg-[#223332] text-slate-500">
+        <span class="w-25 text-xs font-semibold text-slate-500 dark:text-slate-300">索书号</span>
+        <span class="flex-1 text-xs font-semibold text-center text-slate-500 dark:text-slate-300">刊名</span>
+        <span class="w-22 text-xs text-center font-semibold text-slate-500 dark:text-slate-300">期号</span>
+        <span class="w-18 text-xs text-center font-semibold text-slate-500 dark:text-slate-300">分类</span>
+        <span class="w-18 text-xs text-center font-semibold text-slate-500 dark:text-slate-300">馆藏地</span>
+        <span class="w-11"></span>
+      </div>
+      <ui-virtual-list id="items" data=".List" on:scroll="scroll" empty-label="没有匹配的期刊。请调整筛选条件或重置。">
+        <div class="h-12 flex-row px-3 items-center gap-3 rounded-lg {{if .Data.Current}}bg-[#e5f2e9] dark:bg-[#203f38]{{else}}bg-white dark:bg-[#182424]{{end}}">
+          <span class="w-25 text-sm font-mono text-[#647973] dark:text-slate-400">{{.Data.Code}}</span>
+          <button id="item-{{.Data.ID}}" value="{{.Data.ID}}" on:click="open" class="flex-1 h-9 rounded-lg font-medium text-base {{if .Data.Current}}bg-[#e5f2e9] text-[#135742] dark:bg-[#203f38] dark:text-[#cbf49b]{{else}}bg-white dark:bg-[#182424] text-[#20342d] dark:text-white{{end}}">{{.Data.Title}}</button>
+          <span class="w-22 text-sm text-center text-slate-600 dark:text-slate-300">{{.Data.Number}}</span>
+          <span class="w-18 text-sm text-center text-slate-600 dark:text-slate-300">{{.Data.Kind}}</span>
+          <span class="w-18 text-sm text-center text-slate-600 dark:text-slate-300">{{.Data.Region}}</span>
+          <span class="w-8 text-center font-bold text-[#266655] dark:text-[#d5ee85]">{{if .Data.Pinned}}★{{else}}{{if .Data.Current}}●{{else}}›{{end}}{{end}}</span>
+        </div>
+      </ui-virtual-list>
+      <div class="flex-1"></div>
+      <div class="h-[1px] bg-[#ecede7] dark:bg-[#32433d]"></div>
+      <div class="h-16 flex-row items-center gap-3">
+        <span class="flex-1 truncate text-sm text-slate-500 dark:text-slate-300">每页 250 条</span>
+        <ui-pagination id="pages" data=".Pages" jump="true" jump-label="跳至页" empty-label="无结果" on:action="page" active-class="rounded-md bg-[#246857] text-white"/>
+      </div>
+    </div>
+    <div class="w-80 h-full bg-white dark:bg-[#182424] rounded-2xl p-6 gap-4">
+      {{if .Book.ID}}
+      <div class="h-61 rounded-xl p-5 bg-[#244842] dark:bg-[#235247]">
+        <div class="h-6 flex-row items-center">
+          <span class="flex-1 text-sm font-bold text-[#d5ee85]">FOLIO   /   {{.Book.Edition}}</span>
+          <span class="text-xs font-mono text-[#e5ecdc]">{{.Book.Number}}</span>
+        </div>
+        <div class="h-6"></div>
+        <span class="text-3xl text-white font-bold">{{.Book.Title}}</span>
+        <div class="flex-1"></div>
+        <div class="h-24 flex-row gap-2 items-end">
+          <div class="w-24 h-24 rounded-full bg-[#d5ee85]"></div>
+          <div class="flex-1 h-24 gap-2">
+            <div class="flex-1 rounded-full bg-[#83b7a1]"></div>
+            <div class="flex-1 rounded-full bg-[#f9b376]"></div>
+            <div class="flex-1 rounded-full bg-[#e7eadb]"></div>
+          </div>
+        </div>
+      </div>
+      <div class="flex-row h-8 items-center">
+        <h2 id="title" class="flex-1 text-xl font-bold text-[#20342d] dark:text-white">{{.Book.Title}}</h2>
+        <span class="text-sm text-slate-500 dark:text-slate-300">第 {{.Book.Number}} 期</span>
+      </div>
+      <div class="flex-row items-center h-5">
+        <span class="w-20 text-sm text-slate-500 dark:text-slate-400">索书号</span>
+        <span id="code" class="text-sm font-mono text-slate-700 dark:text-slate-200">{{.Book.Code}}</span>
+      </div>
+      <div class="flex-row items-center h-5">
+        <span class="w-20 text-sm text-slate-500 dark:text-slate-400">分类</span>
+        <span class="text-sm text-slate-700 dark:text-slate-200">{{.Book.Kind}}</span>
+      </div>
+      <div class="flex-row items-center h-5">
+        <span class="w-20 text-sm text-slate-500 dark:text-slate-400">馆藏地</span>
+        <span class="text-sm text-slate-700 dark:text-slate-200">{{.Book.Region}} 馆</span>
+      </div>
+      <div class="flex-1"></div>
+      {{else}}
+      <h2 class="font-bold text-lg text-slate-600 dark:text-slate-200">尚未选中期刊</h2>
+      <div class="flex-1"></div>
+      {{end}}
+      <span id="status" class="text-sm truncate {{if .Failed}}text-rose-600 dark:text-rose-300{{else}}text-slate-500 dark:text-slate-400{{end}}">{{if .Status}}{{.Status}}{{else}}书单仅保存在这台设备上{{end}}</span>
+      {{if .Book.ID}}
+        <button id="pin" on:click="pin" class="h-11 rounded-lg text-base font-semibold {{if .Book.Pinned}}bg-[#eef3ef] text-[#275d4c] dark:bg-[#26413b] dark:text-[#cbf49b]{{else}}bg-[#246857] text-white dark:bg-[#d5ee85] dark:text-[#20342d]{{end}}">{{if .Book.Pinned}}移出书单{{else}}＋  加入书单{{end}}</button>
+      {{end}}
+    </div>
+  </div>
+</div>

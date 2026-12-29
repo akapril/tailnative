@@ -51,6 +51,10 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | `widgets.Field` · `ui-field` | `label` | Place an input, select or other control in the default slot. The caller owns its ID and events. |
 | `widgets.Search` · `ui-search` | `on:change`, `on:submit`, `on:clear` | Bind `value` to the query. Return and the search button use the same submit handler. Read the current query from the model. |
 | `widgets.Pager` · `ui-pager` | `label`, `on:prev`, `on:next` | Set `prev-disabled` and `next-disabled` at page boundaries. The default slot precedes the page label. |
+| [`widgets.VirtualList()`](virtuallist.md) · `ui-virtual-list` | `id`, `on:scroll` | Bind `.List`. The row slot receives `.Index`, `.Height` and `.Data`. Reset on a change of data source or order. |
+| [`widgets.TreeSelect()`](hierarchy.md) · `ui-tree-select` | `id`, `on:action`, `on:select`, `on:toggle`, `on:query`, input keys | Bind `.TreeSelect`. Search and expand the tree independently from committing a node ID. |
+| [`widgets.Cascader()`](hierarchy.md) · `ui-cascader` | `id`, `on:action`, `on:select` | Bind `.Cascader`. Navigate groups and commit a leaf with its path. |
+| [`widgets.Pagination()`](pagination.md) · `ui-pagination` | `id`, `on:action` | Bind `.Pagination`. Add `jump="true"` for a page number editor. |
 | [`widgets.DatePicker()`](datepicker.md) · `ui-date-picker` | `id`, `on:toggle`, `on:prev`, `on:next`, `on:select`, `on:today`, `on:clear` | Bind a `datepicker.View` at `.Date`. Selections carry an ISO date such as `2028-02-29`. |
 | [`widgets.ComboBox()`](choice.md) · `ui-combo-box` | `id`, `on:query`, `on:action`, `on:select` | Bind `.Combo` to a `choice.View`. Search text leaves the committed option intact. |
 | [`widgets.AutoComplete()`](choice.md) · `ui-auto-complete` | `id`, `on:query`, `on:action`, `on:select` | Bind `.Auto`. The single-line editor accepts a suggestion or keeps free text. |
@@ -65,7 +69,7 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | [`widgets.FormField()`](form.md) · `ui-form-field` | `label`, `error` | Place a control in the default slot. Bind `error` to a message and optionally set `error-id`. The label, control and error keep their positions while typing. |
 | `widgets.EmptyState` · `ui-empty-state` | `title`, `description` | Supply an optional `actions` slot with a button. |
 
-All four pickers accept `data` to override the default view path. List editors also support [input key bindings](choice.md#events). The [Planner template](../examples/09-planner/ui.html) places each picker inside a form field.
+The list, pagination and picker components accept `data` to override the default view path. List editors also support [input key bindings](choice.md#events). The [Planner template](../examples/09-planner/ui.html) places each picker inside a form field.
 
 See [basic widgets](../widgets/widgets.go), [data entry widgets](../widgets/data.go) and the [Inventory template](../examples/06-inventory/ui.html). A component expands to native nodes with their existing semantics. Give each interactive instance a distinct ID. Pass a stable key to the root element of a repeated component. The caller owns state, event handlers and updates.
 

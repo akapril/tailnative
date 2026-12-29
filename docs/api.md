@@ -26,6 +26,12 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Large lists and hierarchical filters
+
+[VirtualList](virtuallist.md) uses fixed row and viewport heights. Bind `on:scroll` on `ui-virtual-list` or a vertical scroll container. The handler receives the nonnegative vertical offset in logical units as a decimal string in `Event.Value`. Pass it to `list.Scroll` and update the bound view. Use `Headless.Send(id, "scroll", Event{Value: "480"})` for a simulated offset.
+
+[TreeSelect and Cascader](hierarchy.md) accept `treeview.Node` values. `Tree.Path(id)` returns a copy of the path from root to node. [Pagination](pagination.md) returns a half-open range and a bounded strip of page buttons. [Folio](../examples/10-folio/) combines all four widgets.
+
 ### Date and choice fields
 
 [DatePicker](datepicker.md) stores a single ISO date. [ComboBox, AutoComplete and MultiSelect](choice.md) use a shared `choice.Model` with different selection policies. Use stable option IDs, give each picker its own model and bind `View()` to its template. [Planner](../examples/09-planner/) shows how to keep one panel open at a time and validate the committed values.
@@ -88,7 +94,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 
 | Tag | Notes |
 | --- | --- |
-| `div`, `section` | Flex/grid container; supports `overflow-y-auto` and `on:click`. |
+| `div`, `section` | Flex/grid container; supports `overflow-y-auto`, `on:scroll` and `on:click`. |
 | `h1`, `h2`, `h3`, `p`, `span`, `label` | Text & pill badges; supports `truncate`, `align`, `on:click`. |
 | `input` | Single-line text; `type="password"`, `placeholder`, `value`, `disabled`, `on:change`, `on:submit`. Desktop also supports `on:up`, `on:down`, `on:escape`. |
 | `textarea` | Multiline text; `value`, `placeholder`, `disabled`, `on:change`. |
@@ -111,6 +117,9 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [TreeSelect, Cascader](hierarchy.md) and [Pagination](pagination.md) models | Go | Go | Go | Go | Go |
+| [VirtualList](virtuallist.md) and `on:scroll` | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test with sample frames | UIKit build |
+| [Folio](../examples/10-folio/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [Calendar](datepicker.md) and [choice](choice.md) models | Go | Go | Go | Go | Go |
 | Nested picker popovers | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test with sample frames | UIKit build |
 | Input `on:up`, `on:down`, `on:escape` | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Tap controls | Tap controls |
@@ -133,13 +142,15 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | State storage | App-managed | App-managed | App-managed | Instance Bundle, up to 64 KiB | App-managed |
 | Rounded colored `progress` | ✅ | ✅ (owner-draw) | ✅ (CSS trough/progress) | ✅ (`LayerDrawable`) | ✅ |
 | Focus & cursor preservation on re-render | ✅ (in-place patch) | ✅ (`Reconciler` in-place + `EM_GETSEL`) | ✅ (`Reconciler` in-place + cursor) | ✅ (`Session` in-place patch) | ✅ (`Reconciler` in-place) |
-| `overflow-y-auto` virtualization (`>24` rows) | ✅ | Scrollable | Scrollable | ✅ (`160dp` overscan) | Scrollable |
+| Unbound `overflow-y-auto` virtualization (`>24` rows) | ✅ | Scrollable | Scrollable | ✅ (`160dp` overscan) | Scrollable |
 | `on:click` on non-buttons | ✅ | ✅ (`SS_NOTIFY` / `WM_LBUTTONUP`) | ✅ (`GtkEventBox`) | ✅ | ✅ |
 | `OnKey` / `OnKeyWhen` | ✅ | ✅ (incl. `WM_SYSKEYDOWN`) | ✅ (`key-press-event`) | — | — |
 | `OnDrop` file drag-and-drop | ✅ | ✅ (`WM_DROPFILES`) | ✅ (`text/uri-list`) | — | — |
 | Native `Menu` / dialogs / clipboard / `OpenWindow` | ✅ | ✅ | ✅ | Host Activity / Bridge | Basic dialogs |
 | `Menubar` / `Vibrancy` / `OnGlobalKey` | ✅ | — | — | — | — |
 | Device / Runtime verification | Apple M4 + CI | Windows 11 host + CI | `xvfb-run` + race CI | Pixel 6a (Android 16) + CI | iPhone 13 (real device) |
+
+Use VirtualList in the main window. Windows and Linux secondary windows rebuild content on updates and may lose their scroll position. Use numbered pagination there. Keep the logical document height within the native toolkit's coordinate limits.
 
 Windows keeps disabled multiline text fields read-only so long previews can still scroll. Input submission on Enter works independently of window shortcuts.
 
