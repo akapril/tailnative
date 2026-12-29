@@ -91,6 +91,9 @@ type gtkLib struct {
 	widgetShowAll          func(w uintptr)
 	widgetDestroy          func(w uintptr)
 	widgetGetStyleContext  func(w uintptr) uintptr
+	widgetGetAllocation    func(w uintptr, alloc *gtkAllocation)
+	renderBackground       func(ctx, cr uintptr, x, y, w, h float64)
+	renderFrame            func(ctx, cr uintptr, x, y, w, h float64)
 	containerAdd           func(c, w uintptr)
 	boxNew                 func(orient int32, spacing int32) uintptr
 	boxPackStart           func(box, child uintptr, expand, fill int32, pad uint32)
@@ -116,6 +119,7 @@ type gtkLib struct {
 	toggleSetActive        func(tb uintptr, active int32)
 	toggleGetActive        func(tb uintptr) int32
 	entryNew               func() uintptr
+	entrySetWidthChars     func(e uintptr, chars int32)
 	entrySetText           func(e uintptr, text string)
 	entryGetText           func(e uintptr) string
 	entrySetPlaceholder    func(e uintptr, text string)
@@ -227,6 +231,9 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.widgetShowAll, gtkH, "gtk_widget_show_all")
 		purego.RegisterLibFunc(&g.widgetDestroy, gtkH, "gtk_widget_destroy")
 		purego.RegisterLibFunc(&g.widgetGetStyleContext, gtkH, "gtk_widget_get_style_context")
+		purego.RegisterLibFunc(&g.widgetGetAllocation, gtkH, "gtk_widget_get_allocation")
+		purego.RegisterLibFunc(&g.renderBackground, gtkH, "gtk_render_background")
+		purego.RegisterLibFunc(&g.renderFrame, gtkH, "gtk_render_frame")
 		purego.RegisterLibFunc(&g.containerAdd, gtkH, "gtk_container_add")
 		purego.RegisterLibFunc(&g.boxNew, gtkH, "gtk_box_new")
 		purego.RegisterLibFunc(&g.boxPackStart, gtkH, "gtk_box_pack_start")
@@ -252,6 +259,7 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.toggleSetActive, gtkH, "gtk_toggle_button_set_active")
 		purego.RegisterLibFunc(&g.toggleGetActive, gtkH, "gtk_toggle_button_get_active")
 		purego.RegisterLibFunc(&g.entryNew, gtkH, "gtk_entry_new")
+		purego.RegisterLibFunc(&g.entrySetWidthChars, gtkH, "gtk_entry_set_width_chars")
 		purego.RegisterLibFunc(&g.entrySetText, gtkH, "gtk_entry_set_text")
 		purego.RegisterLibFunc(&g.entryGetText, gtkH, "gtk_entry_get_text")
 		purego.RegisterLibFunc(&g.entrySetPlaceholder, gtkH, "gtk_entry_set_placeholder_text")
@@ -335,6 +343,7 @@ type gdkEventKey struct {
 type gtkWidgetRef struct {
 	rid       uintptr
 	css       uintptr
+	drawFixed bool
 	nodeID    uint32
 	widget    uintptr
 	container uintptr
@@ -398,6 +407,7 @@ type gtkHost struct {
 	cbKey       uintptr
 	cbDrop      uintptr
 	cbResize    uintptr
+	cbDraw      uintptr
 }
 
 var activeGtkHost *gtkHost
@@ -621,6 +631,14 @@ func (h *gtkHost) syncLifecycle() {
 }
 
 func (h *gtkHost) initCallbacks() {
+	h.cbDraw = purego.NewCallback(func(w, cr, data uintptr) int32 {
+		var a gtkAllocation
+		gtk.widgetGetAllocation(w, &a)
+		ctx := gtk.widgetGetStyleContext(w)
+		gtk.renderBackground(ctx, cr, 0, 0, float64(a.width), float64(a.height))
+		gtk.renderFrame(ctx, cr, 0, 0, float64(a.width), float64(a.height))
+		return 0 // GTK still draws the children.
+	})
 	h.cbLife = purego.NewCallback(func(widget, pspec, data uintptr) {
 		if activeGtkHost != nil {
 			activeGtkHost.scheduleLifecycle()
@@ -1013,6 +1031,18 @@ func applyGtkCSS(w uintptr, id uintptr, tag string, s Style, provider *uintptr) 
 		)
 	} else {
 		var rules []string
+		if tag == "button" {
+			// Adwaita adds a minimum footprint and a gradient over the fill.
+			if s.HasWidth {
+				rules = append(rules, "min-width:0", "padding-left:0", "padding-right:0")
+			}
+			if s.HasHeight {
+				rules = append(rules, "min-height:0", "padding-top:0", "padding-bottom:0")
+			}
+			if s.Bg.Set {
+				rules = append(rules, "background-image:none", "box-shadow:none", "text-shadow:none")
+			}
+		}
 		if s.Bg.Set {
 			rules = append(rules, fmt.Sprintf("background-color:rgba(%d,%d,%d,%.3f)",
 				int(s.Bg.R*255+0.5), int(s.Bg.G*255+0.5), int(s.Bg.B*255+0.5), s.Bg.A))
@@ -1071,6 +1101,17 @@ func findGtkReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
 		}
 	}
 	return nil
+}
+
+func (h *gtkHost) styleWidget(ref *gtkWidgetRef) {
+	n := ref.node
+	// GtkFixed positions children but does not paint its own CSS box. Let GTK
+	// render it before the children, including when a patch first adds color.
+	if ref.container == ref.widget && ref.container != 0 && !ref.drawFixed && (n.Style.Bg.Set || n.Style.BorderWidth > 0) {
+		gtk.signalConnectData(ref.widget, "draw", h.cbDraw, 0, 0, 0)
+		ref.drawFixed = true
+	}
+	applyGtkCSS(ref.widget, ref.rid, n.Tag, n.Style, &ref.css)
 }
 
 func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
@@ -1134,6 +1175,13 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 			gtk.widgetSetSensitive(ref.widget, sens)
 		}
 	case "input":
+		if old.Style.HasWidth != n.Style.HasWidth {
+			chars := int32(-1)
+			if n.Style.HasWidth {
+				chars = 1
+			}
+			gtk.entrySetWidthChars(ref.widget, chars)
+		}
 		// A style-only patch must not erase an unbound native draft.
 		if (old.Value != n.Value || n.Events["change"] != "") && gtk.entryGetText(ref.widget) != n.Value {
 			gtk.entrySetText(ref.widget, n.Value)
@@ -1199,7 +1247,7 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 		}
 	}
 
-	applyGtkCSS(ref.widget, ref.rid, n.Tag, n.Style, &ref.css)
+	h.styleWidget(ref)
 	if n.Style.HasOpacity {
 		gtk.widgetSetOpacity(ref.widget, n.Style.Opacity)
 	} else if old.Style.HasOpacity {
@@ -1422,6 +1470,10 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 		}
 	case "input":
 		w = gtk.entryNew()
+		if n.Style.HasWidth {
+			// An entry's default character width can exceed the requested width.
+			gtk.entrySetWidthChars(w, 1)
+		}
 		if n.Value != "" {
 			gtk.entrySetText(w, n.Value)
 		}
@@ -1530,7 +1582,7 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 	if w != 0 {
 		ref.widget = w
 		gtk.widgetSetSizeRequest(w, int32(max(1, n.W)), int32(max(1, n.H)))
-		applyGtkCSS(w, rid, n.Tag, n.Style, &ref.css)
+		h.styleWidget(ref)
 		if n.Style.HasOpacity {
 			gtk.widgetSetOpacity(w, n.Style.Opacity)
 		}

@@ -180,9 +180,9 @@ const (
 	ssLeft        = 0x0000
 	ssCenter      = 0x0001
 	ssRight       = 0x0002
-	ssLeftNoWord  = 0x000C
+	ssNoPrefix    = 0x0080
 	ssNotify      = 0x0100
-	ssEndEllipsis = 0x8000
+	ssEndEllipsis = 0x4000
 	ssCenterImage = 0x0200
 	halftoneMode  = 4
 	srccopy       = 0x00CC0020
@@ -733,6 +733,9 @@ func (h *winHost) installMenu(hwnd uintptr, menus []Menu) {
 				continue
 			}
 			id := h.allocID()
+			if id == 0 {
+				continue
+			}
 			label := item.Title
 			if item.Shortcut != "" {
 				label += "\tCtrl+" + strings.ToUpper(item.Shortcut)
@@ -746,8 +749,19 @@ func (h *winHost) installMenu(hwnd uintptr, menus []Menu) {
 }
 
 func (h *winHost) allocID() uint16 {
-	h.nextID++
-	return h.nextID
+	// WM_COMMAND carries only 16 bits. A long paging session can wrap
+	// while the header, editor, menus and secondary windows remain live.
+	for range 1 << 16 {
+		h.nextID++
+		if h.nextID == 0 || h.byID[h.nextID] != nil {
+			continue
+		}
+		if _, reserved := h.menuActions[h.nextID]; !reserved {
+			return h.nextID
+		}
+	}
+	fmt.Fprintln(os.Stderr, "tailnative: Windows control IDs exhausted")
+	return 0
 }
 
 func (h *winHost) getBrush(c Color) uintptr {
@@ -1041,10 +1055,14 @@ func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
 	for _, hwnd := range h.detachRemoved(ops, rn) {
 		procDestroyWindow.Call(hwnd)
 	}
+	refreshColors := false
 	for _, op := range ops {
 		switch op.Op {
 		case PatchUpdate:
 			if c, ok := h.byNodeID[op.ID]; ok && op.Node != nil {
+				if len(op.Node.Children) != 0 && c.boxStyle.Bg != op.Node.Style.Bg {
+					refreshColors = true
+				}
 				h.patchWinControl(c, op.Node)
 			}
 		case PatchCreate:
@@ -1062,6 +1080,10 @@ func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
 			}
 			h.mountReconciled(parent.hwnd, nil, sub, pbg, &h.ctrls)
 		}
+	}
+	if refreshColors {
+		// A row's selection can change without any cell receiving a patch.
+		h.refreshWinColors(rn, h.defaultBg())
 	}
 }
 
@@ -1088,6 +1110,9 @@ func (h *winHost) refreshWinColors(rn *ReconciledNode, bg Color) {
 	}
 	s := rn.Node.Style
 	if c := h.byNodeID[rn.ID]; c != nil {
+		if c.parentBg != bg && c.hwnd != 0 {
+			procInvalidateRect.Call(c.hwnd, 0, 0)
+		}
 		c.parentBg = bg
 		c.textRGB = h.textColor(s)
 	}
@@ -1159,6 +1184,27 @@ func (h *winHost) mountTree(parent uintptr, sw *winSubWindow, n *Node, parentBg 
 	h.mountNode(parent, sw, n, nil, parentBg, dst)
 }
 
+func winStaticStyle(n *Node) uintptr {
+	style := uintptr(wsChild | wsVisible | ssNoPrefix)
+	switch n.Style.Align {
+	case 1:
+		style |= ssCenter
+	case 2:
+		style |= ssRight
+	default:
+		style |= ssLeft
+	}
+	if n.Style.Truncate {
+		// SS_ENDELLIPSIS already implies single-line text. SS_LEFTNOWORDWRAP
+		// is a different control type that corrupts centered and right labels.
+		style |= ssEndEllipsis
+	}
+	if n.Events["click"] != "" {
+		style |= ssNotify
+	}
+	return style
+}
+
 func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *ReconciledNode, parentBg Color, dst *[]*winControl) {
 	if n == nil || n.Style.Hidden {
 		return
@@ -1168,6 +1214,9 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 	w := int32(max(1, h.scale(n.W)))
 	ht := int32(max(1, h.scale(n.H)))
 	cid := h.allocID()
+	if cid == 0 {
+		return
+	}
 
 	var hwnd uintptr
 	ctrl := &winControl{id: cid, node: n, events: n.Events, subWin: sw, boxStyle: n.Style, parentBg: parentBg}
@@ -1199,23 +1248,8 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 			}
 			return
 		}
-		style := uintptr(wsChild | wsVisible)
-		switch n.Style.Align {
-		case 1:
-			style |= ssCenter
-		case 2:
-			style |= ssRight
-		default:
-			style |= ssLeft
-		}
-		if n.Style.Truncate {
-			style |= ssLeftNoWord | ssEndEllipsis
-		}
-		if n.Events["click"] != "" {
-			style |= ssNotify
-		}
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), uintptr(unsafe.Pointer(u16(n.Text))),
-			style, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
+			winStaticStyle(n), uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
 	case "button":
 		style := uintptr(wsChild | wsVisible | wsTabStop | bsPushButton)
 		if n.Style.Bg.Set {
@@ -1644,15 +1678,18 @@ func (h *winHost) handleCommand(wParam, lParam uintptr) {
 	}
 	id := uint16(wParam & 0xFFFF)
 	code := uint16((wParam >> 16) & 0xFFFF)
-	if fn, ok := h.menuActions[id]; ok && fn != nil {
-		h.inAction = true
-		fn()
-		_ = h.rerender()
-		h.inAction = false
+	if lParam == 0 {
+		if fn := h.menuActions[id]; fn != nil {
+			h.inAction = true
+			fn()
+			_ = h.rerender()
+			h.inAction = false
+		}
 		return
 	}
-	c, ok := h.byID[id]
-	if !ok {
+	// Control notifications identify their sending HWND in lParam.
+	c := h.byHwnd[lParam]
+	if c == nil || c.id != id {
 		return
 	}
 	h.inAction = true

@@ -2,7 +2,10 @@
 
 package tailnative
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestGTKRemoveSubtreeDropsDescendantRefs(t *testing.T) {
 	h := &gtkHost{nextRef: 10, byNodeID: map[uint32]*gtkWidgetRef{}, refs: map[uintptr]*gtkWidgetRef{}}
@@ -143,5 +146,71 @@ func TestGTKThemePatchPreservesDraftAndClearsStyles(t *testing.T) {
 		if opacity != 1 || css != "" {
 			t.Fatalf("%s still has theme styles: opacity=%v CSS=%q", tag, opacity, css)
 		}
+	}
+}
+
+func TestGTKCompactControlsRespectLayout(t *testing.T) {
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	var css string
+	gtk = &gtkLib{cssLoadFromData: func(_ uintptr, rules string, _ int64, _ uintptr) int32 {
+		css = rules
+		return 1
+	}}
+	provider := uintptr(1)
+	applyGtkCSS(1, 2, "button", Style{HasWidth: true, HasHeight: true, Width: 20, Height: 20, Bg: Color{Set: true}}, &provider)
+	for _, rule := range []string{"min-width:0", "min-height:0", "padding-left:0", "padding-top:0", "background-image:none"} {
+		if !strings.Contains(css, rule) {
+			t.Errorf("styled 20px button is vulnerable to theme override %s in %q", rule, css)
+		}
+	}
+	applyGtkCSS(1, 2, "button", Style{HasHeight: true, Height: 28, FlexGrow: 1}, &provider)
+	if !strings.Contains(css, "min-height:0") || strings.Contains(css, "min-width:0") {
+		t.Errorf("header button should keep only its horizontal theme sizing: %s", css)
+	}
+	applyGtkCSS(1, 2, "button", Style{}, &provider)
+	if css != "" {
+		t.Errorf("unstyled button lost the native theme: %s", css)
+	}
+}
+
+func TestGTKEntryWidthFollowsExplicitLayout(t *testing.T) {
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	var chars int32 = -1
+	gtk = &gtkLib{entrySetWidthChars: func(_ uintptr, n int32) { chars = n }}
+	ref := &gtkWidgetRef{node: &Node{Tag: "input"}, widget: 1}
+	h := gtkHost{}
+	h.patchGtkRef(ref, &Node{Tag: "input", Style: Style{HasWidth: true, Width: 64}})
+	if chars != 1 {
+		t.Fatalf("GTK may expand the page input beyond its 64px slot, width chars=%d", chars)
+	}
+	h.patchGtkRef(ref, &Node{Tag: "input"})
+	if chars != -1 {
+		t.Errorf("missing default entry width after removing explicit width, chars=%d", chars)
+	}
+}
+
+func TestGTKContainerBackgroundAddedByPatch(t *testing.T) {
+	original := gtk
+	t.Cleanup(func() { gtk = original })
+	draws := 0
+	gtk = &gtkLib{
+		signalConnectData: func(w uintptr, signal string, handler, data, destroy uintptr, flags uint32) uint64 {
+			if w != 1 || signal != "draw" || flags != 0 {
+				t.Fatalf("unexpected signal for patched container: widget=%d signal=%s flags=%d", w, signal, flags)
+			}
+			draws++
+			return 1
+		},
+		cssLoadFromData: func(uintptr, string, int64, uintptr) int32 { return 1 },
+	}
+	h := gtkHost{}
+	ref := &gtkWidgetRef{node: &Node{Tag: "div"}, widget: 1, container: 1, css: 3}
+	for _, bg := range []bool{true, false, true} {
+		h.patchGtkRef(ref, &Node{Tag: "div", Style: Style{Bg: Color{Set: bg}}})
+	}
+	if draws != 1 {
+		t.Errorf("want one GTK background handler through theme changes, got %d", draws)
 	}
 }
