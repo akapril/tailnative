@@ -488,7 +488,9 @@ func (a *App) renderTree(dark bool) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParseHTML(rendered, dark)
+	root, err := ParseHTML(rendered,dark)
+	if err == nil && root == nil {return nil,fmt.Errorf("template produced no root element")}
+	return root,err
 }
 
 // RunFile reads an HTML template from path, enables live hot reload on save,

@@ -26,6 +26,9 @@ type webHost struct {
 	cfg  windowConfig
 	dark bool
 
+	// Serialize UI work separately from client notifications. Handlers may
+	// synchronously call SetTitle or Resize, both of which take mu.
+	ui        sync.Mutex
 	mu        sync.Mutex
 	menuFuncs []func()
 	clients   map[chan struct{}]struct{}
@@ -56,6 +59,7 @@ func newWebHost(host hostController) *webHost {
 
 func (webDriver) run(host hostController) error {
 	wh := newWebHost(host)
+	defer wh.quit()
 	host.attachCallbacks(hostCallbacks{
 		wake: wh.wake,
 		pick: func(title string, dir bool) string { return "" },
@@ -172,6 +176,8 @@ func (wh *webHost) broadcast() {
 }
 
 func (wh *webHost) processPending() bool {
+	wh.ui.Lock()
+	defer wh.ui.Unlock()
 	dirty := wh.host.drainQueue()
 	if nextTpl, ok := wh.host.takePendingTpl(); ok {
 		wp := wh.host.watchFilePath()
@@ -185,9 +191,19 @@ func (wh *webHost) processPending() bool {
 	return dirty
 }
 
-func (wh *webHost) renderFragment(dark bool) (string, error) {
+func (wh *webHost) config() windowConfig {
 	wh.mu.Lock()
 	defer wh.mu.Unlock()
+	return wh.cfg
+}
+
+func (wh *webHost) renderFragment(dark bool) (string, error) {
+	wh.ui.Lock()
+	defer wh.ui.Unlock()
+	return wh.renderLocked(dark)
+}
+
+func (wh *webHost) renderLocked(dark bool) (string, error) {
 	wh.dark = dark
 	root, err := wh.host.renderTree(dark)
 	if err != nil {
@@ -196,7 +212,8 @@ func (wh *webHost) renderFragment(dark bool) (string, error) {
 	if root == nil {
 		return "", nil
 	}
-	Layout(root, wh.cfg.width, wh.cfg.height)
+	cfg := wh.config()
+	Layout(root, cfg.width, cfg.height)
 	var b strings.Builder
 	counter := 0
 	renderNodeHTML(&b, root, &counter)
@@ -259,10 +276,11 @@ func (wh *webHost) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		menuHTML.WriteString(`</nav>`)
 	}
+	cfg := wh.config()
 	fmt.Fprintf(w, webPageTemplate,
-		html.EscapeString(wh.cfg.title),
-		int(wh.cfg.width),
-		int(wh.cfg.height),
+		html.EscapeString(cfg.title),
+		int(cfg.width),
+		int(cfg.height),
 		menuHTML.String(),
 		frag,
 		wh.cfg.darkMode,
@@ -290,21 +308,7 @@ func (wh *webHost) handleEvent(w http.ResponseWriter, r *http.Request) {
 		Value:   r.FormValue("value"),
 		Checked: r.FormValue("checked") == "true" || r.FormValue("checked") == "1",
 	}
-	wh.mu.Lock()
-	emitted := wh.host.emitEvent(ev.Name, ev)
-	wh.mu.Unlock()
-	if !emitted {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	frag, err := wh.renderFragment(wh.requestDark(r))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	wh.broadcast()
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(frag))
+	wh.respond(w, r, func() bool { return wh.host.emitEvent(ev.Name, ev) })
 }
 
 func (wh *webHost) handleKey(w http.ResponseWriter, r *http.Request) {
@@ -314,21 +318,7 @@ func (wh *webHost) handleKey(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.ParseForm()
 	key := r.FormValue("key")
-	wh.mu.Lock()
-	handled := wh.host.hasKeyHandlers() && wh.host.emitKey(key)
-	wh.mu.Unlock()
-	if !handled {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	frag, err := wh.renderFragment(wh.requestDark(r))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	wh.broadcast()
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(frag))
+	wh.respond(w, r, func() bool { return wh.host.hasKeyHandlers() && wh.host.emitKey(key) })
 }
 
 func (wh *webHost) handleMenu(w http.ResponseWriter, r *http.Request) {
@@ -342,10 +332,27 @@ func (wh *webHost) handleMenu(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	wh.mu.Lock()
-	wh.menuFuncs[idx]()
-	wh.mu.Unlock()
-	frag, err := wh.renderFragment(wh.requestDark(r))
+	wh.respond(w, r, func() bool { wh.menuFuncs[idx](); return true })
+}
+
+// Keep an action and its resulting frame together. Release the UI lock before
+// notifying other clients or waiting on a network write.
+func (wh *webHost) apply(dark bool, action func() bool) (string, bool, error) {
+	wh.ui.Lock()
+	defer wh.ui.Unlock()
+	if !action() {
+		return "", false, nil
+	}
+	frag, err := wh.renderLocked(dark)
+	return frag, true, err
+}
+
+func (wh *webHost) respond(w http.ResponseWriter, r *http.Request, action func() bool) {
+	frag, handled, err := wh.apply(wh.requestDark(r), action)
+	if !handled {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

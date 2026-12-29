@@ -35,6 +35,7 @@ type measureKey struct {
 var (
 	measurerMu     sync.RWMutex
 	activeMeasurer TextMeasurer
+	measurerEpoch  uint64
 	measureCache   = make(map[measureKey]TextMetrics, 128)
 )
 
@@ -43,6 +44,7 @@ var (
 func SetTextMeasurer(m TextMeasurer) {
 	measurerMu.Lock()
 	activeMeasurer = m
+	measurerEpoch++
 	clear(measureCache)
 	measurerMu.Unlock()
 }
@@ -50,11 +52,11 @@ func SetTextMeasurer(m TextMeasurer) {
 // MeasureText returns cached text bounds using the active platform TextMeasurer
 // (or the built-in heuristic fallback when none is installed).
 func MeasureText(text string, fontSize float64, weight int, mono bool, maxWidth float64) TextMetrics {
-	if text == "" {
-		return TextMetrics{Width: 0, Height: fontSize * 1.42}
-	}
 	if fontSize <= 0 {
 		fontSize = 13
+	}
+	if text == "" {
+		return TextMetrics{Width: 0, Height: fontSize * 1.42}
 	}
 	useCache := len(text) <= measureMaxTextLen
 	var key measureKey
@@ -71,7 +73,7 @@ func MeasureText(text string, fontSize float64, weight int, mono bool, maxWidth 
 			measurerMu.RUnlock()
 			return m
 		}
-		cur := activeMeasurer
+		cur, epoch := activeMeasurer, measurerEpoch
 		measurerMu.RUnlock()
 
 		var out TextMetrics
@@ -81,10 +83,15 @@ func MeasureText(text string, fontSize float64, weight int, mono bool, maxWidth 
 			out = heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
 		}
 		measurerMu.Lock()
-		if len(measureCache) >= measureCacheLimit {
-			clear(measureCache)
+		// A font or host switch can retire the measurer while it runs.
+		if epoch == measurerEpoch {
+			if len(measureCache) >= measureCacheLimit {
+				clear(measureCache)
+			}
+			// A short span can otherwise pin its entire source document.
+			key.text = strings.Clone(text)
+			measureCache[key] = out
 		}
-		measureCache[key] = out
 		measurerMu.Unlock()
 		return out
 	}

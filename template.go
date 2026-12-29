@@ -32,6 +32,8 @@ func escapeText(s string) string {
 			b.WriteString("&gt;")
 		case '"':
 			b.WriteString("&quot;")
+		case '\'':
+			b.WriteString("&apos;")
 		default:
 			b.WriteByte(s[i])
 		}
@@ -143,12 +145,14 @@ func splitIfBranches(src, firstCond string, start int) ([]ifBranch, int, error) 
 		switch {
 		case strings.HasPrefix(expr, "if ") || strings.HasPrefix(expr, "range "):
 			depth++
-		case expr == "else" && depth == 1 && !seenElse:
+		case depth == 1 && seenElse && (expr == "else" || strings.HasPrefix(expr, "else if ")):
+			return nil, 0, fmt.Errorf("unexpected {{%s}} after {{else}}", expr)
+		case expr == "else" && depth == 1:
 			branches = append(branches, ifBranch{cond: curCond, body: src[bodyStart:tagStart]})
 			curCond = ""
 			bodyStart = tagAfter
 			seenElse = true
-		case strings.HasPrefix(expr, "else if ") && depth == 1 && !seenElse:
+		case strings.HasPrefix(expr, "else if ") && depth == 1:
 			branches = append(branches, ifBranch{cond: curCond, body: src[bodyStart:tagStart]})
 			curCond = strings.TrimSpace(expr[8:])
 			bodyStart = tagAfter
@@ -289,8 +293,8 @@ func valuesEqual(a, b reflect.Value) bool {
 	if isNumberKind(a.Kind()) && isNumberKind(b.Kind()) {
 		return toFloat64(a) == toFloat64(b)
 	}
-	if a.Type() == b.Type() && a.Type().Comparable() {
-		return a.Interface() == b.Interface()
+	if a.Type() == b.Type() && a.Comparable() && b.Comparable() {
+		return a.Equal(b)
 	}
 	return false
 }
@@ -348,11 +352,20 @@ func findMatchingEnd(src string, start int) (string, int, error) {
 }
 
 func deref(v reflect.Value) reflect.Value {
-	for v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) {
+	// A pointer can lead back to the interface that contains it. Check
+	// for cycles without allocating a visited set for ordinary fields.
+	slow := v
+	for hops := 0; v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface); hops++ {
 		if v.IsNil() {
 			return reflect.Value{}
 		}
 		v = v.Elem()
+		if hops%2 == 1 {
+			slow = slow.Elem()
+			if v == slow {
+				return reflect.Value{}
+			}
+		}
 	}
 	return v
 }
@@ -373,9 +386,23 @@ func lookupField(ctx reflect.Value, path string) reflect.Value {
 		}
 		switch cur.Kind() {
 		case reflect.Struct:
-			cur = cur.FieldByName(part)
+			field, ok := cur.Type().FieldByName(part)
+			if !ok || !field.IsExported() {
+				return reflect.Value{}
+			}
+			// A promoted field may sit behind a nil embedded pointer.
+			cur, _ = cur.FieldByIndexErr(field.Index)
 		case reflect.Map:
-			cur = cur.MapIndex(reflect.ValueOf(part))
+			key := reflect.ValueOf(part)
+			t := cur.Type().Key()
+			if t.Kind() == reflect.String {
+				if key.Type() != t {
+					key = key.Convert(t)
+				}
+			} else if !key.Type().AssignableTo(t) {
+				return reflect.Value{}
+			}
+			cur = cur.MapIndex(key)
 		default:
 			return reflect.Value{}
 		}
@@ -426,6 +453,9 @@ func formatValue(v reflect.Value) string {
 	case reflect.Float32, reflect.Float64:
 		return strconv.FormatFloat(v.Float(), 'f', -1, 64)
 	default:
+		if !v.CanInterface() {
+			return ""
+		}
 		return fmt.Sprint(v.Interface())
 	}
 }

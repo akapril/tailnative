@@ -11,12 +11,12 @@ const (
 	PatchUpdate  PatchOpKind = "u" // Update changed properties/geometry on existing node ID
 )
 
-// PatchOp is one minimal mutation produced when diffing two laid-out Node trees.
+// PatchOp is one mutation produced when diffing two laid-out Node trees.
 type PatchOp struct {
 	Op       PatchOpKind
 	ID       uint32
 	ParentID uint32
-	Index    int
+	Index    int   // zero-based insertion index after applying prior ops and detaching a moved node
 	Node     *Node // populated for PatchReplace, PatchCreate, PatchUpdate
 }
 
@@ -27,7 +27,7 @@ type ReconciledNode struct {
 	Children []*ReconciledNode
 }
 
-// Reconciler diffs consecutive laid-out Node trees into minimal PatchOp lists.
+// Reconciler diffs consecutive laid-out Node trees into ordered PatchOp lists.
 // Nodes keep their stable ID across renders whenever Tag and Key (or positional
 // index when unkeyed) match.
 type Reconciler struct {
@@ -50,7 +50,7 @@ func (r *Reconciler) allocID() uint32 {
 	return r.nextID
 }
 
-// Reconcile assigns stable IDs to next, updates r.prev, and returns the minimal
+// Reconcile assigns stable IDs to next, updates r.prev, and returns the
 // ordered patch operations to transform the previous tree into next.
 // Returns (ops, root) where root carries the assigned IDs (useful for initial mount).
 func (r *Reconciler) Reconcile(next *Node) ([]PatchOp, *ReconciledNode) {
@@ -109,6 +109,10 @@ func sameMountKind(a, b *Node) bool {
 	if splitHandle(a) != splitHandle(b) || dragSource(a) != dragSource(b) || a.isStage() != b.isStage() {
 		return false
 	}
+	// Several hosts choose a different native class or style at mount.
+	if a != nil && b != nil && a.Tag == "input" && (a.Type == "password") != (b.Type == "password") {
+		return false
+	}
 	if !a.isStage() {
 		return true
 	}
@@ -165,6 +169,65 @@ func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int
 	return matchedOld, usedOld
 }
 
+// moveChildren first orders the surviving siblings. New children are then
+// inserted left to right at their final indices. A move's index must refer
+// to the list at that step, not the original or final list.
+//
+// Fixing the prefix and pulling nodes left, or fixing the suffix and pushing
+// nodes right, both take linear time. Choose the cheaper direction so moving
+// one item to either end never detaches all its siblings. Reuse the match
+// bitmap to track which survivors are still in the unsorted middle.
+func moveChildren(old *ReconciledNode, matches []int, remaining []bool, ops *[]PatchOp) {
+	count, push, max := 0, 0, -1
+	for _, oi := range matches {
+		if oi < 0 {
+			continue
+		}
+		count++
+		if oi < max {
+			push++
+		} else {
+			max = oi
+		}
+	}
+	if push == 0 {
+		return
+	}
+	pull, min := 0, len(remaining)
+	for i := len(matches) - 1; i >= 0; i-- {
+		oi := matches[i]
+		if oi < 0 {
+			continue
+		}
+		if oi > min {
+			pull++
+		} else {
+			min = oi
+		}
+	}
+	step, edge, target := 1, 0, 0
+	if push <= pull {
+		step, edge, target = -1, len(remaining)-1, count-1
+	}
+	for i := range matches {
+		if step < 0 {
+			i = len(matches) - 1 - i
+		}
+		oi := matches[i]
+		if oi < 0 {
+			continue
+		}
+		for !remaining[edge] {
+			edge += step
+		}
+		if edge != oi {
+			*ops = append(*ops, PatchOp{Op: PatchMove, ID: old.Children[oi].ID, ParentID: old.ID, Index: target})
+		}
+		remaining[oi] = false
+		target += step
+	}
+}
+
 func (r *Reconciler) diffNode(old *ReconciledNode, next *Node, parentID uint32, ops *[]PatchOp) *ReconciledNode {
 	if !nodeEqual(old.Node, next) {
 		*ops = append(*ops, PatchOp{
@@ -199,8 +262,7 @@ func (r *Reconciler) diffNode(old *ReconciledNode, next *Node, parentID uint32, 
 		}
 	}
 
-	// Track surviving order indices to emit PatchMove only when relative order changed.
-	lastOldPos := -1
+	moveChildren(old, matchedOld, usedOld, ops)
 	newRN.Children = make([]*ReconciledNode, len(nextKids))
 	for i, nk := range nextKids {
 		oi := matchedOld[i]
@@ -215,16 +277,6 @@ func (r *Reconciler) diffNode(old *ReconciledNode, next *Node, parentID uint32, 
 				Node:     nk,
 			})
 			continue
-		}
-		if oi < lastOldPos {
-			*ops = append(*ops, PatchOp{
-				Op:       PatchMove,
-				ID:       oldKids[oi].ID,
-				ParentID: old.ID,
-				Index:    i,
-			})
-		} else {
-			lastOldPos = oi
 		}
 		newRN.Children[i] = r.diffNode(oldKids[oi], nk, old.ID, ops)
 	}

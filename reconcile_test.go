@@ -141,3 +141,28 @@ func TestRetainedNodeIDs(t *testing.T) {
 		t.Fatalf("unmount must discard every ID, got %#v", ids)
 	}
 }
+
+func TestInputModeMountIdentity(t *testing.T) {
+	for _, root := range []bool{false, true} {
+		var r Reconciler
+		render := func(mode string) uint32 {
+			n := &Node{Tag: "input", Key: "value", Type: mode}
+			if !root {
+				n = &Node{Tag: "div", Children: []*Node{n}}
+			}
+			_, rn := r.Reconcile(n)
+			if !root {
+				rn = rn.Children[0]
+			}
+			return rn.ID
+		}
+		start := render("text")
+		if render("") != start {
+			t.Fatal("ordinary edit should preserve its identity")
+		}
+		secret := render("password")
+		if start == secret || render("password") != secret || render("text") == secret {
+			t.Fatal("native field reused across secure and plain modes")
+		}
+	}
+}
