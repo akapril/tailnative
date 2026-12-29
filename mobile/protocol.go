@@ -151,30 +151,20 @@ func (s *Session) Reset() {
 	s.rec.Reset()
 }
 
-// RenderFull always resets reconciliation state and returns a full JSON RenderNode tree
-// carrying stable IDs on every node.
+// RenderFull starts a new reconciliation tree on success and returns a
+// full JSON RenderNode tree carrying stable IDs on every node.
 func (s *Session) RenderFull(html string, width, height float64, dark bool) (string, error) {
-	s.rec.Reset()
-	root, err := tailnative.ParseHTML(html, dark)
-	if err != nil {
-		return "", err
-	}
-	if root == nil {
-		return "", fmt.Errorf("empty template root")
-	}
-	tailnative.Layout(root, width, height)
-	_, rn := s.rec.Reconcile(root)
-	b, err := json.Marshal(ConvertReconciled(rn))
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	return s.render(html, width, height, dark, true)
 }
 
-// RenderPatch diffs html against the last rendered tree and returns a JSON array
-// of PatchOp mutations (or "" when nothing changed). If the root changed or no
-// prior tree exists, it returns a full JSON RenderNode object.
+// RenderPatch diffs html against the last successfully encoded tree and returns
+// a JSON array of PatchOp mutations (or "" when nothing changed). If the root
+// changed or no prior tree exists, it returns a full JSON RenderNode object.
 func (s *Session) RenderPatch(html string, width, height float64, dark bool) (string, error) {
+	return s.render(html, width, height, dark, false)
+}
+
+func (s *Session) render(html string, width, height float64, dark, full bool) (string, error) {
 	root, err := tailnative.ParseHTML(html, dark)
 	if err != nil {
 		return "", err
@@ -183,16 +173,27 @@ func (s *Session) RenderPatch(html string, width, height float64, dark bool) (st
 		return "", fmt.Errorf("empty template root")
 	}
 	tailnative.Layout(root, width, height)
-	ops, rn := s.rec.Reconcile(root)
+	// Reconcile creates a fresh tree. Commit its root and ID counter only
+	// after encoding so a rejected frame cannot advance the client's base.
+	next := s.rec
+	if full {
+		next.Reset()
+	}
+	ops, rn := next.Reconcile(root)
 	if len(ops) == 0 {
 		return "", nil
 	}
+	b, err := encodeFrame(ops, rn)
+	if err != nil {
+		return "", err
+	}
+	s.rec = next
+	return string(b), nil
+}
+
+func encodeFrame(ops []tailnative.PatchOp, rn *tailnative.ReconciledNode) ([]byte, error) {
 	if len(ops) == 1 && ops[0].Op == tailnative.PatchReplace {
-		b, err := json.Marshal(ConvertReconciled(rn))
-		if err != nil {
-			return "", err
-		}
-		return string(b), nil
+		return json.Marshal(ConvertReconciled(rn))
 	}
 	wire := make([]PatchOp, 0, len(ops))
 	for _, op := range ops {
@@ -217,11 +218,7 @@ func (s *Session) RenderPatch(html string, width, height float64, dark bool) (st
 		}
 		wire = append(wire, w)
 	}
-	b, err := json.Marshal(wire)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+	return json.Marshal(wire)
 }
 
 func findReconciled(root *tailnative.ReconciledNode, id uint32) *tailnative.ReconciledNode {

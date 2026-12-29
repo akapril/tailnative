@@ -8,9 +8,13 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewConfiguration;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.Spinner;
+import android.widget.CheckBox;
+import android.widget.Switch;
 import android.widget.ScrollView;
 import dev.tailnative.TailNativeView;
 import org.json.JSONObject;
@@ -34,7 +38,7 @@ public final class TailNativeActivity extends Activity implements TailNativeView
         if ("move".equals(name)) {
             // Replace the first row with a spacer and mount one more at the end.
             return "[{op:r,id:10,pid:9},{op:c,id:90,pid:9,n:{id:90,w:180,h:40}},"
-                + "{op:c,id:36,pid:9,n:{id:36,y:1040,w:180,h:40}},"
+                + "{op:c,id:36,pid:9,idx:26,n:{id:36,y:1040,w:180,h:40}},"
                 + "{op:u,id:80,n:{id:80,y:1080,w:180,h:920}}]";
         }
         if ("horizontal".equals(name)) {
@@ -216,8 +220,43 @@ public final class TailNativeActivity extends Activity implements TailNativeView
         view.postDelayed(() -> {
             if (sv.getScrollY() != dp(960) || view.findViewWithTag(35) == null
                     || view.findViewWithTag(10) != null) events += "legacy-scroll ";
-            testDrag();
+            testVirtualChanges(sv);
         }, 100);
+    }
+
+    private void testVirtualChanges(ScrollView sv) {
+        // The first row is currently offscreen. The last row is mounted.
+        show("[{op:u,pid:9,id:10,n:{id:10,w:180,h:40,ev:{click:first}}},"
+            + "{op:u,pid:9,id:35,n:{id:35,y:1000,w:180,h:40,ev:{click:last}}},"
+            + "{op:c,pid:10,id:201,n:{id:201,t:button,w:100,h:36,ev:{click:added}}},"
+            + "{op:c,pid:9,id:202,idx:27,n:{id:202,t:button,w:100,h:36,y:2100,ev:{click:more}}}]", () -> {
+            if (view.findViewWithTag(202) != null) events += "eager-row ";
+            sv.scrollTo(0, 0);
+            view.postDelayed(() -> {
+                View first = view.findViewWithTag(10);
+                View child = view.findViewWithTag(201);
+                if (first != null) first.performClick();
+                if (child != null) child.performClick();
+                sv.scrollTo(0, dp(960));
+                view.postDelayed(() -> {
+                    View last = view.findViewWithTag(35);
+                    if (last != null) last.performClick();
+                    sv.scrollTo(0, dp(2016));
+                    view.postDelayed(() -> {
+                        View extra = view.findViewWithTag(202);
+                        if (extra != null) extra.performClick();
+                        show("[{op:r,pid:9,id:202},{op:r,pid:10,id:201}]", () -> {
+                            sv.scrollTo(0, 0);
+                            view.postDelayed(() -> {
+                                if (view.findViewWithTag(201) != null || view.findViewWithTag(202) != null)
+                                    events += "stale-row ";
+                                testDrag();
+                            }, 100);
+                        });
+                    }, 100);
+                }, 100);
+            }, 100);
+        });
     }
 
     private String handle(String axis, String name, boolean disabled, int origin) {
@@ -423,7 +462,7 @@ public final class TailNativeActivity extends Activity implements TailNativeView
                     }
                     rejectDrawing(scene, many + "\nL 0 0 1 1 1 000000");
                     rejectDrawing(scene, "C1 8193 8192\nR 0 0 8192 8192 0 ee0000");
-                    checkResults();
+                    testFormRebind();
                 });
             });
         });
@@ -438,15 +477,122 @@ public final class TailNativeActivity extends Activity implements TailNativeView
         cleared.recycle();
     }
 
+    private void testFormRebind() {
+        show("{id:1,w:360,h:500,ch:["
+            + "{id:101,t:input,w:160,h:50,ev:{change:old,submit:old}},"
+            + "{id:102,t:textarea,y:50,w:160,h:60},"
+            + "{id:103,t:toggle,y:110,w:160,h:50,ev:{toggle:old}},"
+            + "{id:104,t:checkbox,y:160,w:160,h:50,ev:{change:old}},"
+            + "{id:105,t:select,y:210,w:160,h:50,op:'alpha|beta',v:alpha,ev:{change:old}}]}", () -> {
+            EditText input = (EditText) view.findViewWithTag(101);
+            EditText memo = (EditText) view.findViewWithTag(102);
+            Switch toggle = (Switch) view.findViewWithTag(103);
+            CheckBox box = (CheckBox) view.findViewWithTag(104);
+            Spinner select = (Spinner) view.findViewWithTag(105);
+            show("[{op:u,id:101,n:{id:101,t:input,w:160,h:50,ev:{change:newInput,submit:newSubmit}}},"
+                + "{op:u,id:102,n:{id:102,t:textarea,y:50,w:160,h:60,ev:{change:note}}},"
+                + "{op:u,id:103,n:{id:103,t:toggle,y:110,w:160,h:50,ev:{toggle:on}}},"
+                + "{op:u,id:104,n:{id:104,t:checkbox,y:160,w:160,h:50}},"
+                + "{op:u,id:105,n:{id:105,t:select,y:210,w:160,h:50,op:'red|green|blue',v:red,ev:{change:color}}}]", () -> {
+                input.setText("x");
+                input.onEditorAction(EditorInfo.IME_ACTION_DONE);
+                memo.setText("draft");
+                toggle.performClick();
+                box.performClick();
+                select.setSelection(2);
+                view.postDelayed(() -> {
+                    show("{broken", () -> {
+                        if (view.findViewWithTag(102) != memo || !"draft".contentEquals(memo.getText())) {
+                            events += "lost-good-frame ";
+                        }
+                        show("[broken", () -> {
+                            if (view.findViewWithTag(102) != memo || !"draft".contentEquals(memo.getText())) {
+                                events += "lost-good-patch ";
+                            }
+                            testSiblingOrder();
+                        });
+                    });
+                }, 150);
+            });
+        });
+    }
+
+    private void expectOrder(ViewGroup group, int... ids) {
+        for (int i = 0; i < ids.length; i++) {
+            View child = group.getChildAt(i);
+            if (child == null || !Integer.valueOf(ids[i]).equals(child.getTag())) {
+                events += "order/" + ids[i] + "@" + i + " ";
+                return;
+            }
+        }
+    }
+
+    private void testSiblingOrder() {
+        show("{id:1,w:360,h:500,ch:[{id:2,w:180,h:50},{id:3,w:180,h:50},"
+            + "{id:4,t:input,w:180,h:50,v:abc}]}", () -> {
+            ViewGroup parent = (ViewGroup) view.findViewWithTag(1);
+            EditText field = (EditText) view.findViewWithTag(4);
+            field.requestFocus();
+            field.setSelection(1, 2);
+            // ABC -> CBA. Zero indices are omitted by the Go encoder.
+            show("[{op:m,id:4,pid:1},{op:m,id:3,pid:1,idx:1}]", () -> {
+                expectOrder(parent, 4, 3, 2);
+                // Move out of the middle, remove a sibling and insert at index 1.
+                show("[{op:m,id:3,pid:1,idx:2},{op:r,id:3,pid:1},"
+                    + "{op:c,id:5,pid:1,idx:1,n:{id:5,w:180,h:50}}]", () -> {
+                    expectOrder(parent, 4, 5, 2);
+                    show("[{op:c,id:6,pid:1,n:{id:6,w:180,h:50}},"
+                        + "{op:m,id:4,pid:1,idx:2}]", () -> {
+                        expectOrder(parent, 6, 5, 4, 2);
+                        if (view.findViewWithTag(4) != field || !field.hasFocus()
+                                || field.getSelectionStart() != 1 || field.getSelectionEnd() != 2)
+                            events += "moved-caret ";
+                        testVirtualOrder();
+                    });
+                });
+            });
+        });
+    }
+
+    private void testVirtualOrder() {
+        show(list(""), () -> {
+            ScrollView sv = (ScrollView) view.findViewWithTag(9);
+            ViewGroup box = (ViewGroup) sv.getChildAt(0);
+            View row = view.findViewWithTag(12);
+            show("[{op:m,id:12,pid:9},{op:r,id:11,pid:9},"
+                + "{op:c,id:300,pid:9,idx:1,n:{id:300,w:180,h:40,y:40}}]", () -> {
+                expectOrder(box, 12, 300, 10, 13);
+                if (view.findViewWithTag(12) != row) events += "remounted-row ";
+                sv.scrollTo(0, dp(960));
+                view.postDelayed(() -> {
+                    if (view.findViewWithTag(12) != null) events += "offscreen-mounted ";
+                    show("[{op:m,id:10,pid:9},{op:c,id:301,pid:12,n:{id:301,w:40,h:40}},"
+                        + "{op:c,id:302,pid:12,n:{id:302,w:40,h:40}},"
+                        + "{op:m,id:301,pid:12}]", () -> {
+                        sv.scrollTo(0, 0);
+                        view.postDelayed(() -> {
+                            expectOrder(box, 10, 12, 300, 13);
+                            ViewGroup nested = (ViewGroup) view.findViewWithTag(12);
+                            if (nested != null) expectOrder(nested, 301, 302);
+                            else events += "missing-row ";
+                            checkResults();
+                        }, 100);
+                    });
+                }, 100);
+            });
+        });
+    }
+
     private void checkResults() {
         String expected = "hold/A tap/A open/B changed/C pick/p dialog/d edit/ab accept/ab "
-            + "move/140 latest/600 restored/0 horizontal/110 horizontal/140 horizontal/120 vertical/4 vertical/0 "
+            + "move/140 latest/600 restored/0 first/ added/ last/ more/ horizontal/110 horizontal/140 horizontal/120 vertical/4 vertical/0 "
             + "hover/card\nready hover/card\n hover/card\ndone hover/card\n "
             + "hover/card\nready moveCard/card\nready hover/card\ncard moveCard/card\ncard "
             + "hover/card\ndone hover/card\n hover/card\nready hover/card\n "
-            + "hover/card\nready hover/card\n moveCard/new\nready ";
+            + "hover/card\nready hover/card\n moveCard/new\nready "
+            + "newInput/x newSubmit/x note/draft on/ color/blue ";
         Log.i("OverlayCheck", expected.equals(events)
-            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag, drop, canvas" : "FAIL " + events.replace("\n", "|"));
+            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag, drop, canvas, virtual patches, form events, frame recovery, sibling order" : "FAIL " + events.replace("\n", "|"));
         finish();
     }
 }

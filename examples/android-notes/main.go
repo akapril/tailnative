@@ -238,20 +238,8 @@ func renderHTML(width, height float64, dark, full bool) string {
 	st.mu.Unlock()
 
 	sessMu.Lock()
-	var (
-		out string
-		err error
-	)
-	if full {
-		out, err = sess.RenderFull(tpl, width, height, dark)
-	} else {
-		out, err = sess.RenderPatch(tpl, width, height, dark)
-	}
-	sessMu.Unlock()
-	if err != nil {
-		return `{"t":"span","tx":"` + html.EscapeString(err.Error()) + `","x":16,"y":40,"w":300,"h":40}`
-	}
-	return out
+	defer sessMu.Unlock()
+	return android.Render(&sess, tpl, width, height, dark, full)
 }
 
 //export Java_dev_tailnative_notes_TailNativeActivity_nativeInit

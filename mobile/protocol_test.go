@@ -92,3 +92,73 @@ func TestSessionIncrementalPatch(t *testing.T) {
 		t.Fatalf("unexpected op[1]: %+v", ops[1])
 	}
 }
+
+func TestSessionKeepsLastPublishedTree(t *testing.T) {
+	const before = `<div><span key="label">Before</span></div>`
+	const after = `<div><span key="label">After</span><input key="editor"/></div>`
+	const invalid = `<div><input key="editor"/><progress progress="NaN"/></div>`
+	for _, tt := range []struct {
+		name, src string
+		full      bool
+	}{
+		{"full parse", `<button`, true}, {"full empty", "", true},
+		{"full marshal", invalid, true}, {"patch marshal", invalid, false},
+		{"root replacement", `<progress progress="NaN"/>`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got, want Session
+			for _, s := range []*Session{&got, &want} {
+				if _, err := s.RenderFull(before, 300, 200, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			render := got.RenderPatch
+			if tt.full {
+				render = got.RenderFull
+			}
+			if bad, err := render(tt.src, 300, 200, false); err == nil || bad != "" {
+				t.Fatal("accepted invalid frame", bad)
+			}
+			expected, err := want.RenderPatch(after, 300, 200, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actual, err := got.RenderPatch(after, 300, 200, false)
+			if err != nil || actual != expected {
+				t.Fatalf("after failure got %q, want %q, err=%v", actual, expected, err)
+			}
+		})
+	}
+}
+
+func TestWireSiblingIndices(t *testing.T) {
+	// A rotation to the front must preserve index zero through the compact
+	// JSON encoding. A later insert is indexed after the preceding move.
+	var s Session
+	raw, err := s.RenderFull(`<div><span key="a">A</span><span key="b">B</span><span key="c">C</span></div>`, 320, 200, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first RenderNode
+	if err := json.Unmarshal([]byte(raw), &first); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = s.RenderPatch(`<div><span key="c">C</span><span key="d">D</span><span key="a">A</span><span key="b">B</span></div>`, 320, 200, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ops []PatchOp
+	if err := json.Unmarshal([]byte(raw), &ops); err != nil {
+		t.Fatal(err)
+	}
+	var changes []PatchOp
+	for _, op := range ops {
+		if op.Op != "u" {
+			changes = append(changes, op)
+		}
+	}
+	if len(changes) != 2 || changes[0].Op != "m" || changes[0].ID != first.Children[2].ID || changes[0].Index != 0 ||
+		changes[1].Op != "c" || changes[1].Index != 1 || changes[1].Node == nil || changes[1].Node.Text != "D" {
+		t.Fatal(raw)
+	}
+}

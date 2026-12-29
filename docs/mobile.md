@@ -26,6 +26,14 @@ Key `RenderNode` fields:
 
 Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
 
+### Incremental updates
+
+Use one `mobile.Session` per mounted tree. `RenderFull` returns a JSON tree with stable integer IDs. `RenderPatch` returns a full tree on first use or root replacement, an array for incremental changes and an empty string for an unchanged frame. Check the Go error before consuming the result. Parse and encoding errors leave the last successfully encoded tree and ID counter intact.
+
+Apply the operations in order. Remove (`r`) drops a subtree by ID. Move (`m`) detaches its node before reinserting it. Create (`c`) inserts a subtree. For both operations, `idx` is the zero-based insertion position among the current children of `pid`. An omitted index means zero. Update (`u`) changes an existing node. Compatible keyed nodes retain their IDs. Changing between plain and secure input remounts the control.
+
+For the string-only Android bridge, use [android.Render](../mobile/android/render.go). It returns an empty payload on failure. A failed full request resets the session so the next successful request starts from a full tree. Android preserves the visible controls on an empty payload or unparseable JSON and can show an initial error when no valid frame exists. A syntactically valid batch that fails during a native operation has no transactional rollback guarantee. The [Android Hello](../examples/android-hello/main.go) and [TailNotes](../examples/android-notes/main.go) bridges use this adapter.
+
 ### Charts and node diagrams
 
 The [chart](chart.md), [graph, diagram](graph.md) and [node editor](nodeeditor.md) use existing layout coordinates, canvas values, button events and [local drag pairs](dragdrop.md). Compile the widgets before producing frames. The Go layout resolves local coordinates in a stage. The renderer receives the canvas first, followed by the foreground controls. Keep the widget ID and backdrop stable between snapshots.

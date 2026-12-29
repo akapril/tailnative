@@ -28,7 +28,6 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.LruCache;
 import android.util.SparseArray;
-import android.util.SparseIntArray;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -177,6 +176,7 @@ public class TailNativeView extends FrameLayout {
     private int rootNodeId = -1;
     private int lastPatchOps = 0;
     private final LruCache<String, Bitmap> bitmapCache = new LruCache<>(16);
+    private final SparseArray<VirtualRows> virtualLists = new SparseArray<>();
     private final SparseArray<View> viewsById = new SparseArray<>();
     private final SparseArray<ViewGroup> containersById = new SparseArray<>();
     private final SparseArray<JSONObject> metaById = new SparseArray<>();
@@ -267,8 +267,18 @@ public class TailNativeView extends FrameLayout {
         return (int) Math.round(v * density);
     }
 
+    private void showInitialError() {
+        if (getChildCount() != 0) return;
+        TextView tv = new TextView(getContext());
+        tv.setText("Unable to render this view.");
+        tv.setTextColor(Color.RED);
+        tv.setPadding(32, 96, 32, 32);
+        addView(tv);
+    }
+
     private void applyTree(String json) {
         if (json == null || json.isEmpty()) {
+            showInitialError();
             return;
         }
         String trimmed = json.trim();
@@ -294,6 +304,7 @@ public class TailNativeView extends FrameLayout {
             nodeSeq = 0;
             hasDropSources = false;
             splitDrag = null;
+            virtualLists.clear();
             viewsById.clear();
             containersById.clear();
             metaById.clear();
@@ -328,12 +339,8 @@ public class TailNativeView extends FrameLayout {
                 }
             }
         } catch (Exception e) {
-            TextView tv = new TextView(getContext());
-            tv.setText("Render error: " + e.getMessage());
-            tv.setTextColor(Color.RED);
-            tv.setPadding(32, 96, 32, 32);
-            removeAllViews();
-            addView(tv);
+            Log.e("TailNative", "Invalid render frame: " + e.getClass().getSimpleName());
+            showInitialError();
         } finally {
             finishUpdate();
         }
@@ -349,14 +356,17 @@ public class TailNativeView extends FrameLayout {
                 String op = opObj.optString("op", "");
                 int id = opObj.optInt("id", -1);
                 int pid = opObj.optInt("pid", -1);
+                int idx = Math.max(0, opObj.optInt("idx", 0));
                 JSONObject n = opObj.optJSONObject("n");
+                // Keep offscreen records current as well as the attached controls.
+                // Only a row root needs deferred creation by the viewport.
+                boolean defer = false;
+                for (int j = 0; j < virtualLists.size(); j++) {
+                    defer |= virtualLists.valueAt(j).apply(op, id, pid, idx, n);
+                }
+                if (defer) continue;
                 switch (op) {
                     case "r": {
-                        // A virtual row can be offscreen and have no View yet.
-                        ViewGroup parent = containersById.get(pid);
-                        if (parent != null && parent.getTag() instanceof VirtualRows) {
-                            ((VirtualRows) parent.getTag()).forget(id);
-                        }
                         View v = viewsById.get(id);
                         if (v != null) {
                             unregisterSubtree(v);
@@ -383,7 +393,7 @@ public class TailNativeView extends FrameLayout {
                             );
                             clp.leftMargin = dp(n.optDouble("x", 0));
                             clp.topMargin = dp(n.optDouble("y", 0));
-                            parent.addView(child, clp);
+                            parent.addView(child, Math.min(idx, parent.getChildCount()), clp);
                         }
                         break;
                     }
@@ -396,20 +406,72 @@ public class TailNativeView extends FrameLayout {
                     }
                     case "m": {
                         View v = viewsById.get(id);
-                        if (v != null) {
-                            v.bringToFront();
+                        ViewGroup parent = containersById.get(pid);
+                        if (v != null && parent != null && v.getParent() == parent) {
+                            moveChild(parent, v, idx);
                         }
                         break;
                     }
                 }
             }
+            if (virtualLists.size() != 0) refreshVirtualLists();
             lastPatchOps = ops.length();
             Log.d("TailNative", "patch ops=" + lastPatchOps);
         } catch (Exception e) {
-            Log.e("TailNative", "patch error: " + e.getMessage());
-            render();
+            // A bridge can return the same broken patch from render().
+            // Never recursively apply that response.
+            Log.e("TailNative", "Invalid patch frame: " + e.getClass().getSimpleName());
+            showInitialError();
         } finally {
             finishUpdate();
+        }
+    }
+
+    private static void moveChild(ViewGroup parent, View child, int index) {
+        int count = parent.getChildCount();
+        index = Math.min(index, count - 1);
+        if (parent.getChildAt(index) == child) return;
+        if (index == count - 1) {
+            child.bringToFront();
+        } else if (!child.hasFocus()) {
+            parent.removeView(child);
+            parent.addView(child, index, child.getLayoutParams());
+        } else {
+            // Detaching a focused subtree would reset the IME and selection.
+            // Rotate just the affected suffix in place, preserving its order.
+            int from = parent.indexOfChild(child);
+            int first = Math.min(index, from);
+            List<View> suffix = new ArrayList<>(count - first);
+            for (int i = first; i < count; i++) suffix.add(parent.getChildAt(i));
+            suffix.add(index - first, suffix.remove(from - first));
+            for (View v : suffix) v.bringToFront();
+        }
+    }
+
+    private void refreshVirtualLists() {
+        // Synchronizing the viewport can attach or detach nested lists.
+        List<Integer> ids = new ArrayList<>();
+        for (int i = 0; i < virtualLists.size(); i++) {
+            VirtualRows rows = virtualLists.valueAt(i);
+            if (rows.dirty) {
+                ids.add(rows.owner);
+                rows.dirty = false;
+            }
+        }
+        for (int id : ids) {
+            VirtualRows rows = virtualLists.get(id);
+            if (rows == null) continue;
+            ScrollContainer sv = (ScrollContainer) viewsById.get(id);
+            FrameLayout box = (FrameLayout) containersById.get(id);
+            JSONObject doc = metaById.get(id);
+            int h = Math.max(1, dp(doc.optDouble("h", 0)));
+            double bottom = 0;
+            for (int i = 0; i < rows.children.length(); i++) {
+                JSONObject child = rows.children.optJSONObject(i);
+                if (child != null) bottom = Math.max(bottom, child.optDouble("y", 0) + child.optDouble("h", 0));
+            }
+            box.setMinimumHeight(Math.max(h, dp(bottom + doc.optDouble("pb", 0))));
+            syncVirtualChildren(box, rows, sv.getScrollY(), h);
         }
     }
 
@@ -444,6 +506,7 @@ public class TailNativeView extends FrameLayout {
         // Legacy focus tags can overlap a stable ID. Only detach the owner.
         if (tag instanceof Integer && viewsById.get((Integer) tag) == view) {
             int id = (Integer) tag;
+            virtualLists.remove(id);
             viewsById.remove(id);
             containersById.remove(id);
             metaById.remove(id);
@@ -467,6 +530,31 @@ public class TailNativeView extends FrameLayout {
             ((ScrollContainer) v).setHandlerName(ev == null || disabled ? "" : ev.optString("scroll"));
         }
         if (!button && ev == null && prev == null && overlay.isEmpty()) return;
+        if (v instanceof EditText && "input".equals(n.optString("t"))) {
+            String submit = ev == null || disabled ? "" : ev.optString("submit");
+            ((EditText) v).setOnEditorActionListener(submit.isEmpty() ? null : (tv, actionId, event) -> {
+                dispatchEvent(submit, tv.getText().toString(), false);
+                return true;
+            });
+        } else if (v instanceof Spinner) {
+            Spinner sp = (Spinner) v;
+            String change = ev == null || disabled ? "" : ev.optString("change");
+            // Ignore delayed callbacks caused by binding the adapter or selection.
+            sp.setOnItemSelectedListener(change.isEmpty() ? null : new AdapterView.OnItemSelectedListener() {
+                private int last = sp.getSelectedItemPosition();
+                @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                    if (pos < 0 || pos == last || pos != sp.getSelectedItemPosition()) return;
+                    last = pos;
+                    Object item = sp.getSelectedItem();
+                    if (item != null) dispatchEvent(change, item.toString(), false);
+                }
+                @Override public void onNothingSelected(AdapterView<?> parent) {}
+            });
+        } else if (v instanceof Switch || v instanceof CheckBox) {
+            String toggle = ev == null || disabled ? "" : ev.optString("toggle", ev.optString("change"));
+            ((android.widget.CompoundButton) v).setOnCheckedChangeListener(toggle.isEmpty() ? null :
+                (b, checked) -> dispatchEvent(toggle, "", checked));
+        }
         if ((ev != null && ev.has("drag")) || (prev != null && prev.has("drag"))) {
             String type = n.optString("ty");
             boolean vertical = "split-y".equals(type);
@@ -936,7 +1024,7 @@ public class TailNativeView extends FrameLayout {
     }
 
     // Follow the frontmost path only. Matching Z values use the last
-    // sibling, including after a bringToFront patch. Native scrollers block
+    // sibling, including after a move patch. Native scrollers block
     // this lookup. A child such as a label can belong to a larger target.
     private DropBox dropHit(float x, float y, String handler) {
         if (x < 0 || y < 0 || x >= getWidth() || y >= getHeight()) return null;
@@ -1155,22 +1243,122 @@ public class TailNativeView extends FrameLayout {
         }
     }
 
-    private static final class VirtualRows {
-        final JSONArray children;
-        final SparseIntArray positions = new SparseIntArray();
-        final SparseArray<View> mounted = new SparseArray<>();
+    // A lazy row may have no View, but its JSON still drives future mounts.
+    // Index the original tree once. Each edit replaces the record in its
+    // parent's array, preserving nested children omitted by an update op.
+    private static final class RowSlot {
+        final JSONArray siblings;
+        int index;
+        RowSlot(JSONArray siblings, int index) {
+            this.siblings = siblings;
+            this.index = index;
+        }
+    }
 
-        VirtualRows(JSONArray children) {
+    private static final class VirtualRows {
+        final int owner;
+        final JSONArray children;
+        final SparseArray<RowSlot> records = new SparseArray<>();
+        final SparseArray<View> mounted = new SparseArray<>();
+        boolean dirty;
+
+        VirtualRows(int owner, JSONArray children) {
+            this.owner = owner;
             this.children = children;
+            index(children);
         }
 
-        void forget(int id) throws JSONException {
-            int index = positions.get(id, -1);
-            if (index >= 0) {
-                // Keep sibling indices stable and prevent remount on scroll.
-                children.put(index, JSONObject.NULL);
-                mounted.remove(index);
+        void index(JSONArray group) {
+            if (group == null) return;
+            for (int i = 0; i < group.length(); i++) {
+                JSONObject n = group.optJSONObject(i);
+                if (n == null) continue;
+                int id = n.optInt("id", -1);
+                if (id > 0) records.put(id, new RowSlot(group, i));
+                index(n.optJSONArray("ch"));
             }
+        }
+
+        void forget(JSONObject n) {
+            if (n == null) return;
+            records.remove(n.optInt("id", -1));
+            JSONArray nested = n.optJSONArray("ch");
+            if (nested == null) return;
+            for (int i = 0; i < nested.length(); i++) forget(nested.optJSONObject(i));
+        }
+
+        // An insertion, removal or move changes only sibling positions.
+        // Descendant arrays and mounted views stay keyed by node identity.
+        void reindex(JSONArray group, int start, int end) {
+            for (int i = start; i < end; i++) {
+                JSONObject child = group.optJSONObject(i);
+                if (child == null) continue;
+                RowSlot slot = records.get(child.optInt("id", -1));
+                if (slot != null) slot.index = i;
+            }
+        }
+
+        boolean apply(String op, int id, int pid, int idx, JSONObject node) throws JSONException {
+            if ("c".equals(op) && node != null) {
+                JSONArray group = children;
+                if (pid != owner) {
+                    RowSlot at = records.get(pid);
+                    if (at == null) return false;
+                    JSONObject parent = at.siblings.getJSONObject(at.index);
+                    group = parent.optJSONArray("ch");
+                    if (group == null) {
+                        group = new JSONArray();
+                        parent.put("ch", group);
+                    }
+                }
+                // Nested lists share the same underlying JSON. A parent list
+                // may already have inserted this child into the array.
+                idx = Math.min(idx, group.length());
+                if (group.optJSONObject(idx) != node) {
+                    for (int i = group.length(); i > idx; i--) group.put(i, group.get(i - 1));
+                    group.put(idx, node);
+                }
+                records.put(id, new RowSlot(group, idx));
+                reindex(group, idx + 1, group.length());
+                index(node.optJSONArray("ch"));
+                dirty |= pid == owner;
+                return pid == owner;
+            }
+            if (id == owner) dirty = true;
+            RowSlot slot = records.get(id);
+            if (slot == null) return false;
+            JSONArray group = slot.siblings;
+            int from = slot.index;
+            JSONObject old = group.optJSONObject(from);
+            if ("r".equals(op)) {
+                // If an enclosing list already removed this subtree, reindex
+                // surviving descendants to avoid retaining detached JSON.
+                if (old == null || old.optInt("id") != id) {
+                    records.clear();
+                    index(children);
+                } else {
+                    forget(old);
+                    group.remove(from);
+                    reindex(group, from, group.length());
+                }
+                if (pid == owner) mounted.remove(id);
+            } else if ("m".equals(op)) {
+                idx = Math.min(idx, group.length() - 1);
+                // Other active virtual ancestors can share this child array.
+                if (old != null && old.optInt("id") == id && idx != from) {
+                    int step = idx > from ? 1 : -1;
+                    for (int i = from; i != idx; i += step) group.put(i, group.get(i + step));
+                    group.put(idx, old);
+                }
+                reindex(group, Math.min(idx, from), Math.max(idx, from) + 1);
+                dirty |= pid == owner;
+                return pid == owner;
+            } else if ("u".equals(op) && node != null) {
+                if (old.has("ch")) node.put("ch", old.getJSONArray("ch"));
+                group.put(from, node);
+            }
+            dirty |= pid == owner;
+            return false;
         }
     }
 
@@ -1180,13 +1368,17 @@ public class TailNativeView extends FrameLayout {
         int overscan = dp(160);
         int topBound = scrollY - overscan;
         int botBound = scrollY + viewH + overscan;
+        int position = 0;
         for (int i = 0; i < ch.length(); i++) {
             JSONObject c = ch.optJSONObject(i);
             if (c == null) continue;
             int cy = dp(c.optDouble("y", 0));
             int chPx = Math.max(1, dp(c.optDouble("h", 0)));
             boolean visible = (cy + chPx) >= topBound && cy <= botBound;
-            View cur = mounted.get(i);
+            int id = c.optInt("id", 0);
+            // Legacy full trees have no IDs and never receive patch operations.
+            int key = id > 0 ? id : ~i;
+            View cur = mounted.get(key);
             if (visible && cur == null) {
                 View child = buildView(c);
                 FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
@@ -1195,14 +1387,34 @@ public class TailNativeView extends FrameLayout {
                 );
                 clp.leftMargin = dp(c.optDouble("x", 0));
                 clp.topMargin = cy;
-                box.addView(child, clp);
-                mounted.put(i, child);
-            } else if (!visible && cur != null) {
+                box.addView(child, position++, clp);
+                mounted.put(key, child);
+            } else if (visible) {
+                moveChild(box, cur, position++);
+            } else if (cur != null) {
                 unregisterSubtree(cur);
                 box.removeView(cur);
-                mounted.remove(i);
+                mounted.remove(key);
             }
         }
+    }
+
+    // Install one watcher for the lifetime of an input. Incremental updates
+    // can add, replace or remove its handler without recreating the field.
+    private void watchText(EditText field, int id, JSONObject initialEvents) {
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (suppressEvents || !field.isEnabled()) return;
+                JSONObject events = initialEvents;
+                if (id > 0) {
+                    if (viewsById.get(id) != field) return;
+                    events = metaById.get(id).optJSONObject("ev");
+                }
+                if (events != null) dispatchEvent(events.optString("change"), s.toString(), false);
+            }
+        });
     }
 
     private View buildView(JSONObject n) {
@@ -1274,23 +1486,7 @@ public class TailNativeView extends FrameLayout {
                     et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
                 }
                 et.setImeOptions(EditorInfo.IME_ACTION_DONE);
-                final String chEv = ev != null ? ev.optString("change", "") : "";
-                final String subEv = ev != null ? ev.optString("submit", "") : "";
-                if (!chEv.isEmpty()) {
-                    et.addTextChangedListener(new TextWatcher() {
-                        @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                        @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                        @Override public void afterTextChanged(Editable s) {
-                            dispatchEvent(chEv, s.toString(), false);
-                        }
-                    });
-                }
-                if (!subEv.isEmpty()) {
-                    et.setOnEditorActionListener((tv, actionId, event) -> {
-                        dispatchEvent(subEv, tv.getText().toString(), false);
-                        return true;
-                    });
-                }
+                watchText(et, nodeId, ev);
                 v = et;
                 break;
             }
@@ -1309,16 +1505,7 @@ public class TailNativeView extends FrameLayout {
                 et.setBackground(makeBg(n, dark ? 0xFF0F172A : 0xFFFFFFFF));
                 et.setPadding(dp(10), dp(8), dp(10), dp(8));
                 et.setEnabled(!disabled);
-                final String chEv = ev != null ? ev.optString("change", "") : "";
-                if (!chEv.isEmpty()) {
-                    et.addTextChangedListener(new TextWatcher() {
-                        @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                        @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                        @Override public void afterTextChanged(Editable s) {
-                            dispatchEvent(chEv, s.toString(), false);
-                        }
-                    });
-                }
+                watchText(et, nodeId, ev);
                 v = et;
                 break;
             }
@@ -1354,23 +1541,6 @@ public class TailNativeView extends FrameLayout {
                 if (selIdx >= 0) {
                     sp.setSelection(selIdx, false);
                 }
-                final String chEv = ev != null ? ev.optString("change", "") : "";
-                if (!chEv.isEmpty()) {
-                    final boolean[] ready = {false};
-                    sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-                        @Override
-                        public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                            if (!ready[0]) {
-                                ready[0] = true;
-                                return;
-                            }
-                            if (pos >= 0 && pos < opts.size()) {
-                                dispatchEvent(chEv, opts.get(pos), false);
-                            }
-                        }
-                        @Override public void onNothingSelected(AdapterView<?> parent) {}
-                    });
-                }
                 v = sp;
                 break;
             }
@@ -1384,10 +1554,6 @@ public class TailNativeView extends FrameLayout {
                 };
                 sw.setThumbTintList(new ColorStateList(states, new int[]{0xFFFFFFFF, dark ? 0xFFCBD5E1 : 0xFFF8FAFC}));
                 sw.setTrackTintList(new ColorStateList(states, new int[]{0xFF2563EB, dark ? 0xFF475569 : 0xFFCBD5E1}));
-                final String togEv = ev != null ? ev.optString("toggle", ev.optString("change", "")) : "";
-                if (!togEv.isEmpty()) {
-                    sw.setOnCheckedChangeListener((b, chk) -> dispatchEvent(togEv, "", chk));
-                }
                 v = sw;
                 break;
             }
@@ -1397,10 +1563,6 @@ public class TailNativeView extends FrameLayout {
                 cb.setChecked(n.optBoolean("ck", false));
                 cb.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
                 cb.setEnabled(!disabled);
-                final String togEv = ev != null ? ev.optString("toggle", ev.optString("change", "")) : "";
-                if (!togEv.isEmpty()) {
-                    cb.setOnCheckedChangeListener((b, chk) -> dispatchEvent(togEv, "", chk));
-                }
                 v = cb;
                 break;
             }
@@ -1435,7 +1597,7 @@ public class TailNativeView extends FrameLayout {
                 JSONArray ch = n.optJSONArray("ch");
                 // A bound list already has a Go-managed window with spacers.
                 boolean bound = ev != null && !ev.optString("scroll").isEmpty();
-                VirtualRows rows = scrollY && !bound && ch != null && ch.length() > 24 ? new VirtualRows(ch) : null;
+                VirtualRows rows = scrollY && !bound && ch != null && ch.length() > 24 ? new VirtualRows(nodeId, ch) : null;
                 double viewHVal = n.optDouble("h", 0);
                 double maxChildEnd = 0;
                 double padBottom = n.optDouble("pb", 0);
@@ -1443,9 +1605,6 @@ public class TailNativeView extends FrameLayout {
                     for (int i = 0; i < ch.length(); i++) {
                         JSONObject c = ch.optJSONObject(i);
                         if (c == null) continue;
-                        if (rows != null && c.has("id")) {
-                            rows.positions.append(c.optInt("id"), i);
-                        }
                         double end = c.optDouble("y", 0) + c.optDouble("h", 0);
                         if (end > maxChildEnd) maxChildEnd = end;
                     }
@@ -1462,10 +1621,10 @@ public class TailNativeView extends FrameLayout {
                     // ScrollView measures an unbounded child. Keep the full
                     // range even when only the first few rows are mounted.
                     box.setMinimumHeight(dp(docH));
-                    box.setTag(rows);
+                    if (nodeId > 0) virtualLists.put(nodeId, rows);
                     syncVirtualChildren(box, rows, 0, viewH);
                     sv.setOnScrollChangeListener((view, scrollX, curY, oldX, oldY) ->
-                        syncVirtualChildren(box, rows, curY, viewH));
+                        syncVirtualChildren(box, rows, curY, view.getHeight()));
                     if (nodeId > 0) {
                         containersById.put(nodeId, box);
                     }
