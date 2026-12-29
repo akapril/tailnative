@@ -21,15 +21,15 @@ const choiceField = "h-10 border rounded-lg border-slate-200 text-sm font-medium
 
 const choiceInput = ` value="{{ {{@data}}.Query}}" on:change="{{@on:query}}" on:submit="{{@on:submit}}" on:up="{{@on:up}}" on:down="{{@on:down}}" on:escape="{{@on:escape}}"`
 
-// Keep the search editor and footer outside the results loop. No-match and
-// page changes must not replace a focused editor or interrupt composition.
-func choices(name, data, placeholder string) component.Definition {
-	field := `<button id="{{@id}}" disabled="{{@disabled}}" value="toggle" on:click="{{@on:action}}" class="{{@class}}">{{if {{@data}}.Label}}{{ {{@data}}.Label}}{{else}}{{@placeholder}}{{end}}   ▾</button>`
-	search := `<input id="{{@id}}-query" placeholder="{{@search-label}}" class="{{@input-class}}"` + choiceInput + `/>`
-	summary := ``
-	defaults := map[string]string{
+const choiceTrigger = `<button id="{{@id}}" disabled="{{@disabled}}" value="toggle" on:click="{{@on:action}}" class="{{@class}}">{{if {{@data}}.Label}}{{ {{@data}}.Label}}{{else}}{{@placeholder}}{{end}}   ▾</button>`
+const choiceSearch = `<input id="{{@id}}-query" placeholder="{{@search-label}}" class="{{@input-class}}"` + choiceInput + `/>`
+const choiceSearchClass = "h-9 rounded-md text-sm text-slate-800 bg-slate-50 dark:bg-slate-700 dark:text-white"
+const choiceRowClass = `h-9 text-sm rounded-md font-medium {{if .Disabled}}{{@disabled-class}}{{else if .Active}}{{@active-class}}{{else if .Selected}}{{@selected-class}}{{else}}{{@item-class}}{{end}}`
+
+func choiceDefaults(data, placeholder string) map[string]string {
+	return map[string]string{
 		"data": data, "placeholder": placeholder, "disabled": "false",
-		"class": choiceField, "input-class": "flex-1 h-10 rounded-md text-sm text-slate-800 bg-slate-50 dark:bg-slate-700 dark:text-white",
+		"class":          choiceField,
 		"panel-class":    "w-76 p-3 gap-2" + panelStyle,
 		"active-class":   "bg-indigo-100 text-indigo-700 dark:bg-indigo-900 dark:text-indigo-100",
 		"selected-class": "bg-emerald-50 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-100",
@@ -38,6 +38,15 @@ func choices(name, data, placeholder string) component.Definition {
 		"action-class":   "h-8" + quietStyle,
 		"clear-label":    "Clear", "close-label": "Done", "empty-label": "No matches",
 	}
+}
+
+// Keep the search editor and footer outside the results loop. No-match and
+// page changes must not replace a focused editor or interrupt composition.
+func choices(name, data, placeholder string) component.Definition {
+	field := choiceTrigger
+	search := choiceSearch
+	summary := ``
+	defaults := choiceDefaults(data, placeholder)
 	if name == "ui-auto-complete" {
 		field = `<div id="{{@id}}-field" class="{{@class}}">
    <input id="{{@id}}" disabled="{{@disabled}}" placeholder="{{@placeholder}}" class="{{@input-class}}"` + choiceInput + `/>
@@ -45,22 +54,28 @@ func choices(name, data, placeholder string) component.Definition {
   </div>`
 		search = ""
 		defaults["class"] = "h-10 flex-row items-center gap-1"
+		defaults["input-class"] = "flex-1 h-10 rounded-md text-sm text-slate-800 bg-slate-50 dark:bg-slate-700 dark:text-white"
 	} else {
 		defaults["search-label"] = "Search"
-		defaults["input-class"] = "h-9 rounded-md text-sm text-slate-800 bg-slate-50 dark:bg-slate-700 dark:text-white"
+		defaults["input-class"] = choiceSearchClass
 	}
 	if name == "ui-multi-select" {
 		summary = `{{if {{@data}}.AtLimit}}<span id="{{@id}}-limit" class="h-5 text-xs text-amber-700 dark:text-amber-400">{{@limit-label}}</span>{{end}}`
 		defaults["limit-label"] = "Selection limit reached"
 	}
-	return component.Definition{Name: name, Defaults: defaults, Template: field + `
+	row := `<button id="{{@id}}-opt-{{.ID}}" key="opt-{{.ID}}" value="{{.ID}}" disabled="{{.Disabled}}" on:click="{{@on:select}}" class="` + choiceRowClass + `">{{if .Selected}}✓   {{end}}{{.Label}}</button>`
+	return component.Definition{Name: name, Defaults: defaults, Template: choiceTemplate(field, search, row, summary)}
+}
+
+func choiceTemplate(field, search, row, summary string) string {
+	return field + `
 {{if {{@data}}.Open}}
 <div id="{{@id}}-panel" key="choices-{{@id}}" overlay="popover" portal="root" anchor="{{@id}}" disabled="{{@disabled}}" class="{{@panel-class}}">
  ` + search + `
  <div class="flex-col gap-1">
  {{if {{@data}}.Rows}}
  {{range {{@data}}.Rows}}
-  <button id="{{@id}}-opt-{{.ID}}" key="opt-{{.ID}}" value="{{.ID}}" disabled="{{.Disabled}}" on:click="{{@on:select}}" class="h-9 text-sm rounded-md font-medium {{if .Disabled}}{{@disabled-class}}{{else if .Active}}{{@active-class}}{{else if .Selected}}{{@selected-class}}{{else}}{{@item-class}}{{end}}">{{if .Selected}}✓   {{end}}{{.Label}}</button>
+  ` + row + `
  {{end}}
  {{else}}
   <span id="{{@id}}-empty" class="h-9 text-center text-sm text-slate-500 dark:text-slate-300">{{@empty-label}}</span>
@@ -79,5 +94,5 @@ func choices(name, data, placeholder string) component.Definition {
   <button id="{{@id}}-close" value="close" on:click="{{@on:action}}" class="w-15 {{@action-class}}">{{@close-label}}</button>
  </div>
 </div>
-{{end}}`}
+{{end}}`
 }

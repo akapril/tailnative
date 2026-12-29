@@ -303,3 +303,32 @@ func (t *Tree) View() View {
 	}
 	return v
 }
+
+// Path returns a snapshot from the root through id, independent of the
+// current filter and expanded rows. An unknown ID returns nil.
+func (t *Tree) Path(id string) []Node {
+	i := t.index[id]
+	if i == 0 {
+		return nil
+	}
+	path := make([]Node, t.nodes[i].depth+1)
+	for i != 0 {
+		n := &t.nodes[i]
+		path[n.depth] = n.Node
+		i = n.parent
+	}
+	return path
+}
+
+// FirstMatch returns the first enabled visible node whose own label matches
+// the current filter. Context-only ancestors are skipped. The lookup does
+// not move the cursor or allocate page snapshots.
+func (t *Tree) FirstMatch() string {
+	for _, i := range t.visible {
+		n := &t.nodes[i]
+		if !n.Disabled && strings.Contains(n.folded, t.query) {
+			return n.ID
+		}
+	}
+	return ""
+}

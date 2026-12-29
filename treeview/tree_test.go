@@ -299,3 +299,36 @@ func BenchmarkDeepTree10K(b *testing.B) {
 		}
 	})
 }
+
+func TestPath(t *testing.T) {
+	tree := makeTree(t, forest(), 1)
+	tree.Filter("other")
+	want := []node{forest()[1], forest()[4], forest()[0]}
+	got := tree.Path("file")
+	if !slices.Equal(got, want) || tree.Path("") != nil || tree.Path("missing") != nil || !slices.Equal(tree.Path("root"), want[:1]) {
+		t.Fatal("expected full path even for filtered-out rows", got)
+	}
+	got[0].Label = "changed"
+	if !slices.Equal(tree.Path("file"), want) || tree.Expanded("root") || tree.Selected() != "" || tree.Page() != 1 {
+		t.Fatal("path altered tree state")
+	}
+	want[2].Parent = "root"
+	if err := tree.SetNodes(want); err != nil || !slices.Equal(tree.Path("file"), []node{want[0], want[2]}) {
+		t.Fatal("did not follow replacement parents")
+	}
+}
+
+func TestFirstMatch(t *testing.T) {
+	tree := makeTree(t, forest(), 1)
+	if tree.FirstMatch() != "root" {
+		t.Fatal("expected enabled root")
+	}
+	tree.Filter("  MÉ ")
+	if tree.FirstMatch() != "file" || tree.Page() != 1 || tree.Selected() != "" {
+		t.Fatal("should return a matching label without selecting any ancestors")
+	}
+	tree.Filter("documents")
+	if tree.FirstMatch() != "" {
+		t.Fatal("only disabled label matched")
+	}
+}
