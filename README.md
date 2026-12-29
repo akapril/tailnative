@@ -24,6 +24,19 @@ CGO_ENABLED=0 go run ./examples/05-triage demo
 
 The CLI can preview a JSON plan and reject a saved review if the board or proposed result has changed. The window, CLI and [headless tests](examples/05-triage/ui_test.go) all use the [same Go actions](examples/05-triage/model.go). See the [review screen](docs/screenshots/triage-review.png), [CLI walkthrough](examples/05-triage/README.md) and [API examples](docs/actions.md).
 
+## Explore 10,000 products
+
+[Inventory](examples/06-inventory/) pairs a [sortable data table](docs/datatable.md) with a [validated form](docs/form.md). Select rows across pages, sort by stock and edit a product by ID. The table formats only ten rows at a time. Set the reserved quantity above the stock level to see [inline errors](docs/screenshots/inventory-validation.png). All changes stay in memory.
+
+```sh
+CGO_ENABLED=0 go run ./examples/06-inventory
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/inventory-dark.png">
+  <img src="docs/screenshots/inventory-light.png" alt="An inventory table and product editor on macOS">
+</picture>
+
 ## Reuse native components
 
 [Triage](examples/05-triage/ui.html) uses five optional widgets for search, paging, field labels, badges and empty states. Supply a [Go component library](docs/components.md) to the app to add your own tags, attributes and slots. Definitions expand into ordinary templates when loaded. A state update only needs the usual render pass.

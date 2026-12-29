@@ -6,6 +6,8 @@ All notable changes to TailNative are recorded here.
 
 ### Added
 - [Component libraries](docs/components.md) with attributes, slots and event forwarding. `App.TemplateCompiler` expands templates at load time and on reload.
+- [Data tables](docs/datatable.md) with typed sorting, conditional cell styles, stable selection and page navigation. [Form validation](docs/form.md) supports cross-field rules and editable drafts.
+- [Inventory](examples/06-inventory/) combines `ui-data-table` and `ui-form-field` in a desktop editor for 10,000 simulated products.
 - Five optional widgets used by Triage. `tailnative-check` expands them and accepts additional definitions via `-components`.
 - [Reversible actions](docs/actions.md) with batch validation, preview, bounded undo and redo, and an optional persistence callback.
 - `App.Headless` for synchronous Go tests of template bindings, layout and UI events.
@@ -17,6 +19,8 @@ All notable changes to TailNative are recorded here.
 - **Native lifecycle (P3)** — All five native hosts deliver activation and theme changes. Android's optional `TailNativeView.HostActivity` and `android.BindLifecycle` also connect `OnSaveState` and `OnRestoreState` to the Activity Bundle. Hello restores its form and TailNotes restores filters and drafts.
 
 ### Fixed
+- GTK paints styled container backgrounds and honors compact button and entry widths under system themes.
+- Win32 preserves centered and right-aligned truncated text, refreshes inherited row backgrounds and checks sender handles when control IDs wrap.
 - Windows, GTK, iOS and Android discard descendant event bindings when a subtree is removed. Android also unregisters virtual rows when they leave the viewport.
 - Windows accepts input submission without a window shortcut and allows scrolling through read-only multiline previews.
 - Theme updates preserve unbound drafts in compatible AppKit, UIKit, GTK and Win32 main-window controls. iOS applies the safe area before computing patches. GTK coalesces window focus changes.

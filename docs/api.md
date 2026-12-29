@@ -26,6 +26,12 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Data tables and forms
+
+[`datatable.Table[T]`](datatable.md) manages a typed dataset, stable IDs, filtering, ordered pages, selection and an active row. Bind `table.View()` to `ui-data-table` and refresh the view after mutations. The widget uses native buttons and labels on the current page. Desktop apps can connect `App.OnKey` to `Move`.
+
+[`form.Form`](form.md) keeps a draft and synchronous rules. `Set` rechecks visible errors, `Validate` reveals all errors and `Reset` establishes a new baseline. Place an input inside `ui-form-field` to show its validation message. See [Inventory](../examples/06-inventory/) for a complete editor.
+
 ### Application state and testing
 
 The optional [`action` package](actions.md) accepts named changes, a state clone function, a persistence callback and a history limit. `Preview` runs on a draft. `Execute` validates the batch again, saves once and creates a single undo entry. An error preserves the committed state and both history stacks. The application owns the atomicity of external writes and must serialize access to the session.
@@ -91,6 +97,8 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [Data table](datatable.md) and [form](form.md) models | Go | Go | Go | Go | Go |
+| [Inventory](../examples/06-inventory/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | `action.Session` | Go | Go | Go | Go | Go |
 | `App.Headless` | Go tests | Go tests | Go tests | Shared model tests on host | Shared model tests on host |
 | Triage example | AppKit and CLI | Win32 and CLI builds | GTK3 under Xvfb and CLI (arm64) | — | — |

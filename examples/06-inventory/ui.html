@@ -1,0 +1,76 @@
+<div class="flex-col bg-[#eef3f4] dark:bg-slate-950">
+  <div class="h-18 flex-row px-6 items-center gap-4 bg-[#122f35] dark:bg-[#11282e]">
+    <div class="w-10 h-10 flex-row items-end justify-center rounded-xl gap-1 p-2 bg-[#74ecd1]">
+      <div class="w-1.5 h-3 rounded-sm bg-[#123438]"></div>
+      <div class="w-1.5 h-6 rounded-sm bg-[#123438]"></div>
+      <div class="w-1.5 h-4 rounded-sm bg-[#123438]"></div>
+    </div>
+    <h1 class="text-2xl font-bold text-white">库存管理</h1>
+    <span class="text-sm text-[#91b8b7] font-medium">INVENTORY</span>
+    <div class="flex-1"></div>
+    <span class="text-sm text-[#b1cccb]">商品种类</span>
+    <span class="font-bold text-xl text-white">{{.Total}}</span>
+    <div class="w-[1px] h-6 bg-[#436366]"></div>
+    <span class="text-sm text-[#b1cccb]">可用库存</span>
+    <span class="font-bold text-xl text-[#8af3d2]">{{.Available}}</span>
+    <div class="w-[1px] h-6 bg-[#436366]"></div>
+    <span class="text-sm text-[#b1cccb]">需补货</span>
+    <span class="font-bold text-xl text-[#ffd497]">{{.Low}}</span>
+  </div>
+  <div class="flex-1 flex-row gap-5 p-5">
+    <div class="flex-1 h-full flex-col gap-3 p-4 rounded-xl bg-white dark:bg-slate-900">
+      <ui-search id="query" submit-id="search" clear-id="clear" value="{{.Query}}" on:change="query" on:submit="search" on:clear="clear"
+                 placeholder="商品名称或编号" submit-label="搜索" clear-label="重置">
+        <h2 class="font-semibold text-lg text-slate-900 dark:text-white">商品清单</h2>
+        <ui-badge tone="bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-200">{{.Matches}}</ui-badge>
+        <div class="flex-1"></div>
+        <button id="low" on:click="low" class="h-8 w-25 rounded-md font-medium text-sm {{if .OnlyLow}}bg-rose-600 text-white{{else}}bg-rose-50 text-rose-600 dark:bg-rose-950 dark:text-rose-100{{end}}">{{if .OnlyLow}}显示全部{{else}}只看需补货{{end}}</button>
+      </ui-search>
+      <ui-data-table id="grid" on:sort="sort" on:toggle="toggle" on:open="open" on:all="all" on:prev="prev" on:next="next"
+                      open-label="编辑" empty-label="未找到商品，试试重置筛选条件">
+        <span class="text-sm font-medium text-slate-600 dark:text-slate-300">已选 {{.Selected}} 项  ·  可用 {{.SelectedUnits}} 件</span>
+        <button id="deselect" on:click="deselect" disabled="{{if .Selected}}false{{else}}true{{end}}" class="h-8 w-22 text-sm rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-100">清空选择</button>
+        <slot name="navigation">
+          <input id="page" value="{{.PageInput}}" on:change="page" on:submit="jump" placeholder="页码" class="h-8 w-16 text-sm"/>
+          <button id="jump" on:click="jump" class="h-8 w-14 rounded-md text-sm bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-100">跳转</button>
+        </slot>
+      </ui-data-table>
+    </div>
+    <div class="w-86 h-full flex-col gap-3 p-5 rounded-xl bg-white dark:bg-slate-900">
+      <div class="flex-row h-9 items-center gap-2">
+        <h2 class="font-bold text-lg text-slate-900 dark:text-white">商品详情</h2>
+        <div class="flex-1"></div>
+        <span class="text-xs font-medium text-rose-600 dark:text-rose-400">{{if .Dirty}}未保存{{end}}</span>
+        <button id="locate" on:click="locate" class="w-16 h-7 text-sm rounded-md text-emerald-700 bg-emerald-50 dark:bg-emerald-950 dark:text-emerald-400">定位</button>
+      </div>
+      <div class="h-16 flex-row px-4 gap-2 items-center rounded-lg bg-[#eaf6f2] dark:bg-[#173c36]">
+        <span class="font-mono font-semibold text-sm text-[#205e56] dark:text-emerald-100">{{.ID}}</span>
+        <div class="flex-1"></div>
+        <span class="text-sm text-[#427a6f] dark:text-emerald-100">可用</span>
+        <span class="text-xl font-bold text-[#13624f] dark:text-emerald-400">{{.Preview}}</span>
+      </div>
+      <ui-form-field label="商品名称" error="{{.Errors.name}}" error-id="name-error">
+        <input id="name" class="h-9 text-base" value="{{.Draft.name}}" on:change="name" on:submit="save"/>
+      </ui-form-field>
+      <ui-form-field label="在库数量" error="{{.Errors.stock}}" error-id="stock-error">
+        <input id="stock" class="h-9 text-base" value="{{.Draft.stock}}" on:change="stock" on:submit="save"/>
+      </ui-form-field>
+      <ui-form-field label="已预留数量" error="{{.Errors.reserved}}" error-id="reserved-error">
+        <input id="reserved" class="h-9 text-base" value="{{.Draft.reserved}}" on:change="reserved" on:submit="save"/>
+      </ui-form-field>
+      <ui-form-field label="补货阈值" error="{{.Errors.limit}}" error-id="limit-error">
+        <input id="limit" class="h-9 text-base" value="{{.Draft.limit}}" on:change="limit" on:submit="save"/>
+      </ui-form-field>
+      <span class="text-xs text-slate-500 dark:text-slate-300">可用库存不高于阈值时，标为需补货。</span>
+      <div class="flex-1"></div>
+      <div class="h-10 flex-row gap-3">
+        <button id="reset" on:click="reset" disabled="{{if .Dirty}}false{{else}}true{{end}}" class="w-22 h-10 text-sm rounded-lg bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-100">还原</button>
+        <button id="save" on:click="save" class="flex-1 h-10 font-semibold rounded-lg text-white bg-[#087964]">保存修改</button>
+      </div>
+    </div>
+  </div>
+  <div class="flex-row h-10 items-center px-6 bg-white dark:bg-slate-900">
+    <span id="message" class="flex-1 text-sm text-slate-600 dark:text-slate-300">{{if .Message}}{{.Message}}{{else}}演示数据仅在本次运行中保留{{end}}</span>
+    <span class="text-sm text-slate-500 dark:text-slate-300">J / K 切换商品     X 切换勾选</span>
+  </div>
+</div>
