@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	tn "github.com/akapril/tailnative"
+	"github.com/akapril/tailnative/component"
 	"github.com/akapril/tailnative/examples/05-triage/internal/localfile"
 	"github.com/akapril/tailnative/widgets"
 )
@@ -66,7 +67,8 @@ func launch(path string, demo bool) error {
 
 func newWorkspace(path string, demo bool) (*workspace, error) {
 	w := &workspace{app: tn.New("Triage", 1120, 748).MinSize(990, 716), path: path}
-	w.app.TemplateCompiler(widgets.All().Compile)
+	lib := component.Library{widgets.Badge, widgets.Field, widgets.Search, widgets.Pager, widgets.EmptyState}
+	w.app.TemplateCompiler(lib.Compile)
 	w.v.Demo = demo
 	if err := w.load(); err != nil {
 		return nil, err

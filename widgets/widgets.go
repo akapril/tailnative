@@ -101,5 +101,5 @@ func All() component.Library {
 	for i := range defs {
 		defs[i].Defaults = maps.Clone(defs[i].Defaults)
 	}
-	return defs
+	return append(defs, FormField(), DataTable())
 }
