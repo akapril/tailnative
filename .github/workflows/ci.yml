@@ -42,7 +42,8 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/proof ./examples/11-proof
           go build -trimpath -ldflags="-s -w" -o /tmp/queue ./examples/12-queue
           go build -trimpath -ldflags="-s -w" -o /tmp/ink ./examples/13-ink
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof /tmp/queue /tmp/ink
+          go build -trimpath -ldflags="-s -w" -o /tmp/flow ./examples/14-flow
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof /tmp/queue /tmp/ink /tmp/flow
           SIZE=$(stat -f%z /tmp/hello)
           echo "macos hello size: ${SIZE}B"
           test "$SIZE" -le 3145728
@@ -66,16 +67,17 @@ jobs:
           printf "quit\n" | PROOF_FILE="$work/covers.json" /tmp/proof --bench | grep "READY pid="
           printf "quit\n" | QUEUE_FILE="$work/schedule.json" /tmp/queue --bench | grep "READY pid="
           printf "quit\n" | INK_FILE="$work/report.json" /tmp/ink --bench | grep "READY pid="
+          printf "quit\n" | FLOW_FILE="$work/network.json" /tmp/flow --bench | grep "READY pid="
       - name: Compile iOS host and tests (arm64)
         run: |
           bash examples/ios-hello/build.sh
           export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
           export CGO_CFLAGS="-isysroot $(xcrun --sdk iphoneos --show-sdk-path) -miphoneos-version-min=15.0"
           export CGO_LDFLAGS="$CGO_CFLAGS"
-          go vet . ./examples/ios-hello ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor
+          go vet . ./examples/ios-hello ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./chart ./graph ./diagram ./nodeeditor
           go test -c -o "$RUNNER_TEMP/ios.test" .
           mkdir -p "$RUNNER_TEMP/ios-components"
-          go test -c -o "$RUNNER_TEMP/ios-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./mobile
+          go test -c -o "$RUNNER_TEMP/ios-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./chart ./graph ./diagram ./nodeeditor ./mobile
 
   linux:
     runs-on: ubuntu-latest
@@ -117,7 +119,8 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o /tmp/proof ./examples/11-proof
           go build -trimpath -ldflags="-s -w" -o /tmp/queue ./examples/12-queue
           go build -trimpath -ldflags="-s -w" -o /tmp/ink ./examples/13-ink
-          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof /tmp/queue /tmp/ink
+          go build -trimpath -ldflags="-s -w" -o /tmp/flow ./examples/14-flow
+          ls -lh /tmp/hello /tmp/imagekit /tmp/sysmon /tmp/menubar /tmp/triage /tmp/inventory /tmp/workbench /tmp/inbox /tmp/planner /tmp/folio /tmp/proof /tmp/queue /tmp/ink /tmp/flow
           SIZE=$(stat -c%s /tmp/hello)
           echo "linux hello size: ${SIZE}B"
           test "$SIZE" -le 2800000
@@ -130,6 +133,7 @@ jobs:
           printf "quit\n" | PROOF_FILE="$RUNNER_TEMP/covers.json" timeout 15 xvfb-run -a /tmp/proof --bench | grep "READY pid="
           printf "quit\n" | QUEUE_FILE="$RUNNER_TEMP/schedule.json" timeout 15 xvfb-run -a /tmp/queue --bench | grep "READY pid="
           printf "quit\n" | INK_FILE="$RUNNER_TEMP/report.json" timeout 15 xvfb-run -a /tmp/ink --bench | grep "READY pid="
+          printf "quit\n" | FLOW_FILE="$RUNNER_TEMP/network.json" timeout 15 xvfb-run -a /tmp/flow --bench | grep "READY pid="
           OUT=$(printf "quit\n" | timeout 15 xvfb-run -a /tmp/hello --bench)
           echo "$OUT"
           echo "$OUT" | grep -q "READY pid="
@@ -168,11 +172,12 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\proof.exe" ./examples/11-proof
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\queue.exe" ./examples/12-queue
           go build -trimpath -ldflags="-s -w" -o "$env:TEMP\ink.exe" ./examples/13-ink
-          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe","$env:TEMP\inventory.exe","$env:TEMP\workbench.exe","$env:TEMP\inbox.exe","$env:TEMP\planner.exe","$env:TEMP\folio.exe","$env:TEMP\proof.exe","$env:TEMP\queue.exe","$env:TEMP\ink.exe" | Select-Object Name,Length
+          go build -trimpath -ldflags="-s -w" -o "$env:TEMP\flow.exe" ./examples/14-flow
+          Get-Item "$env:TEMP\hello.exe","$env:TEMP\imagekit.exe","$env:TEMP\sysmon.exe","$env:TEMP\menubar.exe","$env:TEMP\triage.exe","$env:TEMP\inventory.exe","$env:TEMP\workbench.exe","$env:TEMP\inbox.exe","$env:TEMP\planner.exe","$env:TEMP\folio.exe","$env:TEMP\proof.exe","$env:TEMP\queue.exe","$env:TEMP\ink.exe","$env:TEMP\flow.exe" | Select-Object Name,Length
           $sz = (Get-Item "$env:TEMP\hello.exe").Length
           Write-Host "windows hello size: ${sz}B"
           if ($sz -gt 2800000) { throw "hello.exe exceeds budget: $sz" }
-          foreach ($exe in @("hello.exe","triage.exe","inventory.exe","workbench.exe","inbox.exe","planner.exe","folio.exe","proof.exe","queue.exe","ink.exe")) {
+          foreach ($exe in @("hello.exe","triage.exe","inventory.exe","workbench.exe","inbox.exe","planner.exe","folio.exe","proof.exe","queue.exe","ink.exe","flow.exe")) {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = "$env:TEMP\$exe"
             $psi.Environment["TRIAGE_DEMO"] = "1"
@@ -182,6 +187,7 @@ jobs:
             $psi.Environment["PROOF_FILE"] = "$env:RUNNER_TEMP\covers.json"
             $psi.Environment["QUEUE_FILE"] = "$env:RUNNER_TEMP\schedule.json"
             $psi.Environment["INK_FILE"] = "$env:RUNNER_TEMP\report.json"
+            $psi.Environment["FLOW_FILE"] = "$env:RUNNER_TEMP\network.json"
             $psi.Arguments = "--bench"
             $psi.RedirectStandardInput = $true
             $psi.RedirectStandardOutput = $true
@@ -219,9 +225,9 @@ jobs:
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export GOOS=android GOARCH=arm64 CGO_ENABLED=1
           export CC="$SDK/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
-          go vet ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor
+          go vet ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./chart ./graph ./diagram ./nodeeditor
           mkdir -p "$RUNNER_TEMP/android-components"
-          go test -c -o "$RUNNER_TEMP/android-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./mobile
+          go test -c -o "$RUNNER_TEMP/android-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./chart ./graph ./diagram ./nodeeditor ./mobile
       - name: Build Android Hello APK (arm64-v8a)
         run: |
           bash examples/android-hello/build.sh

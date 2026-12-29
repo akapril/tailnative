@@ -24,6 +24,21 @@ CGO_ENABLED=0 go run ./examples/05-triage demo
 
 The CLI can preview a JSON plan and reject a saved review if the board or proposed result has changed. The window, CLI and [headless tests](examples/05-triage/ui_test.go) all use the [same Go actions](examples/05-triage/model.go). See the [review screen](docs/screenshots/triage-review.png), [CLI walkthrough](examples/05-triage/README.md) and [API examples](docs/actions.md).
 
+## Build a workflow with four linked views
+
+[Flow](examples/14-flow/) opens a publishing workflow. Move a card using its handle or select it and click **空位**. Select **文稿编辑**, choose **编辑下游连线** and then **插画绘制**. See the new dependency in the automatic diagram and compare the counts in **连接统计**. Choose **保存流程** to keep the result.
+
+```sh
+CGO_ENABLED=0 go run ./examples/14-flow
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/flow-diagram.png">
+  <img src="docs/screenshots/flow.png" alt="Flow with six native editing cards and seven arrows connecting a publishing workflow">
+</picture>
+
+[NodeEditor](docs/nodeeditor.md) keeps the manual positions. [Graph and Diagram](docs/graph.md) lay out the same network by relationship or dependency. [Chart](docs/chart.md) compares inbound and outbound connections. See the [relationship view](docs/screenshots/flow-graph.png) and [grouped bars](docs/screenshots/flow-chart.png).
+
 ## Edit a report and chart
 
 [Ink](examples/13-ink/) shows a [Markdown preview and a RichText summary](docs/richtext.md) next to a [native editor](docs/codeeditor.md). Change the heading, follow **编辑图表数据**, then change `36` to `99`. The [Canvas](docs/canvas.md) chart and daily mean update as you type. Switch to **高亮** for the Go token preview. Choose **保存简报** before closing to keep the report.

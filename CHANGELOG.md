@@ -5,6 +5,8 @@ All notable changes to TailNative are recorded here.
 ## Unreleased (targeting v0.4.0)
 
 ### Added
+- [Chart](docs/chart.md) draws multi-series lines and grouped bars with native category selection. [Graph and Diagram](docs/graph.md) route directed arrows around native nodes and provide relationship and dependency layouts.
+- [NodeEditor](docs/nodeeditor.md) adds grid placement, local drag and drop, edge edits and bounded undo history. [Flow](examples/14-flow/) shares selections, counts and a saved workflow across all four views.
 - [RichText and Markdown](docs/richtext.md) lay out native labels, styled runs and link buttons. [CodeEditor](docs/codeeditor.md) adds search, replacement, line operations, history and a separate Go token preview.
 - [Canvas](docs/canvas.md) draws lines, rectangles and ellipses with native APIs on five platforms. [Ink](examples/13-ink/) combines all four components in a desktop report editor with a live chart and conflict checks on save.
 - [CommandPalette and ShortcutManager](docs/commands.md) support searchable commands, scoped bindings, platform-specific modifier labels and a desktop editor that takes focus on opening.

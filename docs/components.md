@@ -51,6 +51,10 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | `widgets.Field` · `ui-field` | `label` | Place an input, select or other control in the default slot. The caller owns its ID and events. |
 | `widgets.Search` · `ui-search` | `on:change`, `on:submit`, `on:clear` | Bind `value` to the query. Return and the search button use the same submit handler. Read the current query from the model. |
 | `widgets.Pager` · `ui-pager` | `label`, `on:prev`, `on:next` | Set `prev-disabled` and `next-disabled` at page boundaries. The default slot precedes the page label. |
+| [`widgets.Chart()`](chart.md) · `ui-chart` | `id`, `on:select` | Bind `.Chart` to a chart view. The category buttons send a zero-based index. |
+| [`widgets.Graph()`](graph.md) · `ui-graph` | `id`, `on:select` | Bind `.Graph` to a graph view. Native buttons send stable node IDs. |
+| [`widgets.Diagram()`](graph.md) · `ui-diagram` | `id`, `on:select` | Bind `.Diagram` to a dependency layout. Selection highlights incoming and outgoing arrows. |
+| [`widgets.NodeEditor()`](nodeeditor.md) · `ui-node-editor` | `id`, `on:select`, `on:move`, `on:drop` | Bind `.Editor` to an editor view. Optional `on:dragover` previews a move. Use a distinct drop handler per board. |
 | [`widgets.RichText()`](richtext.md) · `ui-rich-text` | `id` | Bind `.Rich` to a measured view of styled runs. Optional `on:link` receives the target. |
 | [`widgets.Markdown()`](richtext.md) · `ui-markdown` | `id` | Bind `.Markdown` to the view from `markdown.Layout`. Omit `on:link` to disable links. |
 | [`widgets.CodeEditor()`](codeeditor.md) · `ui-code-editor` | `id`, `on:change`, `on:action`, `on:query`, `on:replacement`, `on:line` | Bind `.Editor` to `doc.View()` and refresh after edits. Allow 500 × 440 logical units. |

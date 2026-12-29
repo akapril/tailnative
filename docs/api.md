@@ -26,6 +26,17 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 
 Run `App.Run` on the macOS startup thread. If the program reads files or performs other blocking work first, use `runtime.LockOSThread()` in the executable's macOS `init` function, as in [Triage](../examples/05-triage/launch_darwin.go). Keeping this choice in the executable lets libraries and headless tests manage their own threads.
 
+### Charts and node diagrams
+
+All four widgets combine a [canvas](canvas.md) with native controls. [Flow](../examples/14-flow/) uses the same graph for manual positions, two automatic layouts and live counts.
+
+| API | Result |
+| --- | --- |
+| [`chart.Layout(spec)`](chart.md) | A `chart.View` for grouped bars or lines. Use `Selected: -1` to start without a selection. |
+| [`graph.Layout(network, width, height, selected)`](graph.md) | A `graph.View` with routed edges and native node buttons. `network.Path(from, to)` returns a shortest directed path. |
+| [`diagram.Layout(network, width, height, selected)`](graph.md) | A dependency layout in a `graph.View`. Cycles return `diagram.ErrCycle`. |
+| [`nodeeditor.New(document, columns, rows)`](nodeeditor.md) | A grid editor with node and edge operations, drag and drop, undo, redo and independent snapshots. |
+
 ### Documents, editing and drawing
 
 Register the definitions individually with `component.Library` or use `widgets.All()`. [Ink](../examples/13-ink/) combines the four widgets in one local report.
@@ -117,6 +128,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 
 | Tag | Notes |
 | --- | --- |
+| [`div type="stage"`](nodeeditor.md#native-placement) | Local `x` and `y` coordinates for direct children. An optional first canvas fills the background. |
 | `div`, `section` | Flex/grid container; supports `overflow-y-auto`, `on:scroll` and `on:click`. |
 | `h1`, `h2`, `h3`, `p`, `span`, `label` | Text & pill badges; supports `truncate`, `align`, `on:click`. |
 | `input` | Single-line text; `type="password"`, `placeholder`, `value`, `disabled`, `on:change`, `on:submit`. Desktop also supports `on:up`, `on:down`, `on:escape`. |
@@ -141,6 +153,10 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | --- | :---: | :---: | :---: | :---: | :---: |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
+| [Chart](chart.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a scaled renderer | Go protocol tests and UIKit build |
+| [Graph and Diagram](graph.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer | Go protocol tests and UIKit build |
+| [NodeEditor](nodeeditor.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer | Go protocol tests and UIKit build |
+| [Flow](../examples/14-flow/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [RichText and Markdown](richtext.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Go protocol tests | Go protocol tests and UIKit build |
 | [CodeEditor](codeeditor.md) | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Go protocol tests | Go protocol tests and UIKit build |
 | [Canvas](canvas.md) | Core Graphics and shape layers | GDI build | Cairo pixel tests under Xvfb (arm64) | Pixel 6a renderer pixel tests | UIKit build |

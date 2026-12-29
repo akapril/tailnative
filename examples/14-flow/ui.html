@@ -1,0 +1,79 @@
+<div class="bg-[#edf1f6] dark:bg-[#101622]">
+ <div class="h-17 px-6 flex-row items-center gap-3 bg-white dark:bg-[#1a2333]">
+  <div class="w-9 h-9 rounded-xl bg-[#3645aa] items-center justify-center gap-1">
+   <div class="flex-row w-5"><div class="w-3 h-1 rounded-sm bg-[#84ede1]"></div></div>
+   <div class="w-5 h-1 rounded-sm bg-white"></div>
+   <div class="flex-row w-5"><div class="flex-1"></div><div class="w-3 h-1 rounded-sm bg-[#84ede1]"></div></div>
+  </div>
+  <span class="text-2xl font-bold text-[#1d2948] dark:text-white">Flow</span>
+  <span class="w-35 text-sm text-slate-500 dark:text-slate-300">城市画报 · 制作流程</span>
+  <div class="flex-1"></div>
+  <div class="flex-row items-center gap-1 p-1 h-11 rounded-xl bg-[#edf1f8] dark:bg-[#111827]">
+   <button id="edit" value="edit" on:click="view" class="w-21 h-9 rounded-lg text-sm font-semibold {{if eq .Mode "edit"}}bg-[#3f4cb8] text-white{{else}}bg-[#edf1f8] text-slate-600 dark:bg-[#111827] dark:text-slate-300{{end}}">节点编排</button>
+   <button id="graph" value="graph" on:click="view" class="w-21 h-9 rounded-lg text-sm font-semibold {{if eq .Mode "graph"}}bg-[#3f4cb8] text-white{{else}}bg-[#edf1f8] text-slate-600 dark:bg-[#111827] dark:text-slate-300{{end}}">关系网络</button>
+   <button id="diagram" value="diagram" on:click="view" class="w-21 h-9 rounded-lg text-sm font-semibold {{if eq .Mode "diagram"}}bg-[#3f4cb8] text-white{{else}}bg-[#edf1f8] text-slate-600 dark:bg-[#111827] dark:text-slate-300{{end}}">流程图</button>
+   <button id="chart" value="chart" on:click="view" class="w-21 h-9 rounded-lg text-sm font-semibold {{if eq .Mode "chart"}}bg-[#3f4cb8] text-white{{else}}bg-[#edf1f8] text-slate-600 dark:bg-[#111827] dark:text-slate-300{{end}}">连接统计</button>
+  </div>
+  <div class="flex-1"></div>
+  <button id="undo" value="undo" on:click="action" disabled="{{.NoUndo}}" class="w-15 h-9 rounded-lg text-sm text-slate-700 bg-slate-100 dark:bg-slate-700 dark:text-slate-100">撤销</button>
+  <button id="redo" value="redo" on:click="action" disabled="{{.NoRedo}}" class="w-15 h-9 rounded-lg text-sm text-slate-700 bg-slate-100 dark:bg-slate-700 dark:text-slate-100">重做</button>
+  <button id="save" value="save" on:click="action" disabled="{{.Clean}}" class="w-24 h-9 rounded-lg font-semibold text-sm bg-[#3f4cb8] dark:bg-[#5362ce] text-white">保存流程</button>
+ </div>
+ <div class="flex-1 flex-row px-6 py-5 gap-5">
+  <div class="flex-1 h-full p-5 gap-3 rounded-2xl bg-white dark:bg-[#1a2333]">
+   <div class="h-10 flex-row items-center gap-3">
+    <span class="font-bold text-xl text-[#202e4e] dark:text-slate-100">{{.Title}}</span>
+    <span class="flex-1 text-sm text-slate-500 dark:text-slate-300">{{.Nodes}} 个节点　/　{{.Edges}} 条连接</span>
+    {{if eq .Mode "chart"}}<button id="kind" value="kind" on:click="action" class="w-25 h-9 text-sm rounded-lg text-[#354796] bg-[#e6ebff] dark:text-indigo-100 dark:bg-indigo-900">{{if .Line}}切换柱状{{else}}切换折线{{end}}</button>{{end}}
+    <button id="add" value="add" on:click="action" disabled="{{.Full}}" class="w-28 h-9 rounded-lg text-sm font-semibold text-[#116256] bg-[#d8f6ed] dark:bg-[#14544e] dark:text-[#95f3d8]">＋ 新增节点</button>
+   </div>
+   <div class="flex-1 items-center justify-center">
+   {{if .Problem}}
+    <span id="problem" class="text-center w-full h-10 text-sm text-slate-500 dark:text-slate-300">{{.Problem}}</span>
+   {{else if eq .Mode "edit"}}
+    <ui-node-editor id="board" on:select="pick" on:move="move" on:drop="drop" on:dragover="hover" empty-label="空位"/>
+   {{else if eq .Mode "graph"}}
+    <ui-graph id="network" on:select="pick"/>
+   {{else if eq .Mode "diagram"}}
+    <ui-diagram id="pipeline" on:select="pick"/>
+   {{else}}
+    <ui-chart id="counts" on:select="point"/>
+   {{end}}
+   </div>
+   <div class="h-11 flex-row items-center gap-2 px-3 rounded-lg {{if .Linking}}bg-[#d8f6ed] dark:bg-[#14544e]{{else}}bg-[#f1f4f9] dark:bg-[#232f43]{{end}}">
+    <div class="w-2 h-2 rounded-full bg-[#0dafa3]"></div>
+    <span id="hint" class="flex-1 text-sm truncate text-slate-600 dark:text-slate-200">{{.Hint}}</span>
+   </div>
+  </div>
+  <div class="w-70 h-full p-5 gap-3 rounded-2xl bg-white dark:bg-[#1a2333]">
+   <span class="h-6 font-semibold text-sm text-[#4354b8] dark:text-[#a5b4fc]">当前节点</span>
+   {{if .Selected}}
+   <span id="name" class="h-8 text-xl font-bold truncate text-[#202e4e] dark:text-slate-100">{{.Name}}</span>
+   <div class="h-9 flex-row items-center gap-2">
+    <input id="label" class="h-9 flex-1 rounded-lg px-2 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-white text-sm" value="{{.Draft}}" on:change="draft" on:submit="rename"/>
+    <button id="rename" value="rename" on:click="action" class="w-14 h-9 text-sm font-medium rounded-md bg-[#e6ebff] text-[#354796] dark:text-indigo-100 dark:bg-indigo-900">确定</button>
+   </div>
+   <button id="link" value="{{if .Pending}}cancel{{else}}link{{end}}" on:click="action" class="h-10 rounded-lg text-sm font-semibold bg-[#3f4cb8] dark:bg-[#5362ce] text-white">{{if .Pending}}取消改名{{else if .Linking}}取消连线{{else}}编辑下游连线{{end}}</button>
+   <div class="h-px bg-slate-200 dark:bg-slate-700"></div>
+   <div key="neighbours-{{.Selected}}" class="flex-1 gap-2 overflow-y-auto">
+    <span class="h-6 text-xs font-semibold text-slate-500 dark:text-slate-300">上游节点　{{.In}}</span>
+    {{range .Previous}}
+     <button id="in-{{.ID}}" key="in-{{.ID}}" value="{{.ID}}" on:click="pick" class="h-9 text-sm rounded-lg truncate bg-[#edf0ff] text-[#3b49a7] dark:bg-[#2d3965] dark:text-[#d0d7ff]">{{.Label}}</button>
+    {{end}}
+    <span class="h-6 text-xs font-semibold text-slate-500 dark:text-slate-300">下游节点　{{.Out}}</span>
+    {{range .Next}}
+     <button id="out-{{.ID}}" key="out-{{.ID}}" value="{{.ID}}" on:click="pick" class="h-9 text-sm rounded-lg truncate bg-[#dff6f0] text-[#136655] dark:bg-[#14544e] dark:text-[#a1f2e0]">{{.Label}}</button>
+    {{end}}
+   </div>
+   <button id="remove" value="remove" on:click="action" class="h-9 text-sm rounded-lg bg-rose-50 text-rose-600 dark:bg-rose-950 dark:text-rose-100">删除节点</button>
+   {{else}}
+    <span class="h-12 text-sm text-slate-500 dark:text-slate-300">新增节点后可在此处编辑。</span>
+   {{end}}
+  </div>
+ </div>
+ <div class="h-12 px-6 flex-row items-center gap-4 bg-white dark:bg-[#1a2333]">
+  <span class="text-sm font-medium text-[#3b49a7] dark:text-indigo-100">{{if .Pending}}名称待确认{{else if .Clean}}暂无更改{{else}}尚未保存{{end}}</span>
+  <span id="status" class="flex-1 text-sm truncate {{if .Alert}}text-rose-600 dark:text-rose-400{{else}}text-slate-500 dark:text-slate-300{{end}}">{{if .Status}}{{.Status}}{{else}}四个视图共享同一份流程，请在关闭前保存。{{end}}</span>
+  <span class="text-xs text-slate-500 dark:text-slate-300">本地文件　 /　 {{.Nodes}} / 12</span>
+ </div>
+</div>

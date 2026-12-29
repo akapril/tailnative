@@ -26,6 +26,14 @@ Key `RenderNode` fields:
 
 Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
 
+### Charts and node diagrams
+
+The [chart](chart.md), [graph, diagram](graph.md) and [node editor](nodeeditor.md) use existing layout coordinates, canvas values, button events and [local drag pairs](dragdrop.md). Compile the widgets before producing frames. The Go layout resolves local coordinates in a stage. The renderer receives the canvas first, followed by the foreground controls. Keep the widget ID and backdrop stable between snapshots.
+
+The chart needs at least 600 × 280 logical units. Each editor cell needs 176 × 88. Reserve a suitable landscape or tablet area and recompute the layouts when the viewport changes. A smaller graph may use a compact grid. Long presses and drag capture are host behaviors. Keep the empty-cell buttons available. [Protocol tests](../mobile/visualization_test.go) check selection, scene updates and stable IDs independently of device input.
+
+The Pixel 6a renderer check used a separate host with real Go frames in light and dark appearances. Graph, Diagram and NodeEditor ran in a 360 × 616 area. The host scaled a 600 × 320 Chart to fit the phone. Touch selection, moving a card and updating the plot retained native handles. Flow itself has a desktop layout.
+
 ### Documents and drawings
 
 Compile [RichText and Markdown](richtext.md) into native text and button nodes. Measure at the available content width, from 96 to 4096 logical units, and rebuild the view after width changes. Link targets travel as button values. Validate them before navigation. [CodeEditor](codeeditor.md) uses a multiline field, controls and a separate preview. Its default toolbar needs a 500 × 440 area. Use a wider layout or a custom toolbar on narrow screens.

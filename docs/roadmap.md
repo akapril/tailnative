@@ -52,6 +52,8 @@ Put logic, layout, and diffing in pure Go; borrow text measurement, native contr
 - [x] Use [TreeView and Tabs](navigation.md) in [Workbench](../examples/07-workbench/) with live filtering, independent drafts and per-document file conflict checks.
 - [x] Add [Dialog, Toast, Popover and ContextMenu](overlays.md) with shared placement, guarded actions and a [desktop inbox](../examples/08-inbox/).
 - [x] Deliver [DatePicker](datepicker.md), [ComboBox, AutoComplete and MultiSelect](choice.md) in [Planner](../examples/09-planner/) with paged results, desktop input bindings and local validation.
+- [x] Share a native stage and routed edges between [Graph and Diagram](graph.md) and [NodeEditor](nodeeditor.md). Connect them to live [Chart](chart.md) data in [Flow](../examples/14-flow/). Verify the workflow on macOS and Linux arm64 and test individual components on Pixel 6a.
+- [ ] Exercise Flow on Windows at multiple display scales and validate chart selection, node placement and drags on a physical iOS device.
 - [x] Edit a local report with [RichText and Markdown](richtext.md), [CodeEditor](codeeditor.md) and [Canvas](canvas.md) in [Ink](../examples/13-ink/). Verify the desktop editing and save workflow on macOS and Linux arm64, and Canvas pixels on Android.
 - [ ] Exercise drawing and editor input on Windows and iOS hardware. Verify compact editor layouts and IME composition on phones.
 - [x] Use [CommandPalette and ShortcutManager](commands.md) alongside [DragDrop and SortableList](dragdrop.md) in [Queue](../examples/12-queue/). Verify schedule edits, keyboard commands, undo and reopening on macOS and Linux arm64.
