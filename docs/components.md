@@ -43,7 +43,7 @@ func main() {
 }
 ```
 
-Use `widgets.All().Compile` for the full set. For smaller builds, register just the definitions you need in a `component.Library`. The table, form, tree and tab constructors each return a new definition with independent defaults. Treat the exported definitions as read-only. `widgets.All()` returns a fresh copy including the defaults maps. Register the compiler before opening any windows.
+Use `widgets.All().Compile` for the full set. For smaller builds, register just the definitions you need in a `component.Library`. The table, form, tree, tab and overlay constructors each return a new definition with independent defaults. Treat the exported definitions as read-only. `widgets.All()` returns a fresh copy including the defaults maps. Register the compiler before opening any windows.
 
 | Component | Required attributes | Children and behavior |
 | --- | --- | --- |
@@ -51,6 +51,10 @@ Use `widgets.All().Compile` for the full set. For smaller builds, register just 
 | `widgets.Field` · `ui-field` | `label` | Place an input, select or other control in the default slot. The caller owns its ID and events. |
 | `widgets.Search` · `ui-search` | `on:change`, `on:submit`, `on:clear` | Bind `value` to the query. Return and the search button use the same submit handler. Read the current query from the model. |
 | `widgets.Pager` · `ui-pager` | `label`, `on:prev`, `on:next` | Set `prev-disabled` and `next-disabled` at page boundaries. The default slot precedes the page label. |
+| [`widgets.Dialog()`](overlays.md#dialog) · `ui-dialog` | `id`, `title`, `on:cancel`, `on:confirm` | Blocks background controls. Use the default slot for the body and `disabled` for the confirm button. |
+| [`widgets.Toast()`](overlays.md#toast) · `ui-toast` | `id`, `message`, `on:close` | A bottom notification with an optional action slot. |
+| [`widgets.Popover()`](overlays.md#popover) · `ui-popover` | `id`, `anchor`, `title`, `on:close` | Place controls in the default slot beside an anchor. |
+| [`widgets.ContextMenu()`](overlays.md#contextmenu) · `ui-context-menu` | `id`, `anchor`, `title`, `on:select`, `on:close` | Uses `.Items` or the path in `items`. The selection event carries an action ID. |
 | [`widgets.TreeView()`](navigation.md#treeview) · `ui-tree-view` | `id`, `on:toggle`, `on:select`, `on:prev`, `on:next` | Bind a `treeview.View` at `.Tree` or specify another field path with `data`. The slot precedes the page controls. |
 | [`widgets.Tabs()`](navigation.md#tabs) · `ui-tabs` | `id`, `on:change`, `on:close`, `on:prev`, `on:next` | Bind a `tabs.View` at `.Tabs` or specify another path. The slot follows the strip. The app renders the active panel. |
 | [`widgets.DataTable()`](datatable.md) · `ui-data-table` | `id`, `on:sort`, `on:toggle`, `on:all`, `on:open`, `on:prev`, `on:next` | Set `data` to the path of a `datatable.View` (default `.Table`). The default slot sits on the left of the footer. The `navigation` slot sits beside the page controls. |

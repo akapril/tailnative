@@ -18,8 +18,11 @@ Key `RenderNode` fields:
 | `bg`, `bd`, `c` | `uint32` | Background, border, and foreground ARGB colors. |
 | `bw`, `r`, `fs`, `fw`, `al` | number | Border width, corner radius, font size, font weight, alignment. |
 | `mo`, `sy`, `wr`, `tr`, `hop`, `opac` | bool / num | Monospace, vertical scroll, wrap, truncate, opacity. |
-| `ev` | `map[string]string` | Event bindings (`click`, `change`, `submit`, `toggle`). |
+| `ov` | `string` | Optional [panel kind](overlays.md) on a root child. One of `dialog`, `toast`, `popover` or `menu`. Go resolves its frame. Android uses it for stacking and hit testing. |
+| `ev` | `map[string]string` | Event bindings (`click`, `contextmenu`, `change`, `submit`, `toggle`). |
 | `ch` | `[]RenderNode` | Visible children (hidden nodes are stripped). |
+
+Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
 
 ## 2. Android (`mobile/android/TailNativeView.java`)
 
