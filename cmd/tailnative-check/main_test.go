@@ -205,3 +205,18 @@ func TestDefaultTargetsInApplications(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionalDragFeedback(t *testing.T) {
+	handlers := map[string]bool{"place": true}
+	for i, src := range []string{
+		`<ui-drag-handle id="s" value="row" on:drop="place"/>`,
+		`<ui-drag-handle id="s" value="row" on:drop="place" on:dragover="typo"/>`,
+		`<div type="drag-source" on:drop=""/>`,
+		`<button on:dragover="">bad</button>`,
+	} {
+		got := checkTemplate("source.html", src, handlers)
+		if (i == 0) != (len(got) == 0) {
+			t.Fatalf("%d: %+v", i, got)
+		}
+	}
+}

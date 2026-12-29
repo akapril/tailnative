@@ -263,6 +263,10 @@ func checkTemplate(file, src string, handlers map[string]bool, defs ...component
 			out = append(out, finding{file: file, msg: fmt.Sprintf("unsupported tag <%s>", n.Tag)})
 		}
 		for ev, name := range n.Events {
+			// DragHandle and SortableList can omit hover feedback entirely.
+			if ev == "dragover" && name == "" && n.Tag == "div" && n.Type == "drag-source" {
+				continue
+			}
 			if strings.TrimSpace(name) == "" {
 				out = append(out, finding{file: file, msg: fmt.Sprintf("empty handler for on:%s on <%s>", ev, n.Tag)})
 				continue
