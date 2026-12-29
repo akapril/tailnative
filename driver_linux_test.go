@@ -540,3 +540,143 @@ func TestGTKScrollDisabledBinding(t *testing.T) {
 		t.Fatalf("disabled scroll sensitivity: %v", enabled)
 	}
 }
+
+func TestGTKDividerGesture(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var x, y float64
+	var button uint32 = 1
+	var state uint32 = 1 << 8
+	gtk = &gtkLib{
+		eventGetButton:     func(_ *gdkEvent, out *uint32) int32 { *out = button; return 1 },
+		eventGetRootCoords: func(_ *gdkEvent, px, py *float64) int32 { *px, *py = x, y; return 1 },
+		eventGetState:      func(_ *gdkEvent, out *uint32) int32 { *out = state; return 1 },
+	}
+	n := &Node{Tag: "div", Type: "split-x", X: 160, Y: 72, Events: map[string]string{"drag": "resize"}}
+	ref := &gtkWidgetRef{rid: 5, node: n, events: n.Events}
+	var got string
+	h := &gtkHost{refs: map[uintptr]*gtkWidgetRef{5: ref}, host: New("test", 360, 440).On("resize", func(e Event) { got += e.Value + " " })}
+	step := func(typ int32) bool { return h.dividerEvent(5, &gdkEvent{typ: typ}) }
+	const press, motion, release, broken = 4, 3, 7, 35
+	x, y = 310, 85
+	button = 3
+	if step(press) || step(motion) {
+		t.Fatal("right click started a drag")
+	}
+	button = 1
+	if !step(press) {
+		t.Fatal("left click should start drag")
+	}
+	x, y = 365, 95
+	step(motion)
+	n.X = 204 // Clamped by the application while dragging.
+	x = 368
+	step(motion)
+	step(release)
+	x = 455
+	if step(motion) || got != "215 218 " {
+		t.Fatalf("x drag %q", got)
+	}
+	n.Type = "split-y"
+	step(press)
+	y = 12
+	step(release)
+	if got != "215 218 0 " {
+		t.Fatalf("y drag %q", got)
+	}
+	for _, cancel := range []func(){
+		func() { step(broken) },
+		func() { state = 0; step(motion); state = 1 << 8 },
+		func() { n.Disabled = true },
+		func() { delete(h.refs, 5) },
+		func() { n.Type = "split-x" },
+	} {
+		step(press)
+		cancel()
+		y += 20
+		step(release)
+		h.refs[5], n.Disabled, n.Type = ref, false, "split-y"
+		if h.drag.rid != 0 || got != "215 218 0 " {
+			t.Fatalf("stale gesture %q", got)
+		}
+	}
+}
+
+func TestGTKDividerInputWindow(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var above, signals int
+	gtk = &gtkLib{
+		fixedNew: func() uintptr { return 5 }, eventBoxNew: func() uintptr { return 6 },
+		eventBoxSetAboveChild: func(w uintptr, b int32) {
+			if w != 6 || b != 1 {
+				t.Fatal("drag handle behind decoration")
+			}
+			above++
+		},
+		widgetAddEvents: func(_ uintptr, _ int32) {},
+		containerAdd: func(w, c uintptr) {
+			if w != 6 || c != 5 {
+				t.Fatal("wrapper")
+			}
+		},
+		signalConnectData: func(_ uintptr, s string, cb, data, _ uintptr, _ uint32) uint64 {
+			if cb == 23 && data == 1 {
+				signals++
+			}
+			return 1
+		},
+		widgetSetSizeRequest: func(uintptr, int32, int32) {},
+		fixedPut:             func(uintptr, uintptr, int32, int32) {},
+	}
+	h := &gtkHost{cbDivider: 23, nextRef: 1, refs: map[uintptr]*gtkWidgetRef{}}
+	h.mountTree(2, &Node{Tag: "div", Type: "split-x", Events: map[string]string{"drag": "resize"}}, &h.mainRefs)
+	if above != 1 || signals < 4 || h.refs[1].widget != 6 {
+		t.Fatalf("above=%d signals=%d", above, signals)
+	}
+}
+
+func TestGTKSplitCursorFollowsBinding(t *testing.T) {
+	prev := gtk
+	t.Cleanup(func() { gtk = prev })
+	var current uintptr
+	var released int
+	gtk = &gtkLib{
+		widgetGetWindow:  func(w uintptr) uintptr { return 33 },
+		widgetGetDisplay: func(w uintptr) uintptr { return 88 },
+		cursorForDisplay: func(d uintptr, kind int32) uintptr {
+			if d != 88 {
+				t.Fatal("wrong display")
+			}
+			return uintptr(kind)
+		},
+		windowSetCursor: func(win, cursor uintptr) {
+			if win != 33 {
+				t.Fatal("wrong target")
+			}
+			current = cursor
+		},
+		objectUnref: func(obj uintptr) {
+			if obj != current || obj == 0 {
+				t.Fatal("wrong unref")
+			}
+			released++
+		},
+	}
+	n := &Node{Tag: "div", Type: "split-x", Events: map[string]string{"drag": "resize"}}
+	r := &gtkWidgetRef{node: n}
+	setGTKSplitCursor(r)
+	if current != 108 {
+		t.Fatal("horizontal cursor")
+	}
+	n.Type = "split-y"
+	setGTKSplitCursor(r)
+	if current != 116 {
+		t.Fatal("vertical cursor")
+	}
+	n.Disabled = true
+	setGTKSplitCursor(r)
+	if current != 0 || released != 2 {
+		t.Fatal("disabled cursor or leak")
+	}
+}

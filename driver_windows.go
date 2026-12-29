@@ -44,6 +44,11 @@ var (
 	procSendMessageW          = modUser32.NewProc("SendMessageW")
 	procDefWindowProcW        = modUser32.NewProc("DefWindowProcW")
 	procLoadCursorW           = modUser32.NewProc("LoadCursorW")
+	procSetCursor             = modUser32.NewProc("SetCursor")
+	procGetCursorPos          = modUser32.NewProc("GetCursorPos")
+	procSetCapture            = modUser32.NewProc("SetCapture")
+	procGetCapture            = modUser32.NewProc("GetCapture")
+	procReleaseCapture        = modUser32.NewProc("ReleaseCapture")
 	procSetWindowTextW        = modUser32.NewProc("SetWindowTextW")
 	procGetWindowTextLengthW  = modUser32.NewProc("GetWindowTextLengthW")
 	procGetWindowTextW        = modUser32.NewProc("GetWindowTextW")
@@ -134,7 +139,12 @@ const (
 	wmMouseWheel     = 0x020A
 	wmKeyDown        = 0x0100
 	wmSysKeyDown     = 0x0104
+	wmSetCursor      = 0x0020
+	wmCancelMode     = 0x001F
+	wmMouseMove      = 0x0200
+	wmLButtonDown    = 0x0201
 	wmLButtonUp      = 0x0202
+	wmCaptureChanged = 0x0215
 	wmCtlColorEdit   = 0x0133
 	wmCtlColorList   = 0x0134
 	wmCtlColorBtn    = 0x0135
@@ -220,6 +230,8 @@ const (
 	swpNoActivate   = 0x0010
 	cwUseDefault    = 0x80000000
 	idcArrow        = 32512
+	idcSizeWE       = 32644
+	idcSizeNS       = 32645
 	colorWindow     = 5
 	transparentMode = 1
 	psSolid         = 0
@@ -449,6 +461,7 @@ type winHost struct {
 	bitmapCache map[string]winCachedBitmap
 	gdipToken   uintptr
 	editSeq     int
+	drag        winSplitDrag
 }
 
 var activeWinHost *winHost
@@ -891,6 +904,9 @@ func (h *winHost) clearBitmaps() {
 
 func (h *winHost) clearControls(list []*winControl) {
 	for _, c := range list {
+		if h.drag.control == c {
+			h.releaseSplit()
+		}
 		delete(h.byHwnd, c.hwnd)
 		delete(h.byID, c.id)
 		if c.nodeID > 0 {
@@ -938,6 +954,9 @@ func (h *winHost) detachRemoved(ops []PatchOp, root *ReconciledNode) []uintptr {
 			live = append(live, c)
 			continue
 		}
+		if h.drag.control == c {
+			h.releaseSplit()
+		}
 		delete(h.byNodeID, c.nodeID)
 		if h.byHwnd[c.hwnd] == c {
 			delete(h.byHwnd, c.hwnd)
@@ -956,6 +975,9 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 	c.node = n
 	c.events = n.Events
 	c.boxStyle = n.Style
+	if h.drag.control == c && (splitAxis(n) != h.drag.axis || c.events["drag"] != h.drag.name) {
+		h.releaseSplit()
+	}
 
 	c.textRGB = h.textColor(n.Style)
 	if n.Style.Bg.Set && n.Style.Bg.A > 0.01 {
@@ -1955,6 +1977,72 @@ func (h *winHost) deliverScroll(hwnd uintptr) {
 	}
 }
 
+type winSplitDrag struct {
+	control          *winControl
+	axis, name, last string
+	origin           float64
+	start            int32
+}
+
+// A grip may have a child HWND that paints the decorative line.
+func (h *winHost) splitTarget(hwnd uintptr) *winControl {
+	for c := h.byHwnd[hwnd]; c != nil; c = c.parent {
+		if splitAxis(c.node) != "" {
+			return c
+		}
+	}
+	return nil
+}
+
+func (h *winHost) startSplit(c *winControl, pos winPoint) {
+	axis := splitAxis(c.node)
+	origin, start := c.node.X, pos.x
+	if axis == "y" {
+		origin, start = c.node.Y, pos.y
+	}
+	h.drag = winSplitDrag{control: c, axis: axis, name: c.events["drag"], origin: origin, start: start, last: dragValue(origin, 0)}
+}
+
+func (h *winHost) moveSplit(pos winPoint) {
+	d := &h.drag
+	c := d.control
+	if c == nil || h.inAction || h.byHwnd[c.hwnd] != c || splitAxis(c.node) != d.axis || c.events["drag"] != d.name {
+		return
+	}
+	screen := pos.x
+	if d.axis == "y" {
+		screen = pos.y
+	}
+	value := dragValue(d.origin, (float64(screen)-float64(d.start))*96/float64(h.dpi))
+	if d.last == value {
+		return
+	}
+	d.last = value
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	if h.host.emitEvent(d.name, Event{Name: d.name, Value: value}) {
+		_ = h.rerender()
+	}
+}
+
+func (h *winHost) releaseSplit() {
+	c := h.drag.control
+	if c == nil {
+		return
+	}
+	h.drag = winSplitDrag{}
+	// Capture may have been transferred to a menu or another control.
+	if owner, _, _ := procGetCapture.Call(); owner == c.hwnd {
+		procReleaseCapture.Call()
+	}
+}
+
+func winCursorPosition() (winPoint, bool) {
+	var p winPoint
+	ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
+	return p, ok != 0
+}
+
 func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	h := activeWinHost
 	if h == nil {
@@ -1962,7 +2050,47 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return r
 	}
 	switch msg {
+	case wmSetCursor:
+		if c := h.splitTarget(hwnd); c != nil {
+			cursor := uintptr(idcSizeWE)
+			if splitAxis(c.node) == "y" {
+				cursor = idcSizeNS
+			}
+			if handle, _, _ := procLoadCursorW.Call(0, cursor); handle != 0 {
+				procSetCursor.Call(handle)
+				return 1
+			}
+		}
+	case wmLButtonDown:
+		if c := h.splitTarget(hwnd); c != nil && !h.inAction {
+			if pos, ok := winCursorPosition(); ok {
+				procSetCapture.Call(c.hwnd)
+				if owner, _, _ := procGetCapture.Call(); owner == c.hwnd {
+					h.startSplit(c, pos)
+				}
+			}
+			return 0
+		}
+	case wmMouseMove:
+		if c := h.drag.control; c != nil && c.hwnd == hwnd {
+			const mkLButton = 1
+			if wParam&mkLButton == 0 {
+				h.releaseSplit()
+			} else if pos, ok := winCursorPosition(); ok {
+				h.moveSplit(pos)
+			}
+			return 0
+		}
+	case wmCaptureChanged:
+		if c := h.drag.control; c != nil && c.hwnd == hwnd {
+			h.drag = winSplitDrag{}
+		}
+	case wmCancelMode:
+		h.releaseSplit()
 	case wmActivateApp:
+		if wParam == 0 {
+			h.releaseSplit()
+		}
 		// Windows broadcasts to each top-level window on the UI thread.
 		if hwnd == h.mainHwnd && !h.closed {
 			h.life.setActive(h.host, wParam != 0)
@@ -2101,6 +2229,13 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return 1
 		}
 	case wmLButtonUp:
+		if c := h.drag.control; c != nil && c.hwnd == hwnd {
+			if pos, ok := winCursorPosition(); ok {
+				h.moveSplit(pos)
+			}
+			h.releaseSplit()
+			return 0
+		}
 		if c, ok := h.byHwnd[hwnd]; ok && !c.node.Disabled && !h.inAction {
 			if name, exists := c.events["click"]; exists && name != "" {
 				h.inAction = true
@@ -2274,6 +2409,9 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		if c := h.drag.control; c != nil && c.hwnd == hwnd {
+			h.releaseSplit()
+		}
 		if hwnd == h.mainHwnd {
 			h.closed = true
 			procPostQuitMessage.Call(0)

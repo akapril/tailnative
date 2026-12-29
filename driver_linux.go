@@ -74,6 +74,11 @@ type gtkLib struct {
 	eventGetButton func(event *gdkEvent, button *uint32) int32
 	windowRaise    func(window uintptr)
 
+	eventGetRootCoords func(event *gdkEvent, x, y *float64) int32
+	eventGetState      func(event *gdkEvent, state *uint32) int32
+	cursorForDisplay   func(display uintptr, kind int32) uintptr
+	windowSetCursor    func(window, cursor uintptr)
+
 	// GTK
 	initCheck              func(argc *int32, argv ***byte) int32
 	main                   func()
@@ -102,6 +107,8 @@ type gtkLib struct {
 	boxNew                 func(orient int32, spacing int32) uintptr
 	boxPackStart           func(box, child uintptr, expand, fill int32, pad uint32)
 	eventBoxNew            func() uintptr
+	eventBoxSetAboveChild  func(w uintptr, above int32)
+	widgetGetDisplay       func(w uintptr) uintptr
 	fixedNew               func() uintptr
 	fixedPut               func(fixed, widget uintptr, x, y int32)
 	fixedMove              func(fixed, widget uintptr, x, y int32)
@@ -220,6 +227,10 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.keyvalName, gdkH, "gdk_keyval_name")
 		purego.RegisterLibFunc(&g.eventGetButton, gdkH, "gdk_event_get_button")
 		purego.RegisterLibFunc(&g.windowRaise, gdkH, "gdk_window_raise")
+		purego.RegisterLibFunc(&g.eventGetRootCoords, gdkH, "gdk_event_get_root_coords")
+		purego.RegisterLibFunc(&g.eventGetState, gdkH, "gdk_event_get_state")
+		purego.RegisterLibFunc(&g.cursorForDisplay, gdkH, "gdk_cursor_new_for_display")
+		purego.RegisterLibFunc(&g.windowSetCursor, gdkH, "gdk_window_set_cursor")
 
 		purego.RegisterLibFunc(&g.initCheck, gtkH, "gtk_init_check")
 		purego.RegisterLibFunc(&g.main, gtkH, "gtk_main")
@@ -248,6 +259,8 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.boxNew, gtkH, "gtk_box_new")
 		purego.RegisterLibFunc(&g.boxPackStart, gtkH, "gtk_box_pack_start")
 		purego.RegisterLibFunc(&g.eventBoxNew, gtkH, "gtk_event_box_new")
+		purego.RegisterLibFunc(&g.eventBoxSetAboveChild, gtkH, "gtk_event_box_set_above_child")
+		purego.RegisterLibFunc(&g.widgetGetDisplay, gtkH, "gtk_widget_get_display")
 		purego.RegisterLibFunc(&g.fixedNew, gtkH, "gtk_fixed_new")
 		purego.RegisterLibFunc(&g.fixedPut, gtkH, "gtk_fixed_put")
 		purego.RegisterLibFunc(&g.fixedMove, gtkH, "gtk_fixed_move")
@@ -434,6 +447,9 @@ type gtkHost struct {
 
 	cbScroll     uintptr
 	cbScrollIdle uintptr
+	cbDivider    uintptr
+	cbCursor     uintptr
+	drag         gtkSplitDrag
 }
 
 var activeGtkHost *gtkHost
@@ -729,7 +745,116 @@ func (h *gtkHost) entryAction(ref *gtkWidgetRef, action string) bool {
 	return true
 }
 
+type gtkSplitDrag struct {
+	rid              uintptr
+	axis, name, last string
+	origin, start    float64
+}
+
+// GDK's implicit button grab continues delivering motion outside the grip.
+// Root coordinates stay stable as the grip moves under the pointer.
+func (h *gtkHost) dividerEvent(rid uintptr, ev *gdkEvent) bool {
+	const (
+		motion     = 3
+		press      = 4
+		release    = 7
+		grabBroken = 35
+		button1    = 1 << 8
+	)
+	ref := h.refs[rid]
+	d := &h.drag
+	if ev.typ != press && d.rid != rid {
+		return false
+	}
+	if ev.typ == grabBroken || ref == nil || splitAxis(ref.node) == "" || h.inAction {
+		if d.rid == rid {
+			*d = gtkSplitDrag{}
+		}
+		return false
+	}
+	if ev.typ == motion {
+		var state uint32
+		if gtk.eventGetState(ev, &state) == 0 || state&button1 == 0 {
+			*d = gtkSplitDrag{}
+			return false
+		}
+	} else {
+		var button uint32
+		if (ev.typ != press && ev.typ != release) || gtk.eventGetButton(ev, &button) == 0 || button != 1 {
+			return false
+		}
+	}
+	var x, y float64
+	if gtk.eventGetRootCoords(ev, &x, &y) == 0 {
+		*d = gtkSplitDrag{}
+		return false
+	}
+	axis, name := splitAxis(ref.node), ref.events["drag"]
+	origin, pos := ref.node.X, x
+	if axis == "y" {
+		origin, pos = ref.node.Y, y
+	}
+	if ev.typ == press {
+		*d = gtkSplitDrag{rid: rid, axis: axis, name: name, origin: origin, start: pos, last: dragValue(origin, 0)}
+		return true
+	}
+	if axis != d.axis || name != d.name {
+		*d = gtkSplitDrag{}
+		return false
+	}
+	value, last := dragValue(d.origin, pos-d.start), d.last
+	d.last = value
+	if ev.typ == release {
+		*d = gtkSplitDrag{}
+	}
+	if value != last {
+		h.inAction = true
+		defer func() { h.inAction = false }()
+		if h.host.emitEvent(name, Event{Name: name, Value: value}) {
+			_ = h.rerender()
+		}
+	}
+	return true
+}
+
+func setGTKSplitCursor(ref *gtkWidgetRef) {
+	if ref == nil {
+		return
+	}
+	win := gtk.widgetGetWindow(ref.widget)
+	if win == 0 {
+		return
+	}
+	axis := splitAxis(ref.node)
+	if axis == "" {
+		gtk.windowSetCursor(win, 0)
+		return
+	}
+	// GDK_SB_H_DOUBLE_ARROW and GDK_SB_V_DOUBLE_ARROW also work on X11
+	// systems without a named cursor theme.
+	kind := int32(108)
+	if axis == "y" {
+		kind = 116
+	}
+	cursor := gtk.cursorForDisplay(gtk.widgetGetDisplay(ref.widget), kind)
+	gtk.windowSetCursor(win, cursor)
+	if cursor != 0 {
+		gtk.objectUnref(cursor)
+	}
+}
+
 func (h *gtkHost) initCallbacks() {
+	h.cbDivider = purego.NewCallback(func(widget uintptr, event *gdkEvent, rid uintptr) int32 {
+		if activeGtkHost != nil && event != nil && activeGtkHost.dividerEvent(rid, event) {
+			return 1
+		}
+		return 0
+	})
+	h.cbCursor = purego.NewCallback(func(widget, rid uintptr) {
+		if activeGtkHost != nil {
+			setGTKSplitCursor(activeGtkHost.refs[rid])
+		}
+	})
 	h.cbDraw = purego.NewCallback(func(w, cr, data uintptr) int32 {
 		var a gtkAllocation
 		gtk.widgetGetAllocation(w, &a)
@@ -1115,6 +1240,9 @@ func (h *gtkHost) allocRef(ref *gtkWidgetRef, owner *[]uintptr) uintptr {
 
 func (h *gtkHost) dropRefs(ids *[]uintptr) {
 	for _, id := range *ids {
+		if h.drag.rid == id {
+			h.drag = gtkSplitDrag{}
+		}
 		delete(h.refs, id)
 	}
 	*ids = nil
@@ -1274,6 +1402,17 @@ func (h *gtkHost) patchGtkRef(ref *gtkWidgetRef, n *Node) {
 	ref.node = n
 	ref.events = n.Events
 
+	if splitHandle(n) && !n.Style.ScrollY && (splitAxis(old) != splitAxis(n) || old.Events["drag"] != n.Events["drag"]) {
+		if h.drag.rid == ref.rid {
+			h.drag = gtkSplitDrag{}
+		}
+		var above int32
+		if splitAxis(n) != "" {
+			above = 1
+		}
+		gtk.eventBoxSetAboveChild(ref.widget, above)
+		setGTKSplitCursor(ref)
+	}
 	if n.Style.ScrollY && ref.container != 0 && old.Disabled != n.Disabled {
 		if n.Disabled {
 			gtk.widgetSetSensitive(ref.widget, 0)
@@ -1438,6 +1577,9 @@ func (h *gtkHost) detachRemoved(ops []PatchOp, root *ReconciledNode) []uintptr {
 			continue
 		}
 		delete(h.byNodeID, ref.nodeID)
+		if h.drag.rid == id {
+			h.drag = gtkSplitDrag{}
+		}
 		delete(h.refs, id)
 	}
 	h.mainRefs = live
@@ -1751,9 +1893,20 @@ func (h *gtkHost) mountNode(parent uintptr, n *Node, rn *ReconciledNode, owner *
 			}
 			// An overlay needs its own GDK window, even without an action.
 			// Otherwise clicks on its background reach the controls below.
-			if n.Overlay != "" || n.Events["click"] != "" {
+			if n.Overlay != "" || n.Events["click"] != "" || splitHandle(n) {
 				eb := gtk.eventBoxNew()
 				gtk.containerAdd(eb, f)
+				if splitHandle(n) {
+					if splitAxis(n) != "" {
+						gtk.eventBoxSetAboveChild(eb, 1)
+					}
+					// Pointer motion, button press and release.
+					gtk.widgetAddEvents(eb, 1<<2|1<<8|1<<9)
+					for _, signal := range []string{"button-press-event", "motion-notify-event", "button-release-event", "grab-broken-event"} {
+						gtk.signalConnectData(eb, signal, h.cbDivider, rid, 0, 0)
+					}
+					gtk.signalConnectData(eb, "realize", h.cbCursor, rid, 0, 0)
+				}
 				gtk.signalConnectData(eb, "button-press-event", h.cbPress, rid, 0, 0)
 				w = eb
 			} else {

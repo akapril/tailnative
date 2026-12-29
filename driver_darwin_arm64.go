@@ -20,6 +20,7 @@ import (
 type id = objc.ID
 type sel = objc.SEL
 type rect struct{ x, y, w, h float64 }
+type nsPoint struct{ x, y float64 }
 type nsSize struct{ w, h float64 }
 
 var selector = objc.RegisterName
@@ -71,32 +72,36 @@ type subWindow struct {
 }
 
 type darwinHost struct {
-	app           id
-	life          hostLifecycle
-	themePending  bool
-	win           id
-	content       id
-	fxView        id
-	statusItem    id
-	popover       id
-	target        id
-	flippedClass  id
-	contextButton id
-	wakeEvent     id
-	dark          bool
-	width, height float64
-	root          *Node
-	tree          *widgetBinding
-	byView        map[id]*widgetBinding
-	byClip        map[id]*widgetBinding
-	subWins       []*subWindow
-	inAction      bool
-	scrollPending bool
-	closed        bool
-	menuActions   []func()
-	host          hostController
-	cfg           windowConfig
-	mainThread    func() int32
+	app                   id
+	life                  hostLifecycle
+	themePending          bool
+	win                   id
+	content               id
+	fxView                id
+	statusItem            id
+	popover               id
+	target                id
+	flippedClass          id
+	dividerClass          id
+	dragged               *widgetBinding
+	dragStart, dragOrigin float64
+	dragLast              string
+	contextButton         id
+	wakeEvent             id
+	dark                  bool
+	width, height         float64
+	root                  *Node
+	tree                  *widgetBinding
+	byView                map[id]*widgetBinding
+	byClip                map[id]*widgetBinding
+	subWins               []*subWindow
+	inAction              bool
+	scrollPending         bool
+	closed                bool
+	menuActions           []func()
+	host                  hostController
+	cfg                   windowConfig
+	mainThread            func() int32
 }
 
 type darwinDriver struct{}
@@ -258,6 +263,9 @@ func (h *darwinHost) initAppKit() error {
 
 	fc, err := objc.RegisterClass("TailNativeFlippedView", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
 		{Cmd: selector("isFlipped"), Fn: func(self id, cmd sel) bool { return true }},
+		{Cmd: selector("acceptsFirstMouse:"), Fn: func(self id, cmd sel, ev id) bool {
+			return activeHost.acceptsDividerMouse(send(self, "superview"))
+		}},
 		{Cmd: selector("viewDidChangeEffectiveAppearance"), Fn: func(self id, cmd sel) {
 			self.SendSuper(cmd)
 			// AppKit is walking the view hierarchy. Defer any remount until
@@ -283,6 +291,39 @@ func (h *darwinHost) initAppKit() error {
 		return err
 	}
 	h.flippedClass = id(fc)
+	divider, err := objc.RegisterClass("TailNativeDivider", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
+		{Cmd: selector("isFlipped"), Fn: func(self id, cmd sel) bool { return true }},
+		{Cmd: selector("acceptsFirstMouse:"), Fn: func(self id, cmd sel, ev id) bool {
+			return activeHost.acceptsDividerMouse(self)
+		}},
+		{Cmd: selector("resetCursorRects"), Fn: func(self id, cmd sel) {
+			host := activeHost
+			if host == nil {
+				return
+			}
+			b := host.byView[self]
+			if b == nil {
+				return
+			}
+			cursor := ""
+			switch splitAxis(b.node) {
+			case "x":
+				cursor = "resizeLeftRightCursor"
+			case "y":
+				cursor = "resizeUpDownCursor"
+			default:
+				return
+			}
+			send(self, "addCursorRect:cursor:", objc.Send[rect](self, selector("bounds")), send(class("NSCursor"), cursor))
+		}},
+		{Cmd: selector("mouseDown:"), Fn: dividerMouse},
+		{Cmd: selector("mouseDragged:"), Fn: dividerMouse},
+		{Cmd: selector("mouseUp:"), Fn: dividerMouse},
+	})
+	if err != nil {
+		return err
+	}
+	h.dividerClass = id(divider)
 
 	// Use AppKit hit testing, including buttons in scroll views and secondary
 	// windows. Ordinary buttons keep their original NSButton behavior.
@@ -958,6 +999,61 @@ func (h *darwinHost) handleResize() {
 	}
 }
 
+// The grip is a flipped child view. AppKit asks the hit view whether the
+// first click in an inactive window can start a drag, even on the grip.
+func (h *darwinHost) acceptsDividerMouse(view id) bool {
+	if h == nil {
+		return false
+	}
+	b := h.byView[view]
+	return b != nil && splitAxis(b.node) != ""
+}
+
+// AppKit delivers a drag sequence to the original hit view. Use window
+// coordinates throughout, since the divider itself moves on every patch.
+func dividerMouse(self id, cmd sel, ev id) {
+	h := activeHost
+	if h == nil || ev == 0 {
+		return
+	}
+	b := h.byView[self]
+	if b == nil || h.inAction {
+		return
+	}
+	axis := splitAxis(b.node)
+	if axis == "" {
+		h.dragged = nil
+		return
+	}
+	pt := objc.Send[nsPoint](ev, selector("locationInWindow"))
+	coord, origin := pt.x, b.node.X
+	if axis == "y" {
+		coord, origin = -pt.y, b.node.Y
+	}
+	if cmd == selector("mouseDown:") {
+		h.dragged, h.dragStart, h.dragOrigin = b, coord, origin
+		h.dragLast = dragValue(origin, 0)
+		return
+	}
+	if h.dragged != b {
+		return
+	}
+	if cmd == selector("mouseUp:") {
+		h.dragged = nil
+	}
+	val := dragValue(h.dragOrigin, coord-h.dragStart)
+	if val == h.dragLast {
+		return
+	}
+	h.dragLast = val
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	name := b.events["drag"]
+	if h.host.emitEvent(name, Event{Name: name, Value: val}) {
+		_ = h.rerender(false)
+	}
+}
+
 func (h *darwinHost) handleAction(sender id, buttonEvent string) {
 	b, ok := h.byView[sender]
 	if !ok || h.inAction || b.node.Disabled || b.node.Style.Hidden {
@@ -1218,7 +1314,7 @@ func canPatch(b *widgetBinding, n *Node) bool {
 	if b == nil {
 		return false
 	}
-	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Overlay != n.Overlay || b.node.Style.ScrollY != n.Style.ScrollY {
+	if b.node.Tag != n.Tag || b.node.ID != n.ID || b.node.Key != n.Key || b.node.Overlay != n.Overlay || b.node.Style.ScrollY != n.Style.ScrollY || splitHandle(b.node) != splitHandle(n) {
 		return false
 	}
 	// These styles change the native control or its wrapper.
@@ -1273,6 +1369,12 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 	b.dark = h.dark
 	b.node = n
 	b.events = n.Events
+	if splitHandle(n) && (prev.Type != n.Type || prev.Disabled != n.Disabled || prev.Events["drag"] != n.Events["drag"]) {
+		if h.dragged == b {
+			h.dragged = nil
+		}
+		send(send(b.view, "window"), "invalidateCursorRectsForView:", b.view)
+	}
 	old := b.frame
 	b.frame = rect{n.X, n.Y, n.W, n.H}
 	if old != b.frame {
@@ -1560,6 +1662,9 @@ func (h *darwinHost) patchChildren(b *widgetBinding, children []*Node) {
 func (h *darwinHost) unmountBinding(b *widgetBinding) {
 	if b == nil {
 		return
+	}
+	if h.dragged == b {
+		h.dragged = nil
 	}
 	for _, k := range b.kids {
 		h.unmountBinding(k)
@@ -1954,7 +2059,11 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 			}
 			break
 		}
-		v := send(send(h.flippedClass, "alloc"), "initWithFrame:", frame)
+		viewClass := h.flippedClass
+		if splitHandle(n) {
+			viewClass = h.dividerClass
+		}
+		v := send(send(viewClass, "alloc"), "initWithFrame:", frame)
 		applyLayer(v, n.Style, n.H)
 		for _, c := range n.Children {
 			b.kids = append(b.kids, h.mount(v, c))

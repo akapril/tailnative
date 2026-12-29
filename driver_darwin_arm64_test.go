@@ -289,3 +289,30 @@ func TestManagedScrollPatchesAcrossThreshold(t *testing.T) {
 		t.Fatal("removing the observer requires replacing its container")
 	}
 }
+
+func TestDividerNativeClass(t *testing.T) {
+	n := &Node{Tag: "div", Key: "same", Type: "split-x", Events: map[string]string{"drag": "resize"}}
+	b := &widgetBinding{node: n, events: n.Events}
+	if !canPatch(b, n) {
+		t.Fatal("lost divider")
+	}
+	if canPatch(b, &Node{Tag: "div", Key: "same"}) {
+		t.Fatal("divider requires a distinct class")
+	}
+}
+
+func TestDividerFirstMouse(t *testing.T) {
+	var h *darwinHost
+	if h.acceptsDividerMouse(0) {
+		t.Fatal("inactive host accepted mouse")
+	}
+	n := &Node{Tag: "div", Type: "split-y", Events: map[string]string{"drag": "move"}}
+	h = &darwinHost{byView: map[id]*widgetBinding{1: {node: n}, 2: {node: &Node{Tag: "div"}}}}
+	if !h.acceptsDividerMouse(1) || h.acceptsDividerMouse(2) || h.acceptsDividerMouse(3) {
+		t.Fatal("only a live handle should accept the initial mouse event")
+	}
+	n.Disabled = true
+	if h.acceptsDividerMouse(1) {
+		t.Fatal("disabled handle")
+	}
+}

@@ -30,6 +30,10 @@ public final class TailNativeActivity extends Activity implements TailNativeView
                 + "{op:c,id:36,pid:9,n:{id:36,y:1040,w:180,h:40}},"
                 + "{op:u,id:80,n:{id:80,y:1080,w:180,h:920}}]";
         }
+        if ("horizontal".equals(name)) {
+            // Simulate a clamped layout. Further moves use the original anchor.
+            return updateHandle("split-x", "horizontal", false, Math.min(90, Integer.parseInt(value)));
+        }
         return "";
     }
 
@@ -40,10 +44,13 @@ public final class TailNativeActivity extends Activity implements TailNativeView
     }
 
     private void touch(int action) {
+        touch(action, 30, 30);
+    }
+
+    private void touch(int action, int x, int y) {
         long now = SystemClock.uptimeMillis();
         if (action == MotionEvent.ACTION_DOWN) down = now;
-        float xy = getResources().getDisplayMetrics().density * 30;
-        MotionEvent ev = MotionEvent.obtain(down, now, action, xy, xy, 0);
+        MotionEvent ev = MotionEvent.obtain(down, now, action, dp(x), dp(y), 0);
         view.dispatchTouchEvent(ev);
         ev.recycle();
     }
@@ -202,11 +209,86 @@ public final class TailNativeActivity extends Activity implements TailNativeView
         view.postDelayed(() -> {
             if (sv.getScrollY() != dp(960) || view.findViewWithTag(35) == null
                     || view.findViewWithTag(10) != null) events += "legacy-scroll ";
-            String expected = "hold/A tap/A open/B changed/C pick/p dialog/d edit/ab accept/ab "
-                + "move/140 latest/600 restored/0 ";
-            Log.i("OverlayCheck", expected.equals(events)
-                ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll" : "FAIL " + events);
-            finish();
+            testDrag();
         }, 100);
+    }
+
+    private String handle(String axis, String name, boolean disabled, int origin) {
+        String rect = "split-y".equals(axis) ? "w:200,h:12,y:" : "w:12,h:200,x:";
+        return "{id:50,t:div,ty:'" + axis + "',dis:" + disabled + ",ev:{drag:" + name + "},"
+            + rect + origin + "}";
+    }
+
+    private String updateHandle(String axis, String name, boolean disabled, int origin) {
+        return "[{op:u,id:50,n:" + handle(axis, name, disabled, origin) + "}]";
+    }
+
+    private void testDrag() {
+        show("{id:1,w:360,h:500,ch:[" + handle("split-x", "horizontal", false, 60) + "]}", () -> {
+            View grip = view.findViewWithTag(50);
+            touch(MotionEvent.ACTION_DOWN, 66, 20);
+            touch(MotionEvent.ACTION_MOVE, 116, 50);
+            view.postDelayed(() -> {
+                if (view.findViewWithTag(50) != grip || grip.getLeft() != dp(90)) events += "lost-grip ";
+                touch(MotionEvent.ACTION_MOVE, 116, 10);
+                touch(MotionEvent.ACTION_MOVE, 146, 10);
+                view.postDelayed(() -> {
+                    touch(MotionEvent.ACTION_UP, 126, 10);
+                    view.postDelayed(this::testVertical, 100);
+                }, 100);
+            }, 100);
+        });
+    }
+
+    private void testVertical() {
+        show(updateHandle("split-y", "vertical", false, 40), () -> {
+            touch(MotionEvent.ACTION_DOWN, 66, 46);
+            touch(MotionEvent.ACTION_MOVE, 100, 10);
+            view.postDelayed(() -> {
+                touch(MotionEvent.ACTION_MOVE, 66, 1);
+                touch(MotionEvent.ACTION_UP, 66, 1);
+                view.postDelayed(this::testCancel, 100);
+            }, 100);
+        });
+    }
+
+    private void testCancel() {
+        touch(MotionEvent.ACTION_DOWN, 25, 46);
+        touch(MotionEvent.ACTION_MOVE, 25, 78);
+        touch(MotionEvent.ACTION_CANCEL, 25, 90);
+        touch(MotionEvent.ACTION_DOWN, 25, 46);
+        touch(MotionEvent.ACTION_MOVE, 25, 78);
+        show(updateHandle("split-y", "newName", false, 40), () -> {
+            touch(MotionEvent.ACTION_UP, 25, 90);
+            touch(MotionEvent.ACTION_DOWN, 25, 46);
+            touch(MotionEvent.ACTION_MOVE, 25, 78);
+            show(updateHandle("split-y", "newName", true, 40), () -> {
+                touch(MotionEvent.ACTION_UP, 25, 90);
+                touch(MotionEvent.ACTION_DOWN, 25, 46);
+                touch(MotionEvent.ACTION_MOVE, 25, 100);
+                touch(MotionEvent.ACTION_UP, 25, 100);
+                show(updateHandle("split-x", "removed", false, 60), () -> {
+                    View grip = view.findViewWithTag(50);
+                    touch(MotionEvent.ACTION_DOWN, 66, 20);
+                    touch(MotionEvent.ACTION_MOVE, 100, 20);
+                    show("[{op:r,id:50,pid:1}]", () -> {
+                        touch(MotionEvent.ACTION_UP, 120, 20);
+                        long now = SystemClock.uptimeMillis();
+                        MotionEvent ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 1, 1, 0);
+                        if (grip.dispatchTouchEvent(ev)) events += "detached-grip ";
+                        ev.recycle();
+                        view.postDelayed(this::checkResults, 100);
+                    });
+                });
+            });
+        });
+    }
+
+    private void checkResults() {
+        String expected = "hold/A tap/A open/B changed/C pick/p dialog/d edit/ab accept/ab "
+            + "move/140 latest/600 restored/0 horizontal/110 horizontal/140 horizontal/120 vertical/4 vertical/0 ";
+        Log.i("OverlayCheck", expected.equals(events)
+            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag" : "FAIL " + events);
+        finish();
     }
 }

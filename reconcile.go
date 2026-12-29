@@ -63,7 +63,7 @@ func (r *Reconciler) Reconcile(next *Node) ([]PatchOp, *ReconciledNode) {
 		return []PatchOp{{Op: PatchRemove, ID: oldID}}, nil
 	}
 	if r.prev == nil || r.prev.Node.Tag != next.Tag || r.prev.Node.Key != next.Key ||
-		r.prev.Node.Style.ScrollY != next.Style.ScrollY {
+		r.prev.Node.Style.ScrollY != next.Style.ScrollY || splitHandle(r.prev.Node) != splitHandle(next) {
 		rn := r.buildTree(next)
 		r.prev = rn
 		return []PatchOp{{Op: PatchReplace, ID: rn.ID, Node: next}}, rn
@@ -126,7 +126,7 @@ func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int
 			continue
 		}
 		if oi, ok := keyedOld[nk.Tag+"\x00"+nk.Key]; ok && !usedOld[oi] {
-			if old := oldAt(oi); old.Style.ScrollY == nk.Style.ScrollY && old.Overlay == nk.Overlay {
+			if old := oldAt(oi); old.Style.ScrollY == nk.Style.ScrollY && old.Overlay == nk.Overlay && splitHandle(old) == splitHandle(nk) {
 				matchedOld[i] = oi
 				usedOld[oi] = true
 			}
@@ -139,7 +139,7 @@ func matchChildren(oldCount int, oldAt func(int) *Node, nextKids []*Node) ([]int
 			continue
 		}
 		ok := oldAt(i)
-		if ok.Key == "" && ok.Tag == nk.Tag && ok.Overlay == nk.Overlay && ok.Style.ScrollY == nk.Style.ScrollY {
+		if ok.Key == "" && ok.Tag == nk.Tag && ok.Overlay == nk.Overlay && ok.Style.ScrollY == nk.Style.ScrollY && splitHandle(ok) == splitHandle(nk) {
 			matchedOld[i] = i
 			usedOld[i] = true
 		}

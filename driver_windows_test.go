@@ -360,3 +360,38 @@ func TestWinScrollRangeAfterChildOnlyPatch(t *testing.T) {
 		t.Fatalf("offset or range mismatch after shrink: %+v", si)
 	}
 }
+
+func TestWinDividerDrag(t *testing.T) {
+	var got string
+	h := &winHost{dpi: 144, host: New("test", 400, 310).On("resize", func(e Event) { got += e.Value + " " }), byHwnd: map[uintptr]*winControl{}}
+	n := &Node{Tag: "div", Type: "split-x", X: 144, Y: 50, Events: map[string]string{"drag": "resize"}}
+	c := &winControl{node: n, hwnd: 1, events: n.Events}
+	h.byHwnd[1] = c
+	h.byHwnd[2] = &winControl{node: &Node{Tag: "div"}, parent: c, hwnd: 2}
+	if h.splitTarget(2) != c || h.splitTarget(3) != nil {
+		t.Fatal("decoration should reach its containing splitter")
+	}
+	h.startSplit(c, winPoint{x: -500, y: 24})
+	h.moveSplit(winPoint{x: -350, y: 40})
+	n.X = 222 // application clamped the position
+	h.moveSplit(winPoint{x: -335, y: 50})
+	h.moveSplit(winPoint{x: -335, y: 60})
+	if got != "244 254 " {
+		t.Fatalf("horizontal values %q", got)
+	}
+	n.Disabled = true
+	if h.splitTarget(1) != nil {
+		t.Fatal("disabled splitter")
+	}
+	h.moveSplit(winPoint{x: 40})
+	n.Disabled = false
+	n.Type = "split-y"
+	h.startSplit(c, winPoint{x: 10, y: 30})
+	h.moveSplit(winPoint{x: 80, y: 105})
+	h.moveSplit(winPoint{x: 40, y: -90})
+	delete(h.byHwnd, 1)
+	h.moveSplit(winPoint{y: 240})
+	if got != "244 254 100 0 " {
+		t.Fatalf("vertical and stale drag %q", got)
+	}
+}

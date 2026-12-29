@@ -301,6 +301,9 @@ func layoutNode(n *Node, x, y, w, h float64) {
 	if s.Hidden || len(n.Children) == 0 {
 		return
 	}
+	if layoutSplit(n, w, h) {
+		return
+	}
 	// Children are positioned in the parent's local coordinate space (0,0 = parent top-left).
 	innerX := s.PadLeft
 	innerY := s.PadTop
@@ -459,6 +462,9 @@ func layoutNode(n *Node, x, y, w, h float64) {
 		cw := innerW
 		if c.Style.HasWidth && !c.Style.FullWidth && c.Style.Width < innerW {
 			cw = c.Style.Width
+		}
+		if c.Style.MaxWidth > 0 {
+			cw = min(cw, c.Style.MaxWidth)
 		}
 		cx := innerX
 		if s.ItemsCenter {

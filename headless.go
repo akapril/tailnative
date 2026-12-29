@@ -113,6 +113,11 @@ func (h *Headless) Send(id, event string, ev Event) error {
 	switch event {
 	case "click", "contextmenu":
 		payload.Value = node.Value
+	case "drag":
+		if splitAxis(node) == "" {
+			return fmt.Errorf("headless: drag requires a split divider")
+		}
+		payload.Value = ev.Value
 	case "scroll":
 		if !node.Style.ScrollY {
 			return fmt.Errorf("headless: scroll requires overflow-y-auto")

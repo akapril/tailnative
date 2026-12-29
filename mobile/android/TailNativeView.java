@@ -29,6 +29,7 @@ import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -167,6 +168,7 @@ public class TailNativeView extends FrameLayout {
     private int botInsetPx = 0;
     private boolean dark = false;
     private boolean suppressEvents = false;
+    private SplitDrag splitDrag;
     private int nodeSeq = 0;
     private int rootNodeId = -1;
     private int lastPatchOps = 0;
@@ -280,6 +282,7 @@ public class TailNativeView extends FrameLayout {
             JSONObject obj = new JSONObject(trimmed);
             suppressEvents = true;
             nodeSeq = 0;
+            splitDrag = null;
             viewsById.clear();
             containersById.clear();
             metaById.clear();
@@ -402,6 +405,7 @@ public class TailNativeView extends FrameLayout {
     // A remove patch names only its root. Walk the mounted hierarchy, including
     // untagged ScrollView content wrappers, without scanning unrelated IDs.
     private void unregisterSubtree(View view) {
+        if (splitDrag != null && splitDrag.handle == view) splitDrag = null;
         if (view instanceof ScrollContainer) {
             ((ScrollContainer) view).setHandlerName("");
             view.setOnScrollChangeListener(null);
@@ -434,6 +438,28 @@ public class TailNativeView extends FrameLayout {
             ((ScrollContainer) v).setHandlerName(ev == null || disabled ? "" : ev.optString("scroll"));
         }
         if (!button && ev == null && prev == null && overlay.isEmpty()) return;
+        if ((ev != null && ev.has("drag")) || (prev != null && prev.has("drag"))) {
+            String type = n.optString("ty");
+            boolean vertical = "split-y".equals(type);
+            String name = !disabled && ev != null && "div".equals(n.optString("t"))
+                && (vertical || "split-x".equals(type)) ? ev.optString("drag") : "";
+            if (splitDrag != null && splitDrag.handle == v
+                    && (!name.equals(splitDrag.name) || vertical != splitDrag.vertical)) {
+                splitDrag = null;
+            }
+            double origin = n.optDouble(vertical ? "y" : "x", 0);
+            v.setOnTouchListener(name.isEmpty() ? null : (handle, event) -> {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    if (!handle.isAttachedToWindow()) return false;
+                    splitDrag = new SplitDrag(handle, event, name, vertical, origin);
+                    handle.getParent().requestDisallowInterceptTouchEvent(true);
+                    return true;
+                }
+                if (splitDrag == null || splitDrag.handle != handle) return false;
+                splitDrag.update(event);
+                return true;
+            });
+        }
         String value = n.optString("v");
         String click = ev == null || disabled ? "" : ev.optString("click");
         if (!click.isEmpty()) {
@@ -755,6 +781,63 @@ public class TailNativeView extends FrameLayout {
             bitmapCache.put(path, bm);
         }
         return bm;
+    }
+
+    // Keep the original axis and screen coordinate through layout patches.
+    // A divider can move or reach a minimum size under the user's finger.
+    private final class SplitDrag implements Runnable {
+        final View handle;
+        final String name;
+        final boolean vertical;
+        final double origin, start;
+        int last, position;
+        boolean pending, released;
+
+        SplitDrag(View handle, MotionEvent event, String name, boolean vertical, double origin) {
+            this.handle = handle;
+            this.name = name;
+            this.vertical = vertical;
+            this.origin = origin;
+            start = vertical ? event.getRawY() : event.getRawX();
+            last = position = Math.max(0, (int) Math.round(origin));
+        }
+
+        void update(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() != 1) {
+                splitDrag = null;
+                return;
+            }
+            if (action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_UP) return;
+            released = action == MotionEvent.ACTION_UP;
+            double raw = vertical ? event.getRawY() : event.getRawX();
+            position = Math.max(0, (int) Math.round(origin + (raw - start) / density));
+            if (!pending) {
+                if (position != last) {
+                    pending = true;
+                    handle.postOnAnimation(this);
+                } else if (released) {
+                    splitDrag = null;
+                }
+            }
+        }
+
+        @Override public void run() {
+            if (splitDrag != this) return;
+            if (!handle.isAttachedToWindow()) {
+                splitDrag = null;
+                return;
+            }
+            if (suppressEvents) {
+                handle.postOnAnimation(this);
+                return;
+            }
+            pending = false;
+            if (released) splitDrag = null;
+            if (position == last) return;
+            last = position;
+            dispatchEvent(name, Integer.toString(position), false);
+        }
     }
 
     // The bridge may synchronously replace rows. Emit the latest logical

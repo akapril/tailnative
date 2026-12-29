@@ -54,6 +54,9 @@ const (
 
 type iosBinding struct {
 	nodeID     uint32
+	pan        iosID
+	panOrigin  float64
+	panLast    string
 	lastScroll int
 	longPress  iosID // retained by the button
 	view       iosID
@@ -174,6 +177,11 @@ func (h *iosHost) registerClasses() error {
 			{Cmd: iosSel("onValueChanged:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
 				if activeIOSHost != nil {
 					activeIOSHost.handleValueChange(sender)
+				}
+			}},
+			{Cmd: iosSel("onDividerPan:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
+				if h := activeIOSHost; h != nil {
+					h.handleDividerPan(sender)
 				}
 			}},
 			{Cmd: iosSel("scrollViewDidScroll:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
@@ -430,6 +438,44 @@ func (h *iosHost) handleValueChange(sender iosID) {
 	h.inAction = false
 }
 
+func (h *iosHost) handleDividerPan(sender iosID) {
+	b := h.byView[iosSend(sender, "view")]
+	if b == nil || h.inAction || b.pan != sender {
+		return
+	}
+	axis := splitAxis(b.node)
+	if axis == "" {
+		return
+	}
+	switch objc.Send[int](sender, iosSel("state")) {
+	case 1: // began
+		b.panOrigin = b.node.X
+		if axis == "y" {
+			b.panOrigin = b.node.Y
+		}
+		b.panLast = dragValue(b.panOrigin, 0)
+	case 2, 3: // changed or ended
+	default:
+		return
+	}
+	d := objc.Send[iosPoint](sender, iosSel("translationInView:"), h.rootView)
+	delta := d.x
+	if axis == "y" {
+		delta = d.y
+	}
+	value := dragValue(b.panOrigin, delta)
+	if b.panLast == value {
+		return
+	}
+	b.panLast = value
+	name := b.events["drag"]
+	h.inAction = true
+	defer func() { h.inAction = false }()
+	if h.host.emitEvent(name, Event{Name: name, Value: value}) {
+		_ = h.rerender()
+	}
+}
+
 func (h *iosHost) handleScroll(sender iosID) {
 	b := h.byView[sender]
 	// UITextView uses the same delegate and also sends scroll callbacks.
@@ -564,6 +610,12 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 			}
 		}
 	default:
+		if b.pan != 0 && splitAxis(n) != splitAxis(old) {
+			iosSend(b.pan, "setEnabled:", false)
+			if splitAxis(n) != "" {
+				iosSend(b.pan, "setEnabled:", true)
+			}
+		}
 		if n.Style.ScrollY && (n.Events["scroll"] != "") != (old.Events["scroll"] != "") {
 			var delegate iosID
 			if n.Events["scroll"] != "" {
@@ -863,6 +915,13 @@ func (h *iosHost) mountNode(parent iosID, n *Node, rn *ReconciledNode) {
 		}
 		iosSend(parent, "addSubview:", v)
 		b := &iosBinding{view: v, node: n, events: n.Events}
+		if splitHandle(n) {
+			g := iosSend(iosSend(iosClass("UIPanGestureRecognizer"), "alloc"), "initWithTarget:action:", h.target, iosSel("onDividerPan:"))
+			iosSend(g, "setEnabled:", splitAxis(n) != "")
+			iosSend(v, "addGestureRecognizer:", g)
+			b.pan = g
+			iosSend(g, "release")
+		}
 		if n.Tag == "button" {
 			h.bindContextPress(b)
 		} else {
