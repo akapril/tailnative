@@ -40,6 +40,7 @@ func runProbe(app *tn.App, s *state) error {
 //export TNProbePatch
 func TNProbePatch(path *C.char, secure C.int) {
 	probePatch(C.GoString(path), secure != 0)
+	tn.IOSProbeFlush()
 }
 
 //export TNProbeView
@@ -53,4 +54,7 @@ func TNProbeID(name *C.char) C.uint {
 }
 
 //export TNProbeList
-func TNProbeList(first C.int) { probeList(int(first)) }
+func TNProbeList(first C.int) {
+	probeList(int(first))
+	tn.IOSProbeFlush()
+}
