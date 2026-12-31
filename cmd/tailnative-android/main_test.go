@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +29,7 @@ func TestBuildDefaultManifest(t *testing.T) {
 		versionCode: 7,
 		minSDK:      26,
 		targetSDK:   35,
-	})
+	}, ".TailNativeActivity")
 	for _, want := range []string{
 		`package="com.example.demo"`,
 		`android:versionCode="7"`,
@@ -36,7 +37,10 @@ func TestBuildDefaultManifest(t *testing.T) {
 		`android:minSdkVersion="26"`,
 		`android:targetSdkVersion="35"`,
 		`android:label="Demo"`,
+		`android:name=".TailNativeActivity"`,
 		`Theme.DeviceDefault.NoActionBar`,
+		`android:windowSoftInputMode="adjustResize"`,
+		`android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"`,
 	} {
 		if !strings.Contains(xml, want) {
 			t.Fatalf("manifest missing %q:\n%s", want, xml)
@@ -88,5 +92,85 @@ func TestAppendAPKEntries(t *testing.T) {
 	}
 	if found["lib/arm64-v8a/libtailnative.so"] != zip.Store {
 		t.Fatalf("expected .so stored uncompressed, got %v", found)
+	}
+}
+
+func TestGoMainHostExternalModule(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, work := t.TempDir(), t.TempDir()
+	mod := fmt.Sprintf("module example.com/demo\n\ngo 1.25.0\nrequire github.com/akapril/tailnative v0.0.0\nreplace github.com/akapril/tailnative => %q\n", filepath.ToSlash(root))
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "GOWORK=off", "GOOS=android", "GOARCH=arm64", "CGO_ENABLED=1")
+	cfg := androidConfig{id: "net.example.demo", name: "Tea & Coffee", libName: "demo-native"}
+	src, err := prepareSources(cfg, dir, work, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.overlay == "" || len(src.javaFiles) != 2 || src.javaFiles[0] != filepath.Join(root, "mobile/android/TailNativeView.java") {
+		t.Fatalf("unexpected sources: %+v", src)
+	}
+	checkFileContains(t, src.javaFiles[1], `System.loadLibrary("demo-native")`, "package dev.tailnative.runtime;")
+	checkFileContains(t, src.manifest, `android:name="dev.tailnative.runtime.TailNativeActivity"`, `package="net.example.demo"`, `android:label="Tea &amp; Coffee"`)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("unexpected application directory changes: %v, %v", entries, err)
+	}
+}
+
+func checkFileContains(t *testing.T, file string, wants ...string) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range wants {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s missing %q", file, want)
+		}
+	}
+}
+
+func TestCustomActivitySources(t *testing.T) {
+	dir, work := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	java := filepath.Join(dir, "src", "Custom.java")
+	if err := os.WriteFile(java, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := androidConfig{javaView: "view.java", libName: "tailnative"}
+	src, err := prepareSources(cfg, dir, work, nil)
+	if err != nil || src.overlay != "" || len(src.javaFiles) != 2 || src.javaFiles[1] != java {
+		t.Fatalf("unexpected sources: %+v, %v", src, err)
+	}
+	checkFileContains(t, src.manifest, `android:name=".TailNativeActivity"`)
+	manifest := filepath.Join(dir, "AndroidManifest.xml")
+	if err := os.WriteFile(manifest, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err = prepareSources(cfg, dir, work, nil)
+	if err != nil || src.manifest != manifest {
+		t.Fatalf("package manifest: %+v, %v", src, err)
+	}
+	cfg.srcDir, cfg.manifest = java, "other.xml"
+	src, err = prepareSources(cfg, dir, work, nil)
+	if err != nil || src.overlay != "" || src.manifest != cfg.manifest || len(src.javaFiles) != 2 || src.javaFiles[0] != cfg.javaView || src.javaFiles[1] != java {
+		t.Fatalf("explicit overrides: %+v, %v", src, err)
+	}
+	cfg.srcDir = t.TempDir()
+	if _, err := prepareSources(cfg, dir, work, nil); err == nil {
+		t.Error("empty explicit -src should fail")
+	}
+	cfg.srcDir, cfg.libName = java, "../../escape"
+	if _, err := prepareSources(cfg, dir, work, nil); err == nil {
+		t.Error("unsafe -lib should fail")
 	}
 }

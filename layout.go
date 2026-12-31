@@ -123,17 +123,17 @@ func intrinsicHeight(n *Node, availW float64) float64 {
 	}
 	switch n.Tag {
 	case "button":
-		return 30
+		return controlHeight(n, 30, 6)
 	case "input":
-		return 28
+		return controlHeight(n, 28, 12)
 	case "textarea":
-		return 76
+		return controlHeight(n, 76, 16)
 	case "select":
-		return 28
+		return controlHeight(n, 28, 8)
 	case "toggle":
 		return 24
 	case "checkbox":
-		return 22
+		return controlHeight(n, 22, 2)
 	case "progress":
 		return max(6, s.PadTop+s.PadBottom+8)
 	case "canvas":
@@ -149,7 +149,15 @@ func intrinsicHeight(n *Node, availW float64) float64 {
 			h := MeasureText(n.Text, s.FontSize, s.FontWeight, s.Mono, inner).Height
 			return h + s.PadTop + s.PadBottom
 		}
-		return s.FontSize*1.42 + s.PadTop + s.PadBottom
+		line := s.FontSize * 1.42
+		if nativeLineHeight.Load() {
+			text := n.Text
+			if text == "" {
+				text = "Mg"
+			}
+			line = MeasureText(text, s.FontSize, s.FontWeight, s.Mono, 0).Height
+		}
+		return line + s.PadTop + s.PadBottom
 	}
 	if len(n.Children) == 0 {
 		return max(s.MinHeight, s.PadTop+s.PadBottom)

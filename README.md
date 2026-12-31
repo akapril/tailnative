@@ -17,7 +17,7 @@ cd tailnative
 go run ./examples/15-gallery
 ```
 
-[Gallery](examples/15-gallery/) lets you try all 38 components on `main` and copy their templates. For a smaller example, run `go run ./examples/01-hello` and compare its [template](examples/01-hello/ui.html) with the [Go handlers](examples/01-hello/main.go).
+[Gallery](examples/15-gallery/) lets you try all 38 components on `main` and copy their templates. For a smaller example, run `go run ./examples/01-hello` and compare its [template](examples/01-hello/ui.html) with the [Go handlers](examples/01-hello/main.go). [Build the same Go main for Android and iOS](docs/mobile.md#one-go-main-on-five-platforms) with the bundled native hosts.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/gallery-dark.png">

@@ -6,13 +6,17 @@ import (
 	"archive/zip"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/akapril/tailnative/internal/mobilebuild"
 )
 
 type androidConfig struct {
@@ -49,7 +53,7 @@ func main() {
 	flag.StringVar(&cfg.btVersion, "bt-version", "35.0.0", "Android build-tools version under $ANDROID_HOME/build-tools")
 	flag.StringVar(&cfg.sdkDir, "sdk", "", "Android SDK path (defaults to ANDROID_HOME or ANDROID_SDK_ROOT)")
 	flag.StringVar(&cfg.javaView, "view-java", "", "path to TailNativeView.java (auto-detected if omitted)")
-	flag.StringVar(&cfg.srcDir, "src", "", "directory or file containing Java Activity sources (defaults to <pkg>/src)")
+	flag.StringVar(&cfg.srcDir, "src", "", "custom Java Activity directory or file (defaults to <pkg>/src, then built-in Go main host)")
 	flag.StringVar(&cfg.manifest, "manifest", "", "path to AndroidManifest.xml (defaults to <pkg>/AndroidManifest.xml or generated)")
 	flag.StringVar(&cfg.keystore, "keystore", "", "path to signing keystore (defaults to <out-dir>/debug.keystore)")
 	flag.StringVar(&cfg.out, "out", filepath.Join("dist", "android", "tailnative.apk"), "output APK path")
@@ -77,14 +81,14 @@ func resolveSDK(explicit string) (string, error) {
 	for _, cand := range []string{explicit, os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT")} {
 		if cand != "" {
 			if st, err := os.Stat(cand); err == nil && st.IsDir() {
-				return cand, nil
+				return filepath.Abs(cand)
 			}
 		}
 	}
 	return "", fmt.Errorf("Android SDK not found; set -sdk or ANDROID_HOME")
 }
 
-func buildDefaultManifest(cfg androidConfig) string {
+func buildDefaultManifest(cfg androidConfig, activity string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="%s"
@@ -95,9 +99,10 @@ func buildDefaultManifest(cfg androidConfig) string {
         android:label="%s"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
-            android:name=".TailNativeActivity"
+            android:name="%s"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|uiMode|density|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -105,7 +110,7 @@ func buildDefaultManifest(cfg androidConfig) string {
         </activity>
     </application>
 </manifest>
-`, cfg.id, cfg.versionCode, cfg.version, cfg.minSDK, cfg.targetSDK, cfg.name)
+`, html.EscapeString(cfg.id), cfg.versionCode, html.EscapeString(cfg.version), cfg.minSDK, cfg.targetSDK, html.EscapeString(cfg.name), activity)
 }
 
 func collectFiles(root, ext string) ([]string, error) {
@@ -212,6 +217,102 @@ func execCmd(name string, args ...string) error {
 	return nil
 }
 
+// Resolve SDK sources using the target application's module (including replace
+// directives), so an installed CLI works outside the TailNative checkout.
+func packageDir(dir, pkg string, env []string) (string, error) {
+	if dir == "" {
+		if st, err := os.Stat(pkg); err == nil && st.IsDir() {
+			return filepath.Abs(pkg)
+		}
+	}
+	cmd := exec.Command("go", "list", "-find", "-f", "{{.Dir}}", "--", pkg)
+	cmd.Dir, cmd.Env = dir, env
+	out, err := cmd.Output()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			return "", fmt.Errorf("go list %s: %s", pkg, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return "", err
+	}
+	path := strings.TrimSpace(string(out))
+	if path == "" || strings.Contains(path, "\n") {
+		return "", fmt.Errorf("expected one package for %q", pkg)
+	}
+	return path, nil
+}
+
+type androidSources struct {
+	javaFiles []string
+	manifest  string
+	overlay   string
+}
+
+var validLibraryName = regexp.MustCompile(`^[a-zA-Z0-9_+.-]+$`)
+
+func prepareSources(cfg androidConfig, pkgDir, workDir string, env []string) (androidSources, error) {
+	var src androidSources
+	if !validLibraryName.MatchString(cfg.libName) {
+		return src, fmt.Errorf("invalid -lib name %q", cfg.libName)
+	}
+	srcDir := cfg.srcDir
+	if srcDir == "" {
+		srcDir = filepath.Join(pkgDir, "src")
+	}
+	files, err := collectFiles(srcDir, ".java")
+	if err != nil && !(cfg.srcDir == "" && os.IsNotExist(err)) {
+		return src, err
+	}
+	if len(files) == 0 && cfg.srcDir != "" {
+		return src, fmt.Errorf("no Java Activity sources found in %q", srcDir)
+	}
+	var sdkDir string
+	if cfg.javaView == "" || len(files) == 0 {
+		sdkDir, err = packageDir(pkgDir, "github.com/akapril/tailnative/mobile/android", env)
+		if err != nil {
+			return src, err
+		}
+	}
+	if cfg.javaView == "" {
+		cfg.javaView = filepath.Join(sdkDir, "TailNativeView.java")
+	}
+	activity := ".TailNativeActivity"
+	if len(files) == 0 {
+		activity = "dev.tailnative.runtime.TailNativeActivity"
+		host, err := os.ReadFile(filepath.Join(sdkDir, "apphost", "TailNativeActivity.java"))
+		if err != nil {
+			return src, err
+		}
+		const load = `System.loadLibrary("tailnative")`
+		if !strings.Contains(string(host), load) {
+			return src, fmt.Errorf("built-in TailNativeActivity.java missing %s", load)
+		}
+		java := strings.Replace(string(host), load, `System.loadLibrary("`+cfg.libName+`")`, 1)
+		hostPath := filepath.Join(workDir, "TailNativeActivity.java")
+		if err := os.WriteFile(hostPath, []byte(java), 0o644); err != nil {
+			return src, err
+		}
+		files = []string{hostPath}
+		src.overlay, err = mobilebuild.Overlay(pkgDir, workDir, env)
+		if err != nil {
+			return src, err
+		}
+	}
+	src.javaFiles = append([]string{cfg.javaView}, files...)
+	src.manifest = cfg.manifest
+	if src.manifest == "" {
+		src.manifest = filepath.Join(pkgDir, "AndroidManifest.xml")
+		if _, err := os.Stat(src.manifest); os.IsNotExist(err) {
+			src.manifest = filepath.Join(workDir, "AndroidManifest.xml")
+			if err := os.WriteFile(src.manifest, []byte(buildDefaultManifest(cfg, activity)), 0o644); err != nil {
+				return src, err
+			}
+		} else if err != nil {
+			return src, err
+		}
+	}
+	return src, nil
+}
+
 func run(cfg androidConfig) error {
 	sdk, err := resolveSDK(cfg.sdkDir)
 	if err != nil {
@@ -238,10 +339,14 @@ func run(cfg androidConfig) error {
 		return err
 	}
 	outDir := filepath.Dir(absOut)
-	workDir := filepath.Join(outDir, "work")
-	if err := os.RemoveAll(workDir); err != nil {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return err
 	}
+	workDir, err := os.MkdirTemp(outDir, ".tailnative-android-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(workDir)
 	libDir := filepath.Join(workDir, "lib", "arm64-v8a")
 	classesDir := filepath.Join(workDir, "classes")
 	dexDir := filepath.Join(workDir, "dex")
@@ -251,56 +356,31 @@ func run(cfg androidConfig) error {
 		}
 	}
 
-	viewJava := cfg.javaView
-	if viewJava == "" {
-		for _, cand := range []string{
-			filepath.Join("mobile", "android", "TailNativeView.java"),
-			filepath.Join(cfg.pkg, "..", "..", "mobile", "android", "TailNativeView.java"),
-		} {
-			if _, err := os.Stat(cand); err == nil {
-				viewJava = cand
-				break
-			}
-		}
-	}
-	if viewJava == "" {
-		return fmt.Errorf("TailNativeView.java not found; pass -view-java")
-	}
-
-	srcDir := cfg.srcDir
-	if srcDir == "" {
-		srcDir = filepath.Join(cfg.pkg, "src")
-	}
-	javaFiles, err := collectFiles(srcDir, ".java")
-	if err != nil || len(javaFiles) == 0 {
-		return fmt.Errorf("no Java Activity sources found in %q (pass -src)", srcDir)
-	}
-	javaFiles = append([]string{viewJava}, javaFiles...)
-
-	manifestPath := cfg.manifest
-	if manifestPath == "" {
-		cand := filepath.Join(cfg.pkg, "AndroidManifest.xml")
-		if _, err := os.Stat(cand); err == nil {
-			manifestPath = cand
-		} else {
-			manifestPath = filepath.Join(workDir, "AndroidManifest.xml")
-			if err := os.WriteFile(manifestPath, []byte(buildDefaultManifest(cfg)), 0o644); err != nil {
-				return err
-			}
-		}
-	}
-
-	// [1/5] Build Go c-shared library
-	soPath := filepath.Join(libDir, "lib"+cfg.libName+".so")
-	fmt.Printf("[1/5] Building %s (android/arm64)...\n", filepath.Base(soPath))
-	goBuild := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-buildmode=c-shared", "-o", soPath, cfg.pkg)
-	goBuild.Env = append(os.Environ(),
+	env := append(os.Environ(),
 		"GOWORK=off",
 		"GOOS=android",
 		"GOARCH=arm64",
 		"CGO_ENABLED=1",
 		"CC="+ndkCC,
 	)
+	pkgDir, err := packageDir("", cfg.pkg, env)
+	if err != nil {
+		return err
+	}
+	src, err := prepareSources(cfg, pkgDir, workDir, env)
+	if err != nil {
+		return err
+	}
+
+	// [1/5] Build Go c-shared library
+	soPath := filepath.Join(libDir, "lib"+cfg.libName+".so")
+	fmt.Printf("[1/5] Building %s (android/arm64)...\n", filepath.Base(soPath))
+	args := []string{"build", "-trimpath", "-ldflags=-s -w", "-buildmode=c-shared", "-o", soPath}
+	if src.overlay != "" {
+		args = append(args, "-overlay", src.overlay)
+	}
+	goBuild := mobilebuild.Command(pkgDir, args...)
+	goBuild.Env = env
 	if out, err := goBuild.CombinedOutput(); err != nil {
 		return fmt.Errorf("go build failed: %w\n%s", err, strings.TrimSpace(string(out)))
 	}
@@ -308,7 +388,7 @@ func run(cfg androidConfig) error {
 
 	// [2/5] Compile Java sources
 	fmt.Println("[2/5] Compiling Java sources...")
-	javacArgs := append([]string{"--release", "11", "-cp", platform, "-d", classesDir}, javaFiles...)
+	javacArgs := append([]string{"--release", "11", "-cp", platform, "-d", classesDir}, src.javaFiles...)
 	if err := execCmd("javac", javacArgs...); err != nil {
 		return err
 	}
@@ -329,7 +409,7 @@ func run(cfg androidConfig) error {
 	baseAPK := filepath.Join(workDir, "base.apk")
 	mergedAPK := filepath.Join(workDir, "merged.apk")
 	alignedAPK := filepath.Join(workDir, "aligned.apk")
-	if err := execCmd(filepath.Join(bt, "aapt2"), "link", "-I", platform, "--manifest", manifestPath, "-o", baseAPK); err != nil {
+	if err := execCmd(filepath.Join(bt, "aapt2"), "link", "-I", platform, "--manifest", src.manifest, "-o", baseAPK); err != nil {
 		return err
 	}
 	if err := appendAPKEntries(baseAPK, mergedAPK, []apkEntry{
@@ -362,7 +442,10 @@ func run(cfg androidConfig) error {
 		return err
 	}
 
-	fi, _ := os.Stat(absOut)
+	fi, err := os.Stat(absOut)
+	if err != nil {
+		return err
+	}
 	fmt.Printf("APK_OK: %s (%.1f MB)\n", absOut, float64(fi.Size())/1_000_000)
 	return nil
 }

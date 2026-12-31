@@ -52,6 +52,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 
 /**
@@ -60,6 +61,10 @@ import java.util.List;
 public class TailNativeView extends FrameLayout {
     public interface Bridge {
         String render(float widthDp, float heightDp, boolean dark);
+        // Session-backed hosts can return a patch to retain the active IME.
+        default String resize(float widthDp, float heightDp, boolean dark) {
+            return render(widthDp, heightDp, dark);
+        }
         String event(String name, String value, boolean checked, float widthDp, float heightDp, boolean dark);
     }
 
@@ -68,12 +73,37 @@ public class TailNativeView extends FrameLayout {
     private static native void nativeLifecycle(boolean resumed, boolean dark);
     private static native byte[] nativeSaveState();
     private static native void nativeRestoreState(byte[] data);
+    private static native void nativeSetTextMeasurer(DisplayMetrics metrics);
 
     /** Single-Activity shell for apps using android.BindLifecycle in Go. */
     public abstract static class HostActivity extends Activity {
         private static final String STATE_KEY = "dev.tailnative.instance";
         private TailNativeView view;
         private boolean resumed;
+        private DisplayMetrics metrics;
+        private static DisplayMetrics currentMetrics;
+        private boolean pendingLayout;
+
+        // Insets and size callbacks often arrive in the same traversal. Wait
+        // for the actual content bounds, including in multi-window mode.
+        protected final void requestRender() {
+            if (pendingLayout) return;
+            pendingLayout = true;
+            view.post(() -> {
+                pendingLayout = false;
+                if (view.isAttachedToWindow() && view.getWidth() > 0 && view.getHeight() > 0) {
+                    view.render(true);
+                }
+            });
+        }
+
+        private void configureText() {
+            // Keep an immutable snapshot for Go worker threads, never the Activity.
+            metrics = new DisplayMetrics();
+            metrics.setTo(getResources().getDisplayMetrics());
+            currentMetrics = metrics;
+            nativeSetTextMeasurer(metrics);
+        }
 
         protected abstract Bridge createBridge();
 
@@ -81,6 +111,7 @@ public class TailNativeView extends FrameLayout {
         protected void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
             view = new TailNativeView(this, createBridge());
+            configureText();
             view.setDark(isNightMode());
             if (savedInstanceState != null) {
                 byte[] state = savedInstanceState.getByteArray(STATE_KEY);
@@ -100,21 +131,15 @@ public class TailNativeView extends FrameLayout {
                     }
                 }
             });
+            if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
             view.setOnApplyWindowInsetsListener((v, insets) -> {
-                boolean changed;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    android.graphics.Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
-                    changed = view.setInsets(sys.top, sys.bottom);
-                } else {
-                    changed = view.setInsets(insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetBottom());
-                }
-                if (changed) {
-                    view.render();
-                }
+                if (view.applyInsets(insets)) requestRender();
                 return insets;
             });
+            view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (r - l != or - ol || b - t != ob - ot) requestRender();
+            });
             setContentView(view);
-            view.post(view::render);
         }
 
         @Override
@@ -125,7 +150,7 @@ public class TailNativeView extends FrameLayout {
             boolean changed = view.dark != dark;
             view.setDark(dark);
             nativeLifecycle(true, dark);
-            if (changed) view.render();
+            if (changed) requestRender();
         }
 
         @Override
@@ -145,9 +170,19 @@ public class TailNativeView extends FrameLayout {
         @Override
         public void onConfigurationChanged(Configuration newConfig) {
             super.onConfigurationChanged(newConfig);
+            configureText();
             view.setDark(isNightMode());
             nativeLifecycle(resumed, view.dark);
-            view.render();
+            requestRender();
+        }
+
+        @Override
+        protected void onDestroy() {
+            if (currentMetrics == metrics) {
+                currentMetrics = null;
+                nativeSetTextMeasurer(null);
+            }
+            super.onDestroy();
         }
 
         private boolean isNightMode() {
@@ -162,11 +197,11 @@ public class TailNativeView extends FrameLayout {
 
     private final Bridge bridge;
     private ThemeListener themeListener;
-    private final float density;
+    private float density;
     private float widthDp = 411f;
     private float heightDp = 800f;
-    private int topInsetPx = 0;
-    private int botInsetPx = 0;
+    private float fontScale;
+    private boolean renderedDark;
     private boolean dark = false;
     private boolean suppressEvents = false;
     private SplitDrag splitDrag;
@@ -186,6 +221,7 @@ public class TailNativeView extends FrameLayout {
         this.bridge = bridge;
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         this.density = dm.density;
+        this.fontScale = context.getResources().getConfiguration().fontScale;
     }
 
     public void setThemeListener(ThemeListener listener) {
@@ -193,12 +229,34 @@ public class TailNativeView extends FrameLayout {
     }
 
     public boolean setInsets(int topPx, int bottomPx) {
-        if (this.topInsetPx == topPx && this.botInsetPx == bottomPx) {
-            return false;
-        }
-        this.topInsetPx = topPx;
-        this.botInsetPx = bottomPx;
+        return setInsets(0, topPx, 0, bottomPx);
+    }
+
+    public boolean setInsets(int leftPx, int topPx, int rightPx, int bottomPx) {
+        if (getPaddingLeft() == leftPx && getPaddingTop() == topPx
+                && getPaddingRight() == rightPx && getPaddingBottom() == bottomPx) return false;
+        setPadding(leftPx, topPx, rightPx, bottomPx);
         return true;
+    }
+
+    private boolean applyInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            return setInsets(safe.left, safe.top, safe.right, safe.bottom);
+        }
+        // Pre-R decor may already have resized the content. Use only the
+        // remaining local insets dispatched to this view.
+        int l = insets.getSystemWindowInsetLeft(), t = insets.getSystemWindowInsetTop();
+        int r = insets.getSystemWindowInsetRight(), b = insets.getSystemWindowInsetBottom();
+        if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+            android.view.DisplayCutout cutout = insets.getDisplayCutout();
+            l = Math.max(l, cutout.getSafeInsetLeft());
+            t = Math.max(t, cutout.getSafeInsetTop());
+            r = Math.max(r, cutout.getSafeInsetRight());
+            b = Math.max(b, cutout.getSafeInsetBottom());
+        }
+        return setInsets(l, t, r, b);
     }
 
     public void setDark(boolean dark) {
@@ -213,37 +271,56 @@ public class TailNativeView extends FrameLayout {
      * Native Android text measurement helper (StaticLayout) returning {widthDp, heightDp}.
      */
     public static float[] measureText(Context ctx, String text, float fontSizeSp, int weight, boolean mono, float maxWidthDp) {
+        return measureText(ctx.getResources().getDisplayMetrics(), text, fontSizeSp, weight, mono, maxWidthDp);
+    }
+
+    private static float[] measureText(DisplayMetrics dm, String text, float fontSizeSp, int weight, boolean mono, float maxWidthDp) {
         if (text == null || text.isEmpty()) {
             return new float[]{0f, fontSizeSp * 1.42f};
         }
-        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
         TextPaint paint = new TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, dm));
-        int style = weight >= 600 ? Typeface.BOLD : Typeface.NORMAL;
-        paint.setTypeface(Typeface.create(mono ? Typeface.MONOSPACE : Typeface.SANS_SERIF, style));
+        paint.setTypeface(makeTypeface(mono, weight));
         int widthPx = maxWidthDp > 0
             ? Math.max(1, Math.round(maxWidthDp * dm.density))
-            : Math.max(1, (int) Math.ceil(paint.measureText(text)));
+            : Math.max(1, (int) Math.ceil(Layout.getDesiredWidth(text, paint)));
         StaticLayout sl = StaticLayout.Builder.obtain(text, 0, text.length(), paint, widthPx)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setIncludePad(false)
+            .setIncludePad(true)
+            .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
             .build();
         float maxLineW = 0f;
         for (int i = 0; i < sl.getLineCount(); i++) {
             float lw = sl.getLineWidth(i);
             if (lw > maxLineW) maxLineW = lw;
         }
-        return new float[]{maxLineW / dm.density, Math.max(fontSizeSp * 1.2f, sl.getHeight() / dm.density)};
+        float widthDp = maxLineW / dm.density;
+        if (maxWidthDp > 0) widthDp = Math.min(widthDp, maxWidthDp);
+        return new float[]{widthDp, sl.getHeight() / dm.density};
     }
 
     public void render() {
+        render(false);
+    }
+
+    private void render(boolean resize) {
         DisplayMetrics dm = getResources().getDisplayMetrics();
+        float oldDensity = density;
+        float scale = getResources().getConfiguration().fontScale;
+        boolean refresh = density != dm.density || fontScale != scale || renderedDark != dark;
+        density = dm.density;
+        fontScale = scale;
+        renderedDark = dark;
         int wPx = getWidth() > 0 ? getWidth() : dm.widthPixels;
         int hPx = getHeight() > 0 ? getHeight() : dm.heightPixels;
-        int usableH = Math.max(100, hPx - topInsetPx - botInsetPx);
-        widthDp = wPx / density;
-        heightDp = usableH / density;
-        String json = bridge.render(widthDp, heightDp, dark);
+        widthDp = Math.max(1, wPx - getPaddingLeft() - getPaddingRight()) / density;
+        heightDp = Math.max(1, hPx - getPaddingTop() - getPaddingBottom()) / density;
+        String json = resize && rootNodeId > 0 ? bridge.resize(widthDp, heightDp, dark)
+            : bridge.render(widthDp, heightDp, dark);
+        if (refresh && rootNodeId > 0 && (json == null || !json.trim().startsWith("{"))) {
+            refreshConfiguration(oldDensity);
+            if (json == null || json.isEmpty()) json = "[]";
+        }
         applyTree(json);
     }
 
@@ -322,7 +399,6 @@ public class TailNativeView extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 Math.max(1, dp(obj.optDouble("h", heightDp)))
             );
-            lp.topMargin = topInsetPx;
             addView(tree, lp);
             lastPatchOps = -1;
             Log.d("TailNative", "full mount id=" + rootNodeId + " views=" + viewsById.size());
@@ -362,17 +438,18 @@ public class TailNativeView extends FrameLayout {
                 // Only a row root needs deferred creation by the viewport.
                 boolean defer = false;
                 for (int j = 0; j < virtualLists.size(); j++) {
-                    defer |= virtualLists.valueAt(j).apply(op, id, pid, idx, n);
+                    VirtualRows rows = virtualLists.valueAt(j);
+                    if (!rows.dirty && (pid == rows.owner || id == rows.owner)) {
+                        rememberAnchors(rows);
+                    }
+                    defer |= rows.apply(op, id, pid, idx, n);
                 }
                 if (defer) continue;
                 switch (op) {
                     case "r": {
                         View v = viewsById.get(id);
                         if (v != null) {
-                            unregisterSubtree(v);
-                            if (v.getParent() instanceof ViewGroup) {
-                                ((ViewGroup) v.getParent()).removeView(v);
-                            }
+                            detachView(v, virtualLists.get(pid));
                         }
                         break;
                     }
@@ -448,6 +525,41 @@ public class TailNativeView extends FrameLayout {
         }
     }
 
+    private static final class Anchor {
+        final int offset;
+        int before, after;
+        JSONObject next;
+
+        Anchor(int offset) { this.offset = offset; }
+    }
+
+    // Save each visible keyed row before the first edit. If the top row is
+    // removed, the next surviving row can still keep its screen position.
+    private void rememberAnchors(VirtualRows rows) {
+        ScrollContainer sv = (ScrollContainer) viewsById.get(rows.owner);
+        int y = sv.viewportY();
+        rows.anchors.clear();
+        if (y <= 0) return;
+        for (int i = 0; i < rows.mounted.size(); i++) {
+            int id = rows.mounted.keyAt(i);
+            JSONObject n = metaById.get(id);
+            if (n == null || n.optString("k").isEmpty() || n.optDouble("h", 0) <= 0) continue;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rows.mounted.valueAt(i).getLayoutParams();
+            int offset = lp.topMargin - y;
+            if (offset < sv.getHeight() && offset + lp.height > 0) {
+                rows.anchors.put(n.optString("k"), new Anchor(offset));
+            }
+        }
+        // A duplicate outside the viewport also makes a key ambiguous.
+        if (rows.anchors.isEmpty()) return;
+        for (int i = 0; i < rows.children.length(); i++) {
+            JSONObject child = rows.children.optJSONObject(i);
+            if (child == null) continue;
+            Anchor anchor = rows.anchors.get(child.optString("k"));
+            if (anchor != null) anchor.before++;
+        }
+    }
+
     private void refreshVirtualLists() {
         // Synchronizing the viewport can attach or detach nested lists.
         List<Integer> ids = new ArrayList<>();
@@ -466,12 +578,33 @@ public class TailNativeView extends FrameLayout {
             JSONObject doc = metaById.get(id);
             int h = Math.max(1, dp(doc.optDouble("h", 0)));
             double bottom = 0;
+            int y = sv.viewportY();
             for (int i = 0; i < rows.children.length(); i++) {
                 JSONObject child = rows.children.optJSONObject(i);
-                if (child != null) bottom = Math.max(bottom, child.optDouble("y", 0) + child.optDouble("h", 0));
+                if (child == null) continue;
+                double top = child.optDouble("y", 0);
+                bottom = Math.max(bottom, top + child.optDouble("h", 0));
+                if (rows.anchors.isEmpty()) continue;
+                Anchor anchor = rows.anchors.get(child.optString("k"));
+                if (anchor != null) {
+                    anchor.after++;
+                    anchor.next = child;
+                }
             }
-            box.setMinimumHeight(Math.max(h, dp(bottom + doc.optDouble("pb", 0))));
-            syncVirtualChildren(box, rows, sv.getScrollY(), h);
+            int first = Integer.MAX_VALUE;
+            for (Anchor anchor : rows.anchors.values()) {
+                if (anchor.before == 1 && anchor.after == 1 && anchor.offset < first
+                        && anchor.next.optDouble("h", 0) > 0) {
+                    first = anchor.offset;
+                    y = dp(anchor.next.optDouble("y", 0)) - anchor.offset;
+                }
+            }
+            rows.anchors.clear();
+            int height = Math.max(h, dp(bottom + doc.optDouble("pb", 0)));
+            box.setMinimumHeight(height);
+            y = Math.max(0, Math.min(y, height - h));
+            if (y != sv.viewportY()) sv.restoreAfterLayout(y);
+            syncVirtualChildren(box, rows, y, h);
         }
     }
 
@@ -607,9 +740,60 @@ public class TailNativeView extends FrameLayout {
         }
     }
 
+    // A session compares dp and sp, so fixed-size nodes can be absent from
+    // the patch even though their native pixel dimensions have changed.
+    private void refreshConfiguration(float oldDensity) {
+        suppressEvents = true;
+        for (int i = 0; i < viewsById.size(); i++) {
+            int id = viewsById.keyAt(i);
+            View v = viewsById.valueAt(i);
+            JSONObject n = metaById.get(id);
+            if (v instanceof ScrollContainer && density != oldDensity) {
+                ScrollContainer sv = (ScrollContainer) v;
+                sv.restoreAfterLayout(Math.round(sv.viewportY() * density / oldDensity));
+            }
+            patchView(id, v, n, n);
+        }
+        for (int i = 0; i < virtualLists.size(); i++) virtualLists.valueAt(i).dirty = true;
+    }
+
+    private void applyFont(TextView tv, JSONObject n) {
+        int fallback = "input".equals(n.optString("t")) ? 14 : 13;
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) n.optDouble("fs", fallback));
+        tv.setTypeface(makeTypeface(n));
+    }
+
+    private void bindOptions(Spinner sp, JSONObject n, List<String> opts) {
+        final int fg = n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(getContext(), android.R.layout.simple_spinner_item, opts) {
+            @Override public View getView(int pos, View conv, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(pos, conv, parent);
+                tv.setTextColor(fg);
+                applyFont(tv, n);
+                return tv;
+            }
+            @Override public View getDropDownView(int pos, View conv, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(pos, conv, parent);
+                tv.setTextColor(dark ? 0xFFF1F5F9 : 0xFF0F172A);
+                tv.setBackgroundColor(dark ? 0xFF1E293B : 0xFFFFFFFF);
+                tv.setPadding(dp(12), dp(10), dp(12), dp(10));
+                applyFont(tv, n);
+                return tv;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sp.setAdapter(adapter);
+        sp.setPadding(dp(8), 0, dp(8), 0);
+    }
+
     private void patchView(int id, View v, JSONObject old, JSONObject n) {
         String tag = n.optString("t", "div");
         boolean disabled = n.optBoolean("dis", false);
+
+        boolean refresh = old == n;
+        boolean fontChanged = refresh || old == null || old.optDouble("fs", 0) != n.optDouble("fs", 0)
+            || old.optInt("fw") != n.optInt("fw") || old.optBoolean("mo") != n.optBoolean("mo");
+        if (fontChanged && v instanceof TextView && !(v instanceof Switch)) applyFont((TextView) v, n);
 
         // Update frame only when coordinates or size changed.
         if (id == rootNodeId) {
@@ -617,14 +801,13 @@ public class TailNativeView extends FrameLayout {
             ViewGroup.LayoutParams glp = v.getLayoutParams();
             if (glp instanceof FrameLayout.LayoutParams) {
                 FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) glp;
-                if (flp.height != newH || flp.topMargin != topInsetPx) {
+                if (flp.height != newH) {
                     flp.height = newH;
-                    flp.topMargin = topInsetPx;
                     v.setLayoutParams(flp);
                 }
             }
             int rootBg = n.optInt("bg", dark ? 0xFF0F172A : 0xFFF8FAFC);
-            if (old == null || old.optInt("bg", 0) != n.optInt("bg", 0)) {
+            if (refresh || old == null || old.optInt("bg", 0) != n.optInt("bg", 0)) {
                 setBackgroundColor(rootBg);
                 if (themeListener != null) {
                     themeListener.onRootBackgroundChanged(rootBg, dark);
@@ -645,7 +828,7 @@ public class TailNativeView extends FrameLayout {
             }
         }
 
-        boolean styleChanged = old == null
+        boolean styleChanged = refresh || old == null
             || old.optInt("bg", 0) != n.optInt("bg", 0)
             || old.optInt("bd", 0) != n.optInt("bd", 0)
             || old.optDouble("bw", 0) != n.optDouble("bw", 0)
@@ -695,7 +878,7 @@ public class TailNativeView extends FrameLayout {
                 EditText et = (EditText) v;
                 String newVal = n.optString("v", "");
                 // Never stomp text if the native EditText already matches (preserves cursor & IME composition).
-                if (!et.getText().toString().equals(newVal)) {
+                if (!refresh && !et.getText().toString().equals(newVal)) {
                     int sel = et.getSelectionStart();
                     et.setText(newVal);
                     int len = et.getText().length();
@@ -706,7 +889,11 @@ public class TailNativeView extends FrameLayout {
                 et.setEnabled(!disabled);
                 if (styleChanged) {
                     et.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
-                    et.setBackground(makeBg(n, dark ? 0xFF1E293B : 0xFFFFFFFF));
+                    boolean multi = "textarea".equals(tag);
+                    et.setHintTextColor(dark ? 0xFF64748B : 0xFF94A3B8);
+                    et.setBackground(makeBg(n, dark ? (multi ? 0xFF0F172A : 0xFF1E293B) : 0xFFFFFFFF));
+                    int px = dp(multi ? 10 : 12), py = dp(multi ? 8 : 6);
+                    et.setPadding(px, py, px, py);
                 }
                 break;
             }
@@ -715,27 +902,7 @@ public class TailNativeView extends FrameLayout {
                 String oldOp = old != null ? old.optString("op", "") : "";
                 String newOp = n.optString("op", "");
                 List<String> opts = splitOptions(newOp);
-                if (!oldOp.equals(newOp)) {
-                    final int fg = n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A);
-                    final float fs = (float) n.optDouble("fs", 13);
-                    ArrayAdapter<String> adapter = new ArrayAdapter<String>(getContext(), android.R.layout.simple_spinner_item, opts) {
-                        @Override public View getView(int pos, View conv, ViewGroup parent) {
-                            TextView tv = (TextView) super.getView(pos, conv, parent);
-                            tv.setTextColor(fg);
-                            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, fs);
-                            return tv;
-                        }
-                        @Override public View getDropDownView(int pos, View conv, ViewGroup parent) {
-                            TextView tv = (TextView) super.getDropDownView(pos, conv, parent);
-                            tv.setTextColor(dark ? 0xFFF1F5F9 : 0xFF0F172A);
-                            tv.setBackgroundColor(dark ? 0xFF1E293B : 0xFFFFFFFF);
-                            tv.setPadding(dp(12), dp(10), dp(12), dp(10));
-                            return tv;
-                        }
-                    };
-                    adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-                    sp.setAdapter(adapter);
-                }
+                if (!oldOp.equals(newOp) || fontChanged || styleChanged) bindOptions(sp, n, opts);
                 int idx = opts.indexOf(n.optString("v", ""));
                 if (idx >= 0 && sp.getSelectedItemPosition() != idx) {
                     sp.setSelection(idx, false);
@@ -757,6 +924,7 @@ public class TailNativeView extends FrameLayout {
             }
             case "checkbox": {
                 CheckBox cb = (CheckBox) v;
+                if (styleChanged) cb.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
                 String newTx = n.optString("tx", "");
                 if (!cb.getText().toString().equals(newTx)) {
                     cb.setText(newTx);
@@ -837,8 +1005,10 @@ public class TailNativeView extends FrameLayout {
     }
 
     private Typeface makeTypeface(JSONObject n) {
-        boolean mono = n.optBoolean("mo", false);
-        int weight = n.optInt("fw", 400);
+        return makeTypeface(n.optBoolean("mo", false), n.optInt("fw", 400));
+    }
+
+    private static Typeface makeTypeface(boolean mono, int weight) {
         int style = weight >= 600 ? Typeface.BOLD : Typeface.NORMAL;
         return Typeface.create(mono ? Typeface.MONOSPACE : Typeface.SANS_SERIF, style);
     }
@@ -1203,9 +1373,29 @@ public class TailNativeView extends FrameLayout {
         private String handler = "";
         private int last;
         private boolean pending;
+        private int restoreY = -1;
 
         ScrollContainer(Context ctx) {
             super(ctx);
+        }
+
+        int viewportY() {
+            return restoreY >= 0 ? restoreY : getScrollY();
+        }
+
+        // A prepend near the bottom can exceed the old measured scroll range.
+        // Coalesce multiple patch frames until the new range is available.
+        void restoreAfterLayout(int y) {
+            restoreY = y;
+            requestLayout();
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            if (restoreY < 0) return;
+            int y = restoreY;
+            restoreY = -1;
+            scrollTo(0, y);
         }
 
         void setHandlerName(String name) {
@@ -1260,6 +1450,8 @@ public class TailNativeView extends FrameLayout {
         final JSONArray children;
         final SparseArray<RowSlot> records = new SparseArray<>();
         final SparseArray<View> mounted = new SparseArray<>();
+        final HashMap<String, Anchor> anchors = new HashMap<>();
+        final ViewPool pool = new ViewPool();
         boolean dirty;
 
         VirtualRows(int owner, JSONArray children) {
@@ -1362,25 +1554,98 @@ public class TailNativeView extends FrameLayout {
         }
     }
 
+    // One bounded pool per viewport, counting individual native controls,
+    // including descendants. Stateful widgets and nested scrollers stay out.
+    private static final class ViewPool {
+        private static final int LIMIT = 32;
+        private final List<View> idle = new ArrayList<>();
+
+        void put(View v, String key) {
+            if (v instanceof DropBox) {
+                DropBox box = (DropBox) v;
+                for (int i = box.getChildCount() - 1; i >= 0; i--) {
+                    View child = box.getChildAt(i);
+                    box.removeViewAt(i);
+                    put(child, key);
+                }
+                box.drop = box.over = box.value = "";
+            } else if (v.getClass() == ImageView.class) {
+                ((ImageView) v).setImageDrawable(null);
+            } else if (v.getClass() != TextView.class && v.getClass() != Button.class) {
+                return;
+            }
+            v.setTag(key);
+            v.setOnClickListener(null);
+            v.setOnLongClickListener(null);
+            v.setOnTouchListener(null);
+            v.setClickable(v instanceof Button);
+            v.setLongClickable(false);
+            v.setPressed(false);
+            v.setTranslationZ(0);
+            v.setAlpha(1f);
+            v.setBackground(null);
+            if (idle.size() == LIMIT) idle.remove(0);
+            idle.add(v);
+        }
+
+        <T extends View> T take(Class<T> type, String key) {
+            int match = -1;
+            for (int i = idle.size() - 1; i >= 0; i--) {
+                View v = idle.get(i);
+                if (v.getClass() != type) continue;
+                if (key.equals(v.getTag())) {
+                    match = i;
+                    break;
+                }
+                match = i;
+            }
+            return match < 0 ? null : type.cast(idle.remove(match));
+        }
+    }
+
+    private void detachView(View view, VirtualRows rows) {
+        String key = "";
+        if (rows != null && !view.hasFocus() && !view.hasTransientState()) {
+            JSONObject n = metaById.get((Integer) view.getTag());
+            if (n != null) key = n.optString("k");
+            if (!key.isEmpty()) view.cancelPendingInputEvents();
+        }
+        unregisterSubtree(view);
+        if (view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).removeView(view);
+        }
+        if (!key.isEmpty()) rows.pool.put(view, key);
+    }
+
     private void syncVirtualChildren(FrameLayout box, VirtualRows rows, int scrollY, int viewH) {
         JSONArray ch = rows.children;
         SparseArray<View> mounted = rows.mounted;
         int overscan = dp(160);
         int topBound = scrollY - overscan;
         int botBound = scrollY + viewH + overscan;
+        // Detach first so a jump in either direction can use the old window.
+        for (int i = mounted.size() - 1; i >= 0; i--) {
+            View view = mounted.valueAt(i);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) view.getLayoutParams();
+            if (lp.topMargin + lp.height < topBound || lp.topMargin > botBound) {
+                detachView(view, rows);
+                mounted.removeAt(i);
+            }
+        }
         int position = 0;
         for (int i = 0; i < ch.length(); i++) {
             JSONObject c = ch.optJSONObject(i);
             if (c == null) continue;
             int cy = dp(c.optDouble("y", 0));
             int chPx = Math.max(1, dp(c.optDouble("h", 0)));
-            boolean visible = (cy + chPx) >= topBound && cy <= botBound;
+            if (cy + chPx < topBound || cy > botBound) continue;
             int id = c.optInt("id", 0);
             // Legacy full trees have no IDs and never receive patch operations.
             int key = id > 0 ? id : ~i;
             View cur = mounted.get(key);
-            if (visible && cur == null) {
-                View child = buildView(c);
+            if (cur == null) {
+                String rowKey = c.optString("k");
+                View child = rowKey.isEmpty() ? buildView(c) : buildView(c, rows.pool, rowKey);
                 FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
                     Math.max(1, dp(c.optDouble("w", 0))),
                     chPx
@@ -1389,12 +1654,8 @@ public class TailNativeView extends FrameLayout {
                 clp.topMargin = cy;
                 box.addView(child, position++, clp);
                 mounted.put(key, child);
-            } else if (visible) {
+            } else {
                 moveChild(box, cur, position++);
-            } else if (cur != null) {
-                unregisterSubtree(cur);
-                box.removeView(cur);
-                mounted.remove(key);
             }
         }
     }
@@ -1418,6 +1679,10 @@ public class TailNativeView extends FrameLayout {
     }
 
     private View buildView(JSONObject n) {
+        return buildView(n, null, "");
+    }
+
+    private View buildView(JSONObject n, ViewPool pool, String rowKey) {
         Context ctx = getContext();
         String tag = n.optString("t", "div");
         JSONObject ev = n.optJSONObject("ev");
@@ -1433,10 +1698,14 @@ public class TailNativeView extends FrameLayout {
             case "p":
             case "span":
             case "label": {
-                TextView tv = new TextView(ctx);
+                TextView tv = pool == null ? null : pool.take(TextView.class, rowKey);
+                if (tv == null) tv = new TextView(ctx);
+                else {
+                    tv.setSingleLine(false);
+                    tv.setEllipsize(null);
+                }
                 tv.setText(n.optString("tx", ""));
-                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) n.optDouble("fs", 13));
-                tv.setTypeface(makeTypeface(n));
+                applyFont(tv, n);
                 tv.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
                 boolean isBadge = n.optInt("bg", 0) != 0 || n.optDouble("r", 0) > 0 || n.optDouble("bw", 0) > 0;
                 if (isBadge) {
@@ -1457,11 +1726,11 @@ public class TailNativeView extends FrameLayout {
                 break;
             }
             case "button": {
-                Button btn = new Button(ctx);
+                Button btn = pool == null ? null : pool.take(Button.class, rowKey);
+                if (btn == null) btn = new Button(ctx);
                 btn.setAllCaps(false);
                 btn.setText(n.optString("tx", ""));
-                btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) n.optDouble("fs", 13));
-                btn.setTypeface(makeTypeface(n));
+                applyFont(btn, n);
                 btn.setTextColor(n.optInt("c", 0xFFFFFFFF));
                 btn.setBackground(makeButtonBg(n, 0xFF2563EB, disabled));
                 btn.setEnabled(!disabled);
@@ -1475,8 +1744,7 @@ public class TailNativeView extends FrameLayout {
                 et.setSingleLine(true);
                 et.setText(n.optString("v", ""));
                 et.setHint(n.optString("ph", ""));
-                et.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) n.optDouble("fs", 14));
-                et.setTypeface(makeTypeface(n));
+                applyFont(et, n);
                 et.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
                 et.setHintTextColor(dark ? 0xFF64748B : 0xFF94A3B8);
                 et.setBackground(makeBg(n, dark ? 0xFF1E293B : 0xFFFFFFFF));
@@ -1498,8 +1766,7 @@ public class TailNativeView extends FrameLayout {
                 et.setVerticalScrollBarEnabled(true);
                 et.setText(n.optString("v", ""));
                 et.setHint(n.optString("ph", ""));
-                et.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) n.optDouble("fs", 13));
-                et.setTypeface(makeTypeface(n));
+                applyFont(et, n);
                 et.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
                 et.setHintTextColor(dark ? 0xFF64748B : 0xFF94A3B8);
                 et.setBackground(makeBg(n, dark ? 0xFF0F172A : 0xFFFFFFFF));
@@ -1512,29 +1779,8 @@ public class TailNativeView extends FrameLayout {
             case "select": {
                 Spinner sp = new Spinner(ctx);
                 List<String> opts = splitOptions(n.optString("op", ""));
-                final int fg = n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A);
-                final float fs = (float) n.optDouble("fs", 13);
-                ArrayAdapter<String> adapter = new ArrayAdapter<String>(ctx, android.R.layout.simple_spinner_item, opts) {
-                    @Override
-                    public View getView(int pos, View conv, ViewGroup parent) {
-                        TextView tv = (TextView) super.getView(pos, conv, parent);
-                        tv.setTextColor(fg);
-                        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, fs);
-                        return tv;
-                    }
-                    @Override
-                    public View getDropDownView(int pos, View conv, ViewGroup parent) {
-                        TextView tv = (TextView) super.getDropDownView(pos, conv, parent);
-                        tv.setTextColor(dark ? 0xFFF1F5F9 : 0xFF0F172A);
-                        tv.setBackgroundColor(dark ? 0xFF1E293B : 0xFFFFFFFF);
-                        tv.setPadding(dp(12), dp(10), dp(12), dp(10));
-                        return tv;
-                    }
-                };
-                adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-                sp.setAdapter(adapter);
+                bindOptions(sp, n, opts);
                 sp.setBackground(makeBg(n, dark ? 0xFF1E293B : 0xFFFFFFFF));
-                sp.setPadding(dp(8), 0, dp(8), 0);
                 sp.setEnabled(!disabled);
                 String curVal = n.optString("v", "");
                 int selIdx = opts.indexOf(curVal);
@@ -1559,6 +1805,7 @@ public class TailNativeView extends FrameLayout {
             }
             case "checkbox": {
                 CheckBox cb = new CheckBox(ctx);
+                applyFont(cb, n);
                 cb.setText(n.optString("tx", ""));
                 cb.setChecked(n.optBoolean("ck", false));
                 cb.setTextColor(n.optInt("c", dark ? 0xFFF1F5F9 : 0xFF0F172A));
@@ -1582,7 +1829,8 @@ public class TailNativeView extends FrameLayout {
                 break;
             }
             case "img": {
-                ImageView iv = new ImageView(ctx);
+                ImageView iv = pool == null ? null : pool.take(ImageView.class, rowKey);
+                if (iv == null) iv = new ImageView(ctx);
                 iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 Bitmap bm = getCachedBitmap(n.optString("src", ""));
                 if (bm != null) {
@@ -1593,7 +1841,8 @@ public class TailNativeView extends FrameLayout {
             }
             default: {
                 boolean scrollY = n.optBoolean("sy", false);
-                FrameLayout box = new DropBox(ctx);
+                FrameLayout recycled = pool == null || scrollY ? null : pool.take(DropBox.class, rowKey);
+                FrameLayout box = recycled == null ? new DropBox(ctx) : recycled;
                 JSONArray ch = n.optJSONArray("ch");
                 // A bound list already has a Go-managed window with spacers.
                 boolean bound = ev != null && !ev.optString("scroll").isEmpty();
@@ -1634,7 +1883,7 @@ public class TailNativeView extends FrameLayout {
                         for (int i = 0; i < ch.length(); i++) {
                             JSONObject c = ch.optJSONObject(i);
                             if (c == null) continue;
-                            View child = buildView(c);
+                            View child = scrollY ? buildView(c) : buildView(c, pool, rowKey);
                             FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
                                 Math.max(1, dp(c.optDouble("w", 0))),
                                 Math.max(1, dp(c.optDouble("h", 0)))

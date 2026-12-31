@@ -9,7 +9,7 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 | `New(title string, width, height float64) *App` | Create main window (`darkMode: "auto"`). |
 | `TemplateCompiler(fn func(string) (string, error)) *App` | Expand source at load time in main and secondary windows, live reload and headless tests. [Component guide](components.md) |
 | `Headless(tpl string, data any, dark bool) (*Headless, error)` | Render a detached app for synchronous template, layout and event tests. |
-| `Run(tpl string, data any) error` | Render template and start native event loop. |
+| `Run(tpl string, data any) error` | Own the desktop event loop or attach to the [mobile host](mobile.md#one-go-main-on-five-platforms) and return. |
 | `RunFile(path string, data any) error` | Load and live-watch template file on disk. |
 | `Watch(path string) *App` | Enable live hot reload from `path` (CLI equivalent: `--watch <path>`). |
 | `MinSize(width, height float64) *App` | Set minimum window content size (points). |
@@ -20,7 +20,7 @@ Concise reference for `github.com/akapril/tailnative` (working tree).
 | `Update()` | Schedule a thread-safe re-render on the UI thread. |
 | `Dispatch(fn func())` | Run `fn` on the UI thread and re-render (safe from goroutines). |
 | `OnPause` / `OnResume` / `OnThemeChange` / `OnSaveState` / `OnRestoreState` | Unified lifecycle & state persistence hooks (`Trigger*` / `SaveState` / `RestoreState` for host shells). |
-| `Quit()` | Close the event loop cleanly. |
+| `Quit()` | Close the desktop loop or finish the Android Activity. No effect on iOS. |
 
 ### AppKit startup
 
@@ -151,11 +151,28 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 - **Color & Surface:** `bg-*`, `text-*`, `border`, `border-*`, `rounded-*`, `shadow-sm/md`, `backdrop-blur`, `opacity-*`, `hidden`, `dark:*`
 - **Typography:** `font-normal/medium/semibold/bold`, `font-mono`, `truncate`, `text-*`
 
+## Display scaling and safe areas
+
+Use logical units for layout, including explicit `px` sizes. Each native host converts between its window coordinates and display pixels. A 40-unit frame keeps its logical size when the backing scale changes. The main layout starts inside the usable client area. Child positions and overlay anchors remain local to their parent.
+
+Text preferences affect font measurement and rendering. Automatic heights can grow with text. Explicit heights, fixed list rows and canvas dimensions keep their declared size. Leave room for larger text, use `break-words` for wrapping and place long forms in a scroll container. The standalone Go `Layout` function takes the dimensions supplied by its caller.
+
+| Host | Coordinates and usable area | Text preference |
+| --- | --- | --- |
+| macOS | AppKit points and content view safe area | Preferred body size relative to 13 pt, refreshed on activation and display or font notifications |
+| Windows | Per-window logical units at 96 DPI, with system DPI fallback on older hosts | Accessibility text size from 100% to 225%, refreshed on settings changes |
+| Linux | GTK client allocation in logical pixels, with GTK handling the backing scale | `gtk-xft-dpi` relative to 96 DPI for CSS and Pango, default 1× when unset |
+| Android | dp inside the combined system bar, cutout and keyboard insets | Android converts sp using the current display metrics and supplies measured heights in dp |
+| iOS | UIKit points inside the root view’s four safe-area insets | Dynamic Type via `UIFontMetrics` and the current view traits |
+
 ## Cross-Platform Feature Matrix
 
 | Feature | macOS (`AppKit`) | Windows (`Win32`) | Linux (`GTK3`) | Android (`mobile/android`) | iOS (`UIKit`) |
 | --- | :---: | :---: | :---: | :---: | :---: |
+| [Shared Go main](mobile.md#one-go-main-on-five-platforms) (`New`, `On`, `Dispatch`, `Run`) | AppKit | Win32 | GTK3 | Generated Activity | Generated UIKit host |
 | `CGO_ENABLED=0` | ✅ | ✅ | ✅ | NDK (`CGO_ENABLED=1`) | `CGO_ENABLED=1` |
+| [Display scaling and safe areas](#display-scaling-and-safe-areas) | AppKit controls | Per-monitor DPI build | GTK3 at 1× and 2× | Pixel 6a test app | iOS 18.5 simulator |
+| [Native text measurement](mobile.md#android-text-measurement) | NSString | GDI | Pango | StaticLayout via HostActivity | NSString |
 | [Gallery desktop example](../examples/15-gallery/) | Light and dark interaction | amd64 and arm64 builds | GTK3 arm64 under Xvfb | Desktop example only | Desktop example only |
 | [Sibling patch indices](mobile.md#incremental-updates) | Shared matching, AppKit bindings | Shared patch stream | Shared patch stream | Indexed insert and move on Pixel 6a | Shared patch stream, build only |
 | [Component libraries](components.md) | App compiler | App compiler | App compiler | Expand before `mobile.Session` | App compiler |
@@ -175,6 +192,7 @@ Zero-dependency built-in engine (no `html/template`, `net/url`, or `encoding/jso
 | [SplitPane](splitpane.md) and `on:drag` | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test with sample frames | UIKit build |
 | [Proof](../examples/11-proof/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [TreeSelect, Cascader](hierarchy.md) and [Pagination](pagination.md) models | Go | Go | Go | Go | Go |
+| [Keyed row recycling and anchoring](virtuallist.md#native-row-recycling) | AppKit controls | amd64 build | GTK3 under Xvfb (amd64) | Pixel 6a | iOS 18.5 simulator |
 | [VirtualList](virtuallist.md) and `on:scroll` | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Pixel 6a renderer test with sample frames | UIKit build |
 | [Folio](../examples/10-folio/) workflow | AppKit | Win32 build | GTK3 under Xvfb (arm64) | Desktop example only | Desktop example only |
 | [Calendar](datepicker.md) and [choice](choice.md) models | Go | Go | Go | Go | Go |

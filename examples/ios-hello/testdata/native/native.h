@@ -94,6 +94,54 @@ static void verify(UIView *root, UITextField *field) {
         EXPECT(position != nil, "focus.position");
         field.selectedTextRange = [field textRangeFromPosition:position toPosition:position];
         EXPECT(caretAt(field, 2), "focus.caret");
+        UIViewController *controller = testWindow.rootViewController;
+        UIView *tree = GET(UIView, "root");
+        CGRect original = root.bounds;
+        UIEdgeInsets before = root.safeAreaInsets;
+        EXPECT(tree.superview == root && CGRectEqualToRect(tree.frame, UIEdgeInsetsInsetRect(original, before)),
+               "viewport.initial");
+        controller.additionalSafeAreaInsets = UIEdgeInsetsMake(5, 13, 7, 19);
+        [root layoutIfNeeded];
+        EXPECT(root.safeAreaInsets.left == before.left + 13 && root.safeAreaInsets.right == before.right + 19 &&
+               CGRectEqualToRect(tree.frame, UIEdgeInsetsInsetRect(original, root.safeAreaInsets)),
+               "viewport.insets");
+        // Exercise a landscape-sized controller without rotating the device.
+        CGRect swapped = CGRectMake(0, 0, original.size.height, original.size.width);
+        root.bounds = swapped;
+        [root layoutIfNeeded];
+        EXPECT(CGRectEqualToRect(tree.frame, UIEdgeInsetsInsetRect(swapped, root.safeAreaInsets)),
+               "viewport.resize");
+        root.bounds = original;
+        controller.additionalSafeAreaInsets = UIEdgeInsetsZero;
+        [root layoutIfNeeded];
+        EXPECT(tree == GET(UIView, "root") && CGRectEqualToRect(tree.frame, UIEdgeInsetsInsetRect(original, before)) &&
+               field == GET(UITextField, "name") && caretAt(field, 2), "viewport.restore");
+        if (@available(iOS 17.0, *)) {
+            // Override only this view's category, preserving device preferences.
+            root.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryLarge;
+            [root updateTraitsIfNeeded];
+            UITextView *editor = GET(UITextView, "editor");
+            CGFloat textSize = greeting.font.pointSize, buttonSize = greet.titleLabel.font.pointSize;
+            CGFloat inputSize = field.font.pointSize, editorSize = editor.font.pointSize;
+            CGFloat textHeight = greeting.frame.size.height;
+            root.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryAccessibilityMedium;
+            [root updateTraitsIfNeeded];
+            CGFloat ratio = [UIFontMetrics.defaultMetrics scaledValueForValue:17 compatibleWithTraitCollection:root.traitCollection] / 17;
+            EXPECT(ratio > 1 && greeting == GET(UILabel, "greeting") && greeting.frame.size.height > textHeight &&
+                   fabs(greeting.font.pointSize - textSize * ratio) < 0.01 &&
+                   greet == GET(UIButton, "greet") && fabs(greet.titleLabel.font.pointSize - buttonSize * ratio) < 0.01,
+                   "dynamic-type.label-button");
+            EXPECT(editor && editor == GET(UITextView, "editor") && fabs(editor.font.pointSize - editorSize * ratio) < 0.01 &&
+                   field == GET(UITextField, "name") && fabs(field.font.pointSize - inputSize * ratio) < 0.01 &&
+                   caretAt(field, 2) && [field.text isEqualToString:sample], "dynamic-type.editors");
+            root.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryLarge;
+            [root updateTraitsIfNeeded];
+            EXPECT(greeting.font.pointSize == textSize && greeting.frame.size.height == textHeight &&
+                   greet.titleLabel.font.pointSize == buttonSize && field.font.pointSize == inputSize &&
+                   editor.font.pointSize == editorSize && caretAt(field, 2), "dynamic-type.restore");
+            [root.traitOverrides removeTrait:UITraitPreferredContentSizeCategory.class];
+            [root updateTraitsIfNeeded];
+        }
         [greet sendActionsForControlEvents:UIControlEventTouchUpInside];
         EXPECT(labelEquals(greeting, @"Hello, 海图 A7!") && labelEquals(count, @"1 calls") &&
                fabsf(progress.progress - 0.2f) < 0.001f,
@@ -172,6 +220,17 @@ static void verify(UIView *root, UITextField *field) {
         EXPECT(GET(UIImageView, "image") == image && NODE("image") == imageID && image.image &&
                GET(UIButton, "greet") == greet && GET(UISwitch, "switch") == toggle,
                "reuse.siblings");
+        TNProbeList(0);
+        UIScrollView *list = GET(UIScrollView, "list");
+        UIButton *first = GET(UIButton, "row-0");
+        EXPECT(list && first && list.contentSize.height == 4000 && !GET(UIButton, "row-50"), "list.window");
+        list.contentOffset = CGPointMake(0, 2007);
+        EXPECT(!GET(UIButton, "row-0") && first.superview == list &&
+               ![first.currentTitle isEqualToString:@"0"] && GET(UIButton, "row-50"), "list.recycle");
+        UIButton *anchor = GET(UIButton, "row-50");
+        TNProbeList(-3);
+        EXPECT(GET(UIButton, "row-50") == anchor && list.contentOffset.y == 2127 &&
+               list.contentSize.height == 4120, "list.anchor");
         NSString *done = [NSString stringWithFormat:@"PASS checks=%lu", (unsigned long)passed];
         status(testWindow, done, YES);
         note(done);

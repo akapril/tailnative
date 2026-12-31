@@ -35,6 +35,7 @@ def replace_once(text, old, new):
 main = (source / "main.go").read_text()
 main = replace_once(main, "app.Run(ui, s)", "runProbe(app, s)")
 for marker, name in [
+    ('class="flex flex-col gap-3 p-4 bg-slate-50 dark:bg-slate-900"', "root"),
     ('on:click="greet"', "greet"),
     ('on:click="reset"', "reset"),
     ('>{{.Greeting}}</span>', "greeting"),
@@ -45,7 +46,8 @@ for marker, name in [
 ]:
     main = replace_once(main, marker, f' id="probe-{name}" {marker}')
 main = replace_once(main, "<input class=", (
-    '<img id="probe-image" key="picture" class="w-8 h-8 text-rose-500" src="{{.ProbeSource}}"/>\n'
+    '<textarea id="probe-editor" class="text-sm h-10"/>\n'
+    '    <img id="probe-image" key="picture" class="w-8 h-8 text-rose-500" src="{{.ProbeSource}}"/>\n'
     '    <input id="probe-name" key="name" type="{{.ProbeType}}" class='
 ))
 (out / "main.go").write_text(main)

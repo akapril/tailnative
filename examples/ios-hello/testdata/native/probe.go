@@ -4,15 +4,18 @@ package main
 
 import "C"
 
+import "strconv"
 import tn "github.com/akapril/tailnative"
 
+var probeList func(int)
 var probePatch func(string, bool)
 
 func runProbe(app *tn.App, s *state) error {
 	data := &struct {
 		*state
 		ProbeSource, ProbeType string
-	}{s, "sf:star.fill", "text"}
+		Rows                   []string
+	}{s, "sf:star.fill", "text", nil}
 	probePatch = func(src string, secure bool) {
 		app.Dispatch(func() {
 			data.ProbeSource = src
@@ -22,7 +25,16 @@ func runProbe(app *tn.App, s *state) error {
 			}
 		})
 	}
-	return app.Run(ui, data)
+	probeList = func(start int) {
+		app.Dispatch(func() {
+			data.Rows = nil
+			for i := start; i < 100; i++ {
+				data.Rows = append(data.Rows, strconv.Itoa(i))
+			}
+		})
+	}
+	const list = `<div id="probe-list" key="list" class="overflow-y-auto">{{range .Rows}}<button id="probe-row-{{.}}" key="{{.}}" class="h-10">{{.}}</button>{{end}}</div>`
+	return app.Run("{{if .Rows}}"+list+"{{else}}"+ui+"{{end}}", data)
 }
 
 //export TNProbePatch
@@ -39,3 +51,6 @@ func TNProbeView(name *C.char) C.ulonglong {
 func TNProbeID(name *C.char) C.uint {
 	return C.uint(tn.IOSProbeNodeID(C.GoString(name)))
 }
+
+//export TNProbeList
+func TNProbeList(first C.int) { probeList(int(first)) }

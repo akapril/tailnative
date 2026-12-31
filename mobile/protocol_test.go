@@ -162,3 +162,26 @@ func TestWireSiblingIndices(t *testing.T) {
 		t.Fatal(raw)
 	}
 }
+
+func TestScrollRecordKeys(t *testing.T) {
+	var s Session
+	full, err := s.RenderFull(`<div class="overflow-y-auto"><span key="中文">A</span></div>`, 200, 120, false)
+	var root RenderNode
+	if err != nil || json.Unmarshal([]byte(full), &root) != nil || len(root.Children) != 1 || root.Children[0].Key != "中文" {
+		t.Fatalf("%s: %v", full, err)
+	}
+	patch, err := s.RenderPatch(`<div class="overflow-y-auto"><span key="new">N</span><span key="中文">B</span></div>`, 200, 120, false)
+	var ops []PatchOp
+	if err != nil || json.Unmarshal([]byte(patch), &ops) != nil {
+		t.Fatalf("%s: %v", patch, err)
+	}
+	seen := map[string]string{}
+	for _, op := range ops {
+		if op.Node != nil {
+			seen[op.Node.Key] = op.Node.Text
+		}
+	}
+	if seen["new"] != "N" || seen["中文"] != "B" {
+		t.Fatal(patch)
+	}
+}

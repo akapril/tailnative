@@ -41,13 +41,23 @@ $env:TN_WINDOWS_NATIVE = '1'
 go test -count=1 -timeout=60s -v -run '^TestWindowsNativeUI$' .
 ```
 
-On Apple Silicon with Xcode and a compatible iOS simulator runtime, use the following command. It creates a temporary iPhone 13 simulator, runs [28 checks](../examples/ios-hello/testdata/native/verify.py) on UIKit controls in the Hello example, verifies the exact trace and deletes that simulator on exit.
+On Apple Silicon with Xcode and a compatible iOS simulator runtime, use the following command. It creates a temporary iPhone 13 simulator, runs [38 checks on iOS 17+ and 35 on iOS 15–16](../examples/ios-hello/testdata/native/verify.py) on UIKit controls in the Hello example, verifies the exact trace and deletes that simulator on exit.
 
 ```sh
 bash examples/ios-hello/testdata/native/simulator.sh
 ```
 
-The probe exercises text edits, cursor retention, image replacement and clearing, secure input, stale events, submit, toggling and reset. A Go overlay adds test bindings without changing the production driver. For a device build, run `bash examples/ios-hello/testdata/native/build.sh iphoneos` and sign the resulting test bundle with its own development profile. Pass the app path and its `Documents/tn-probe.txt` to `verify.py`. These tests deliver events directly to native controls. Physical touch, IME composition and visual appearance still require a separate device check.
+The probe exercises four-edge safe areas, bounds changes, Dynamic Type on iOS 17+, text edits, cursor retention, image replacement and clearing, secure input, stale events, submit, toggling, reset, a bounded list window, button reuse and scroll anchoring. A Go overlay adds test bindings without changing the production driver. For a device build, run `bash examples/ios-hello/testdata/native/build.sh iphoneos` and sign the resulting test bundle with its own development profile. Pass the app path and its `Documents/tn-probe.txt` to `verify.py`. These tests deliver events directly to native controls. Physical touch, IME composition and visual appearance still require a separate device check.
+
+## Display scaling checks
+
+These checks cover the local P3 changes, separately from the historical measurements above.
+
+- AppKit exercised additional safe-area insets on a native view and a label resized at 1.5×. Moving a visible window between Retina and non-Retina displays remains unverified.
+- On Linux amd64, run `GDK_SCALE=2 xvfb-run -a go test -count=1 -run '^TestGTKNativeTextScale$' .` and repeat at 1×. Both passed with process-local GTK text DPI changes at 144, 192 and 96.
+- On Windows, run `go test -count=1 -run '^TestWinDisplayChangesPreserveMountedControls$' .`. The hidden-window test cross-compiled. Native execution and dragging windows between monitors remain pending.
+- The [Android probe](../mobile/android/testdata/viewport/) passed on Pixel 6a with injected system bar, cutout and IME insets, 2× text and a density change. It checks native selection and composition. Real keyboard transitions and the API 26–29 fallback remain unverified.
+- The iPhone 13 simulator passed 38 checks on iOS 18.5, including swapped controller dimensions and an accessibility text category. Physical rotation, hardware and the iOS 15–16 fallback remain unverified.
 
 ## Size budgets
 
@@ -90,4 +100,4 @@ GOOS=linux GOARCH=amd64 go vet ./...
 
 All commands above passed locally. The checker scanned 18 example directories. The first complete program in each of 22 Go guides compiled and ran, including 20 GUI smoke launches and two console programs. An additional coverage run measured 73.2% of statements across packages and 89.5% for Gallery. The downloaded Go toolchain lacked `covdata`, so this run used a temporary tool directory with `cmd/covdata` built from the same Go sources.
 
-On Linux with GTK3 and Xvfb installed, run `xvfb-run -a go test -count=1 -run '^TestGTKNative' .` for the native switch and checkbox test. The [workflow](../.github/workflows/ci.yml) includes this step, the web race check and a Gallery launch on each desktop platform. See the [roadmap](roadmap.md) for remaining work on accessibility, display scaling, Android text measurement and list recycling.
+On Linux with GTK3 and Xvfb installed, run `xvfb-run -a go test -count=1 -run '^TestGTKNative' .` for the native switch, checkbox, text scale and list tests. The [workflow](../.github/workflows/ci.yml) includes this step, the web race check and a Gallery launch on each desktop platform. See the [roadmap](roadmap.md) for remaining work on accessibility and additional device tests.

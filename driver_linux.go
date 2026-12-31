@@ -1,4 +1,4 @@
-//go:build linux && !tailnative_web
+//go:build linux && !android && !tailnative_web
 
 package tailnative
 
@@ -137,6 +137,7 @@ type gtkLib struct {
 	// GObject
 	signalConnectData func(inst uintptr, signal string, handler, data, destroy uintptr, flags uint32) uint64
 	signalDisconnect  func(inst uintptr, handler uint64)
+	objectGetDPI      func(uintptr, string, *int32, uintptr)
 	objectGetTheme    func(obj uintptr, key string, name **byte, key2 string, preferDark *int32, end uintptr)
 	objectUnref       func(obj uintptr)
 
@@ -191,6 +192,8 @@ type gtkLib struct {
 	scrolledWindowNew      func(hadj, vadj uintptr) uintptr
 	scrolledSetPolicy      func(sw uintptr, hpol, vpol int32)
 	scrolledVAdjustment    func(sw uintptr) uintptr
+	adjustmentSet          func(uintptr, float64)
+	adjustmentSetUpper     func(uintptr, float64)
 	adjustmentValue        func(adj uintptr) float64
 	labelNew               func(text string) uintptr
 	labelSetXAlign         func(lbl uintptr, xalign float32)
@@ -296,6 +299,7 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.strFreeV, glibH, "g_strfreev")
 		purego.RegisterLibFunc(&g.signalConnectData, gobjH, "g_signal_connect_data")
 		purego.RegisterLibFunc(&g.signalDisconnect, gobjH, "g_signal_handler_disconnect")
+		purego.RegisterLibFunc(&g.objectGetDPI, gobjH, "g_object_get")
 		purego.RegisterLibFunc(&g.objectGetTheme, gobjH, "g_object_get")
 		purego.RegisterLibFunc(&g.objectUnref, gobjH, "g_object_unref")
 		purego.RegisterLibFunc(&g.atomIntern, gdkH, "gdk_atom_intern")
@@ -347,6 +351,8 @@ func (g *gtkLib) ensureLoaded() error {
 		purego.RegisterLibFunc(&g.scrolledWindowNew, gtkH, "gtk_scrolled_window_new")
 		purego.RegisterLibFunc(&g.scrolledSetPolicy, gtkH, "gtk_scrolled_window_set_policy")
 		purego.RegisterLibFunc(&g.scrolledVAdjustment, gtkH, "gtk_scrolled_window_get_vadjustment")
+		purego.RegisterLibFunc(&g.adjustmentSet, gtkH, "gtk_adjustment_set_value")
+		purego.RegisterLibFunc(&g.adjustmentSetUpper, gtkH, "gtk_adjustment_set_upper")
 		purego.RegisterLibFunc(&g.adjustmentValue, gtkH, "gtk_adjustment_get_value")
 		purego.RegisterLibFunc(&g.labelNew, gtkH, "gtk_label_new")
 		purego.RegisterLibFunc(&g.labelSetText, gtkH, "gtk_label_set_text")
@@ -483,25 +489,28 @@ type gtkSubWindow struct {
 }
 
 type gtkHost struct {
-	host     hostController
-	life     hostLifecycle
-	cfg      windowConfig
-	mainWin  uintptr
-	dialog   uintptr
-	winCSS   uintptr
-	winBg    Color
-	lifeJob  uint32
-	vbox     uintptr
-	fixed    uintptr
-	dark     bool
-	width    float64
-	height   float64
-	inAction bool
+	host           hostController
+	life           hostLifecycle
+	cfg            windowConfig
+	mainWin        uintptr
+	dialog         uintptr
+	winCSS         uintptr
+	winBg          Color
+	lifeJob        uint32
+	fontScale      float64
+	metricsPending bool
+	vbox           uintptr
+	fixed          uintptr
+	dark           bool
+	width          float64
+	height         float64
+	inAction       bool
 
 	nextRef     uintptr
 	editSeq     int
 	cmdFocus    uintptr
 	rec         Reconciler
+	lists       scrollWindows
 	byNodeID    map[uint32]*gtkWidgetRef
 	refs        map[uintptr]*gtkWidgetRef
 	mainRefs    []uintptr
@@ -511,6 +520,7 @@ type gtkHost struct {
 
 	cbQuit      uintptr
 	cbLife      uintptr
+	cbMetrics   uintptr
 	cbSyncLife  uintptr
 	cbSubClose  uintptr
 	cbClick     uintptr
@@ -571,6 +581,7 @@ func (gtkDriver) run(host hostController) error {
 	h.initCallbacks()
 
 	h.mainWin = gtk.windowNew(gtkWindowTopLevel)
+	h.fontScale = gtkTextScale()
 	if gtk.hasPango {
 		SetTextMeasurer(gtkTextMeasurer{h: h})
 	}
@@ -578,6 +589,13 @@ func (gtkDriver) run(host hostController) error {
 	gtk.windowSetDefaultSize(h.mainWin, int32(cfg.width), int32(cfg.height))
 	gtk.signalConnectData(h.mainWin, "destroy", h.cbQuit, 0, 0, 0)
 	gtk.signalConnectData(h.mainWin, "notify::is-active", h.cbLife, 0, 0, 0)
+	gtk.signalConnectData(h.mainWin, "notify::scale-factor", h.cbMetrics, 0, 0, 0)
+	if settings := gtk.settingsGetDefault(); settings != 0 {
+		for _, signal := range []string{"notify::gtk-xft-dpi", "notify::gtk-font-name"} {
+			id := gtk.signalConnectData(settings, signal, h.cbMetrics, 0, 0, 0)
+			defer gtk.signalDisconnect(settings, id)
+		}
+	}
 	if settings := gtk.settingsGetDefault(); settings != 0 && cfg.darkMode == "auto" && os.Getenv("GTK_THEME") == "" {
 		// GtkSettings outlives the host and its windows.
 		for _, signal := range []string{"notify::gtk-theme-name", "notify::gtk-application-prefer-dark-theme"} {
@@ -703,6 +721,19 @@ func (m gtkTextMeasurer) MeasureText(text string, fontSize float64, weight int, 
 	return TextMetrics{Width: float64(w), Height: fh}
 }
 
+// GTK uses logical pixels for allocations and backs them with the window's
+// scale factor. Only the text DPI preference applies to absolute CSS/Pango px.
+func gtkTextScale() float64 {
+	if settings := gtk.settingsGetDefault(); settings != 0 {
+		var dpi int32
+		gtk.objectGetDPI(settings, "gtk-xft-dpi", &dpi, 0)
+		if dpi > 0 {
+			return float64(dpi) / (96 * 1024)
+		}
+	}
+	return 1
+}
+
 func detectGtkDark(mode string) bool {
 	switch mode {
 	case "dark":
@@ -747,9 +778,20 @@ func (h *gtkHost) scheduleLifecycle() {
 func (h *gtkHost) syncLifecycle() {
 	h.lifeJob = 0
 	h.life.setActive(h.host, h.isActive())
+	refresh := h.metricsPending
+	if refresh {
+		h.metricsPending = false
+		h.fontScale = gtkTextScale()
+		if gtk.hasPango {
+			SetTextMeasurer(gtkTextMeasurer{h: h})
+		}
+	}
 	if dark := detectGtkDark(h.cfg.darkMode); dark != h.dark {
 		h.dark = dark
 		h.life.setTheme(h.host, dark)
+		refresh = true
+	}
+	if refresh {
 		_ = h.rerender()
 	}
 }
@@ -992,6 +1034,12 @@ func (h *gtkHost) initCallbacks() {
 		}
 		gtk.renderFrame(ctx, cr, 0, 0, float64(a.width), float64(a.height))
 		return 0 // GTK still draws the children.
+	})
+	h.cbMetrics = purego.NewCallback(func(widget, pspec, data uintptr) {
+		if h := activeGtkHost; h != nil {
+			h.metricsPending = true
+			h.scheduleLifecycle()
+		}
 	})
 	h.cbLife = purego.NewCallback(func(widget, pspec, data uintptr) {
 		if activeGtkHost != nil {
@@ -1315,7 +1363,7 @@ func hexVal(c byte) int {
 // Wait for the pending layout to settle and sample the final offset once.
 func (h *gtkHost) queueScroll(rid uintptr) {
 	ref := h.refs[rid]
-	if ref == nil || ref.scrollJob || ref.node.Disabled || ref.events["scroll"] == "" {
+	if ref == nil || ref.scrollJob || ref.node.Disabled || (ref.events["scroll"] == "" && !h.lists.managed(ref.node)) {
 		return
 	}
 	ref.scrollJob = true
@@ -1329,10 +1377,20 @@ func (h *gtkHost) deliverScroll(rid uintptr) {
 	}
 	ref.scrollJob = false
 	name := ref.events["scroll"]
-	if name == "" || ref.node.Disabled || h.inAction {
+	if ref.node.Disabled || h.inAction || (name == "" && !h.lists.managed(ref.node)) {
 		return
 	}
-	top := int(max(0, gtk.adjustmentValue(ref.scrollAdj)))
+	offset := max(0, gtk.adjustmentValue(ref.scrollAdj))
+	if name == "" {
+		if h.lists.scroll(ref.node, offset) {
+			root := h.lists.reproject(h.rec.Prev().Node)
+			ops, rn := h.rec.Reconcile(root)
+			h.applyGtkOps(ops, rn)
+			h.syncGtkWindows(rn)
+		}
+		return
+	}
+	top := int(offset)
 	if top == ref.scrollTop {
 		return
 	}
@@ -1521,7 +1579,7 @@ func findGtkReconciledNode(root *ReconciledNode, id uint32) *ReconciledNode {
 
 func (h *gtkHost) configureWidget(ref *gtkWidgetRef) {
 	n := ref.node
-	if n.Style.ScrollY && ref.container != 0 && ref.scrollAdj == 0 && ref.events["scroll"] != "" {
+	if n.Style.ScrollY && ref.container != 0 && ref.scrollAdj == 0 && (ref.events["scroll"] != "" || h.lists.managed(n)) {
 		ref.scrollAdj = gtk.scrolledVAdjustment(ref.widget)
 		gtk.signalConnectData(ref.scrollAdj, "value-changed", h.cbScroll, ref.rid, 0, 0)
 	}
@@ -1800,7 +1858,7 @@ func (h *gtkHost) rerender() error {
 		return err
 	}
 	if root != nil {
-		Layout(root, h.width, h.height)
+		layoutViewport(root, h.width, h.height, viewport{fontScale: h.fontScale})
 		bg := root.Style.Bg
 		if !bg.Set {
 			if h.dark {
@@ -1813,6 +1871,7 @@ func (h *gtkHost) rerender() error {
 			applyGtkCSS(h.mainWin, 0, "window", Style{Bg: bg}, &h.winCSS)
 			h.winBg = bg
 		}
+		h.lists.project(root)
 		ops, rn := h.rec.Reconcile(root)
 		if len(ops) > 0 {
 			if len(ops) == 1 && ops[0].Op == PatchReplace {
@@ -1867,6 +1926,7 @@ func (h *gtkHost) rerender() error {
 			}
 			h.focusCommand()
 		}
+		h.syncGtkWindows(rn)
 	}
 	for _, sw := range h.subWins {
 		h.renderSubWindow(sw)
@@ -2191,6 +2251,7 @@ func (h *gtkHost) openSubWindow(spec *subWindowSpec) {
 	h.winRefs[id] = sw
 	h.subWins = append(h.subWins, sw)
 	gtk.signalConnectData(win, "destroy", h.cbSubClose, id, 0, 0)
+	gtk.signalConnectData(win, "notify::scale-factor", h.cbMetrics, 0, 0, 0)
 	gtk.signalConnectData(win, "notify::is-active", h.cbLife, 0, 0, 0)
 	h.renderSubWindow(sw)
 	gtk.widgetShowAll(win)
@@ -2205,7 +2266,7 @@ func (h *gtkHost) renderSubWindow(sw *gtkSubWindow) {
 	if err != nil || root == nil {
 		return
 	}
-	Layout(root, sw.width, sw.height)
+	layoutViewport(root, sw.width, sw.height, viewport{fontScale: h.fontScale})
 	h.dropRefs(&sw.refs)
 	if sw.fixed != 0 {
 		gtk.widgetDestroy(sw.fixed)
@@ -2247,5 +2308,30 @@ func (h *gtkHost) detachSubWindow(id uintptr) {
 			h.subWins = slices.Delete(h.subWins, i, i+1)
 			break
 		}
+	}
+}
+
+// A scroll container can retain its binding while only its children move.
+func (h *gtkHost) syncGtkWindows(rn *ReconciledNode) {
+	if rn.Node.Style.ScrollY {
+		if ref := h.byNodeID[rn.ID]; ref != nil {
+			ref.node = rn.Node
+			if top, ok := h.lists.offset(rn.Node); ok {
+				if ref.scrollAdj == 0 {
+					h.configureWidget(ref)
+				}
+				if gtk.adjustmentValue(ref.scrollAdj) != top {
+					// GtkFixed will report its new extent on the next allocation.
+					// Publish it now so a prepend at the bottom is not clamped
+					// to the old adjustment range.
+					end := rn.Node.Children[len(rn.Node.Children)-1]
+					gtk.adjustmentSetUpper(ref.scrollAdj, max(rn.Node.H, end.Y+end.H+rn.Node.Style.PadBottom))
+					gtk.adjustmentSet(ref.scrollAdj, top)
+				}
+			}
+		}
+	}
+	for _, c := range rn.Children {
+		h.syncGtkWindows(c)
 	}
 }

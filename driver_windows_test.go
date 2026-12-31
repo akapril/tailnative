@@ -4,6 +4,7 @@ package tailnative
 
 import (
 	"runtime"
+	"strconv"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -308,7 +309,7 @@ func TestWinScrollGeometryAndEvents(t *testing.T) {
 	if h.scrollAncestor(3) != list || h.scrollAncestor(4) != nil {
 		t.Fatal("wheel over child did not find list")
 	}
-	if h.childY(list, 120) != 29 || h.childY(row, 8) != 12 || h.childY(nil, 6) != 9 {
+	if h.dpi.childY(list, 120) != 29 || h.dpi.childY(row, 8) != 12 || h.dpi.childY(nil, 6) != 9 {
 		t.Fatal("apply the scroll offset once on mount and patch, in device pixels")
 	}
 	list.scrollPending = true
@@ -358,6 +359,100 @@ func TestWinScrollRangeAfterChildOnlyPatch(t *testing.T) {
 	procGetScrollInfo.Call(hwnd, sbVert, uintptr(unsafe.Pointer(&si)))
 	if si.nMax != 439 || si.nPage != 360 || si.nPos != 80 || c.scrollY != si.nPos || c.scrollPending {
 		t.Fatalf("offset or range mismatch after shrink: %+v", si)
+	}
+}
+
+func TestWinRecycledScrollWindow(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	rows := make([]string, 100)
+	for i := range rows {
+		rows[i] = strconv.Itoa(i)
+	}
+	var picked string
+	app := New("test", 320, 160).On("pick", func(e Event) { picked = e.Value })
+	app.data = rows
+	app.tpl = `<div class="overflow-y-auto">{{range .}}<button class="h-[40px]" key="{{.}}" value="{{.}}" on:click="pick">Row {{.}}</button>{{end}}</div>`
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	h := &winHost{
+		host: app, hInst: inst, dpi: 144, width: 320, height: 160,
+		wndProcCB: syscall.NewCallback(winWndProc),
+		byID:      map[uint16]*winControl{}, byNodeID: map[uint32]*winControl{}, byHwnd: map[uintptr]*winControl{},
+		fontCache: map[winFontKey]uintptr{}, brushCache: map[uint32]uintptr{},
+	}
+	prev := activeWinHost
+	activeWinHost = h
+	defer func() { activeWinHost = prev }()
+	defer h.cleanupGDI()
+	if err := h.registerClasses(); err != nil {
+		t.Fatal(err)
+	}
+	parent, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0, 0, 0, 0, 480, 240, 0, 0, inst, 0)
+	if parent == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(parent)
+	h.mainHwnd = parent
+	render := func() {
+		t.Helper()
+		if err := h.rerender(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	render()
+	list := h.byNodeID[h.rec.Prev().ID]
+	if list == nil || list.docH != 6000 || list.pageH != 240 || len(h.ctrls) > 20 {
+		t.Fatalf("unexpected native viewport: %d controls, list %+v", len(h.ctrls), list)
+	}
+	initial := make(map[*winControl]bool)
+	for _, c := range h.ctrls {
+		if c.node.Tag == "button" {
+			initial[c] = true
+		}
+	}
+	render() // Rebind even when Reconcile returns no patches.
+	if list.node != h.root || !h.lists.managed(list.node) {
+		t.Fatal("no-op render lost list binding")
+	}
+	h.handleVScroll(list, sbBottom, 0)
+	h.handleVScroll(list, 0, 120)
+	if top, ok := h.lists.offset(list.node); !ok || top != 3800 || !list.scrollPending {
+		t.Fatalf("latest offset %v, pending %v", top, list.scrollPending)
+	}
+	peek := modUser32.NewProc("PeekMessageW")
+	var msg winMsg
+	pop := func() bool {
+		ok, _, _ := peek.Call(uintptr(unsafe.Pointer(&msg)), list.hwnd, wmScrollEvent, wmScrollEvent, 1 /* PM_REMOVE */)
+		return ok != 0
+	}
+	if !pop() || msg.message != wmScrollEvent {
+		t.Fatal("missing deferred scroll")
+	}
+	procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
+	if pop() || list.scrollPending || list.scrollY != 5700 || len(h.ctrls) > 20 {
+		t.Fatal("wheel events did not coalesce at the final offset")
+	}
+	var recycled *winControl
+	for _, c := range h.ctrls {
+		if initial[c] && c.node.Y >= 3800 && c.node.Y < 3960 {
+			recycled = c
+			break
+		}
+	}
+	if recycled == nil || readHwndText(recycled.hwnd) != "Row "+recycled.node.Value {
+		t.Fatal("visible button did not reuse and update an existing HWND")
+	}
+	want := strconv.Itoa(int(recycled.node.Y / 40))
+	h.handleCommand(uintptr(recycled.id), recycled.hwnd)
+	if picked != want {
+		t.Fatalf("recycled button sent %q, want %q", picked, want)
+	}
+	// Move one record above the viewport without changing the native range.
+	copy(rows[1:], rows[:len(rows)-1])
+	rows[0] = "99"
+	render()
+	if list.scrollY != 5760 || list.docH != 6000 || list.scrollPending {
+		t.Fatalf("anchor not restored at unchanged document height: %d", list.scrollY)
 	}
 }
 
@@ -647,6 +742,105 @@ func TestWinSubWindowClosePaths(t *testing.T) {
 		}
 		if len(h.subWins) != 0 || len(h.byID) != 0 || len(h.byHwnd) != 0 || h.subWins[:1][0] != nil {
 			t.Fatalf("direct=%v: stale secondary window or native event bindings", direct)
+		}
+	}
+}
+
+func TestWinDisplayChangesPreserveMountedControls(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	app := New("main", 320, 160)
+	app.tpl = `<div class="overflow-y-auto"><input class="w-40 h-12 text-base"/><div class="h-[600px]"></div></div>`
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	h := &winHost{
+		host: app, hInst: inst, dpi: 96, fontScale: 1, width: 320, height: 160,
+		wndProcCB: syscall.NewCallback(winWndProc),
+		byID:      map[uint16]*winControl{}, byNodeID: map[uint32]*winControl{}, byHwnd: map[uintptr]*winControl{},
+		fontCache: map[winFontKey]uintptr{}, brushCache: map[uint32]uintptr{},
+	}
+	h.cfg.darkMode = "light"
+	prev := activeWinHost
+	activeWinHost = h
+	defer func() { activeWinHost = prev }()
+	defer h.cleanupGDI()
+	SetTextMeasurer(winTextMeasurer{h, h.dpi})
+	defer SetTextMeasurer(nil)
+	if err := h.registerClasses(); err != nil {
+		t.Fatal(err)
+	}
+	// Hidden borderless windows let us use exact client dimensions without
+	// changing the desktop's monitor or accessibility settings.
+	makeWindow := func() uintptr {
+		t.Helper()
+		const wsPopup = 0x80000000
+		hwnd, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(winClassName))), 0, wsPopup, 0, 0, 320, 160, 0, 0, inst, 0)
+		if hwnd == 0 {
+			t.Fatal(err)
+		}
+		return hwnd
+	}
+	h.mainHwnd = makeWindow()
+	defer procDestroyWindow.Call(h.mainHwnd)
+	defer func() { h.mainHwnd = 0 }()
+	sw := &winSubWindow{hwnd: makeWindow(), dpi: 96, width: 320, height: 160, tpl: app.tpl}
+	defer procDestroyWindow.Call(sw.hwnd)
+	h.subWins = []*winSubWindow{sw}
+	if err := h.rerender(); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.ctrls) != 3 || len(sw.ctrls) != 3 {
+		t.Fatal("missing native controls")
+	}
+	mainEdit, subEdit := h.ctrls[1], sw.ctrls[1]
+	base, original := mainEdit.node.Style.FontSize, mainEdit.font
+	if original == 0 || subEdit.font != original {
+		t.Fatal("expected a shared initial HFONT")
+	}
+	for _, c := range []*winControl{mainEdit, subEdit} {
+		procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(u16("draft"))))
+		procSendMessageW.Call(c.hwnd, emSetSel, 1, 4)
+		h.handleVScroll(c.parent, 0, -120)
+	}
+	change := func(hwnd uintptr, dpi winDPI) {
+		rect := winRect{right: int32(dpi.scale(320)), bottom: int32(dpi.scale(160))}
+		procSendMessageW.Call(hwnd, wmDPIChanged, uintptr(dpi)*0x10001, uintptr(unsafe.Pointer(&rect)))
+	}
+	change(sw.hwnd, 144)
+	if sw.dpi != 144 || h.dpi != 96 || sw.width != 320 || sw.height != 160 || subEdit.font == original || mainEdit.font != original ||
+		subEdit.parent.scrollY != 90 || subEdit.parent.pageH != 240 || mainEdit.parent.scrollY != 60 {
+		t.Fatalf("secondary DPI affected main window or lost logical offset: %d/%d, %d/%d", sw.dpi, h.dpi, subEdit.parent.scrollY, mainEdit.parent.scrollY)
+	}
+	change(h.mainHwnd, 192)
+	if h.dpi != 192 || h.width != 320 || h.height != 160 || mainEdit.font == original || mainEdit.parent.scrollY != 120 || mainEdit.parent.pageH != 320 ||
+		sw.dpi != 144 || subEdit.parent.scrollY != 90 {
+		t.Fatal("main DPI did not refresh unchanged logical geometry independently")
+	}
+	// A forced color scheme must still accept accessibility broadcasts.
+	// Seed a different value to exercise both increasing and decreasing scale.
+	scale := winTextScale()
+	if scale == 1 {
+		h.fontScale = 1.75
+		if err := h.renderMain(); err != nil {
+			t.Fatal(err)
+		}
+		h.reflowSubWindow(sw)
+	}
+	procSendMessageW.Call(h.mainHwnd, wmSettingChange, 0, 0)
+	if !h.settingsDue {
+		t.Fatal("settings broadcast was ignored in light mode")
+	}
+	app.Dispatch(func() {}) // queued work may share the same wake
+	h.processPending()
+	if h.fontScale != scale || h.ctrls[1] != mainEdit || sw.ctrls[1] != subEdit {
+		t.Fatal("text setting remounted controls or was ignored")
+	}
+	for _, c := range []*winControl{mainEdit, subEdit} {
+		dpi := h.windowDPI(c.subWin)
+		font, _, _ := procSendMessageW.Call(c.hwnd, 0x31 /* WM_GETFONT */, 0, 0)
+		sel, _, _ := procSendMessageW.Call(c.hwnd, emGetSel, 0, 0)
+		if c.node.Style.FontSize != base*scale || font != h.getFont(dpi, base*scale, c.node.Style.FontWeight, false) ||
+			readHwndText(c.hwnd) != "draft" || uint32(sel) != 4<<16|1 {
+			t.Fatalf("DPI %d: wrong scaled font, draft or selection", dpi)
 		}
 	}
 }

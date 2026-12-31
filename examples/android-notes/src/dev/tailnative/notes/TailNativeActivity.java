@@ -20,6 +20,11 @@ public class TailNativeActivity extends TailNativeView.HostActivity {
                 return nativeRender(w, h, d);
             }
             @Override
+            public String resize(float w, float h, boolean d) {
+                // No action, just diff the current state with the new viewport.
+                return nativeEvent("", "", false, w, h, d);
+            }
+            @Override
             public String event(String name, String val, boolean chk, float w, float h, boolean d) {
                 return nativeEvent(name, val, chk, w, h, d);
             }

@@ -48,6 +48,8 @@ type widgetBinding struct {
 	extra         id   // progress fill layer, badge label, textarea NSTextView, or scroll NSScrollView
 	doc           id   // document view for ScrollY containers
 	virtual       bool
+	vSync         bool
+	vPool         []*widgetBinding
 	lastScroll    int
 	dark          bool
 	vFirst, vLast int
@@ -56,10 +58,7 @@ type widgetBinding struct {
 	kids          []*widgetBinding
 }
 
-const (
-	virtualScrollThreshold = 24
-	virtualScrollOverscan  = 160.0
-)
+const virtualPoolLimit = 32
 
 type subWindow struct {
 	handle  *Window
@@ -77,6 +76,8 @@ type darwinHost struct {
 	app                   id
 	life                  hostLifecycle
 	themePending          bool
+	metricsPending        bool
+	fontScale             float64
 	win                   id
 	content               id
 	fxView                id
@@ -153,6 +154,7 @@ func (darwinDriver) run(host hostController) error {
 		quit:     func() { h.closed = true },
 	})
 
+	h.fontScale = macTextScale()
 	h.installGlobalHotkeys()
 	defer h.removeGlobalHotkeys()
 
@@ -428,9 +430,15 @@ func (h *darwinHost) initAppKit() error {
 			}
 			activeHost.handleResize()
 		}},
+		{Cmd: selector("onDisplayChange:"), Fn: func(self id, cmd sel, notif id) {
+			if h := activeHost; h != nil && self == h.target && !h.closed {
+				h.metricsPending = true
+			}
+		}},
 		{Cmd: selector("onAppActive:"), Fn: func(self id, cmd sel, notif id) {
 			if h := activeHost; h != nil && self == h.target && !h.closed {
 				h.themePending = true
+				h.metricsPending = true
 				h.life.setActive(h.host, true)
 			}
 		}},
@@ -466,6 +474,9 @@ func (h *darwinHost) observeActivation() {
 	nc := send(class("NSNotificationCenter"), "defaultCenter")
 	send(nc, "addObserver:selector:name:object:", h.target, selector("onAppActive:"), ns("NSApplicationDidBecomeActiveNotification"), h.app)
 	send(nc, "addObserver:selector:name:object:", h.target, selector("onAppInactive:"), ns("NSApplicationDidResignActiveNotification"), h.app)
+	for _, name := range []string{"NSWindowDidChangeBackingPropertiesNotification", "NSApplicationDidChangeScreenParametersNotification", "NSFontSetChangedNotification"} {
+		send(nc, "addObserver:selector:name:object:", h.target, selector("onDisplayChange:"), ns(name), id(0))
+	}
 	// finishLaunching can activate the app before the first frame is ready.
 	h.life.setActive(h.host, objc.Send[bool](h.app, selector("isActive")))
 }
@@ -701,7 +712,7 @@ func (h *darwinHost) resizeWindow(w, ht float64) {
 	send(h.win, "setContentSize:", struct{ w, h float64 }{w, ht})
 	h.width, h.height = w, ht
 	if h.root != nil {
-		Layout(h.root, h.width, h.height)
+		layoutViewport(h.root, h.width, h.height, h.macViewport(h.content))
 		if h.tree != nil {
 			h.patch(h.tree, h.root)
 		}
@@ -912,6 +923,12 @@ func (h *darwinHost) emitModifiedShortcut(chars string, flags uintptr) bool {
 
 func (h *darwinHost) processPending() {
 	dirty := false
+	if h.metricsPending {
+		h.metricsPending = false
+		h.fontScale = macTextScale()
+		SetTextMeasurer(macTextMeasurer{})
+		dirty = true
+	}
 	if h.scrollPending {
 		h.scrollPending = false
 		for clip, b := range h.byClip {
@@ -1010,6 +1027,33 @@ func (h *darwinHost) waitAndScreenshot(path string, delay time.Duration) {
 	captureWindow(h.win, path)
 }
 
+// AppKit frames and safe-area insets are already expressed in points.
+// Multiplying either by backingScaleFactor would double Retina geometry.
+func (h *darwinHost) macViewport(content id) viewport {
+	v := viewport{fontScale: h.fontScale}
+	if content != 0 && objc.Send[bool](content, selector("respondsToSelector:"), selector("safeAreaInsets")) {
+		in := objc.Send[struct{ top, left, bottom, right float64 }](content, selector("safeAreaInsets"))
+		v.top, v.left, v.bottom, v.right = in.top, in.left, in.bottom, in.right
+	}
+	return v
+}
+
+func macTextScale() float64 {
+	font := class("NSFont")
+	const method = "preferredFontForTextStyle:options:"
+	if !objc.Send[bool](font, selector("respondsToSelector:"), selector(method)) {
+		return 1
+	}
+	// NSFontTextStyleBody on macOS. The default body is 13 points.
+	body := send(font, method, ns("UICTFontTextStyleBody"), send(class("NSDictionary"), "dictionary"))
+	if body != 0 {
+		if size := objc.Send[float64](body, selector("pointSize")); size > 0 {
+			return size / 13
+		}
+	}
+	return 1
+}
+
 func (h *darwinHost) handleResize() {
 	if h.content == 0 || h.root == nil {
 		return
@@ -1019,7 +1063,7 @@ func (h *darwinHost) handleResize() {
 		return
 	}
 	h.width, h.height = b.w, b.h
-	Layout(h.root, h.width, h.height)
+	layoutViewport(h.root, h.width, h.height, h.macViewport(h.content))
 	if h.tree != nil {
 		h.patch(h.tree, h.root)
 	}
@@ -1269,7 +1313,7 @@ func (h *darwinHost) renderSubWindow(sw *subWindow, force bool) {
 		}
 		return
 	}
-	Layout(root, sw.width, sw.height)
+	layoutViewport(root, sw.width, sw.height, h.macViewport(sw.content))
 	sw.root = root
 	setWindowBackground(sw.win, sw.tree, root)
 	if !force && sw.tree != nil && canPatch(sw.tree, root) {
@@ -1292,7 +1336,7 @@ func (h *darwinHost) handleSubResize(sw *subWindow) {
 		return
 	}
 	sw.width, sw.height = b.w, b.h
-	Layout(sw.root, sw.width, sw.height)
+	layoutViewport(sw.root, sw.width, sw.height, h.macViewport(sw.content))
 	if sw.tree != nil {
 		h.patch(sw.tree, sw.root)
 	}
@@ -1353,7 +1397,7 @@ func (h *darwinHost) commitTree(root *Node, force bool) {
 		}
 		h.commandFocus = 0
 	}()
-	Layout(root, h.width, h.height)
+	layoutViewport(root, h.width, h.height, h.macViewport(h.content))
 	h.root = root
 
 	if h.win != 0 && !h.cfg.vibrancy && !root.Style.BackdropBlur {
@@ -1435,6 +1479,15 @@ func darwinAlpha(n *Node) float64 {
 
 func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 	prev := b.node
+	var anchor float64
+	if b.virtual {
+		// Changing either frame can synchronously post a bounds notification.
+		// Finish the patch against the original window before accepting it.
+		b.vSync = true
+		defer func() { b.vSync = false }()
+		clip := send(b.scrollView(), "contentView")
+		anchor = b.anchoredTop(objc.Send[rect](clip, selector("bounds")), n.Children)
+	}
 	themeChanged := b.dark != h.dark
 	b.dark = h.dark
 	b.node = n
@@ -1657,9 +1710,8 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 			if prev.Disabled && !n.Disabled && b.events["scroll"] != "" {
 				h.scrollPending = true
 			}
-			sv := b.view
+			sv := b.scrollView()
 			if b.extra != 0 {
-				sv = b.extra
 				if widthChanged || heightChanged {
 					send(sv, "setFrame:", rect{0, 0, n.W, n.H})
 				}
@@ -1668,8 +1720,8 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				}
 			}
 			doc := send(sv, "documentView")
+			docH := 0.0
 			if doc != 0 {
-				docH := 0.0
 				for _, c := range n.Children {
 					if end := c.Y + c.H; end > docH {
 						docH = end
@@ -1682,6 +1734,13 @@ func (h *darwinHost) patch(b *widgetBinding, n *Node) {
 				}
 			}
 			if b.virtual {
+				clip := send(sv, "contentView")
+				bounds := objc.Send[rect](clip, selector("bounds"))
+				top := max(0, min(anchor, docH-bounds.h))
+				if top != bounds.y {
+					send(clip, "scrollToPoint:", nsPoint{bounds.x, top})
+					send(sv, "reflectScrolledClipView:", clip)
+				}
 				h.syncVirtualRows(b, n, sv, true)
 				return
 			}
@@ -1750,12 +1809,12 @@ func (h *darwinHost) unmountBinding(b *widgetBinding) {
 	for _, k := range b.kids {
 		h.unmountBinding(k)
 	}
+	for _, k := range b.vPool {
+		h.unmountBinding(k)
+	}
+	b.vPool = nil
 	if b.doc != 0 && (b.virtual || b.events["scroll"] != "") {
-		sv := b.view
-		if b.extra != 0 {
-			sv = b.extra
-		}
-		if clip := send(sv, "contentView"); clip != 0 {
+		if clip := send(b.scrollView(), "contentView"); clip != 0 {
 			nc := send(class("NSNotificationCenter"), "defaultCenter")
 			send(nc, "removeObserver:name:object:", h.target, ns("NSViewBoundsDidChangeNotification"), clip)
 			delete(h.byClip, clip)
@@ -1773,49 +1832,153 @@ func (h *darwinHost) unmountBinding(b *widgetBinding) {
 	}
 }
 
-func (h *darwinHost) syncVirtualRows(b *widgetBinding, n *Node, sv id, patchExisting bool) {
-	if b.doc == 0 || sv == 0 {
-		return
+func (b *widgetBinding) scrollView() id {
+	if b.extra != 0 {
+		return b.extra
 	}
-	clip := send(sv, "contentView")
-	visTop, visBot := 0.0, n.H
-	if clip != 0 {
-		bounds := objc.Send[rect](clip, selector("bounds"))
-		visTop = bounds.y
-		visBot = bounds.y + bounds.h
+	return b.view
+}
+
+// Prefer the first surviving visible row, excluding overscan. Use the mounted
+// frames because resize lays out the same Node pointers in place. Ambiguous
+// keys and missing anchors fall back to the absolute offset.
+func (b *widgetBinding) anchoredTop(bounds rect, next []*Node) float64 {
+	if bounds.y <= 0 {
+		return 0
 	}
-	first, last := visibleRange(n.Children, visTop, visBot, virtualScrollOverscan)
-	if !patchExisting && first == b.vFirst && last == b.vLast && len(b.kids) == len(n.Children) {
-		return
+	type candidate struct {
+		count int
+		next  *Node
 	}
-	b.vFirst, b.vLast = first, last
-	if len(b.kids) != len(n.Children) {
-		for _, old := range b.kids {
-			h.unmountBinding(old)
+	candidates := make(map[string]candidate)
+	for _, row := range b.kids {
+		f := row.frame
+		if key := row.node.Key; key != "" && !row.node.Style.Hidden && f.h > 0 && f.y+f.h > bounds.y && f.y < bounds.y+bounds.h {
+			candidates[key] = candidate{}
 		}
-		b.kids = make([]*widgetBinding, len(n.Children))
 	}
-	for i, child := range n.Children {
-		inView := i >= first && i < last
-		cur := b.kids[i]
-		if !inView {
-			if cur != nil {
-				h.unmountBinding(cur)
-				b.kids[i] = nil
-			}
-			continue
+	if len(candidates) == 0 {
+		return bounds.y
+	}
+	for _, n := range b.node.Children {
+		if c, ok := candidates[n.Key]; ok {
+			c.count++
+			candidates[n.Key] = c
 		}
-		if cur == nil {
-			b.kids[i] = h.mount(b.doc, child)
-		} else if patchExisting {
-			if canPatch(cur, child) {
-				h.patch(cur, child)
+	}
+	for _, n := range next {
+		if c, ok := candidates[n.Key]; ok {
+			if c.next != nil {
+				delete(candidates, n.Key)
 			} else {
-				h.unmountBinding(cur)
-				b.kids[i] = h.mount(b.doc, child)
+				c.next = n
+				candidates[n.Key] = c
 			}
 		}
 	}
+	for _, row := range b.kids {
+		c := candidates[row.node.Key]
+		if n := c.next; c.count == 1 && n != nil && !n.Style.Hidden && n.H > 0 {
+			return bounds.y + n.Y - row.frame.y
+		}
+	}
+	return bounds.y
+}
+
+func (h *darwinHost) registerRow(row *widgetBinding, mounted bool) {
+	if mounted {
+		h.byView[row.view] = row
+	} else {
+		delete(h.byView, row.view)
+	}
+	for _, k := range row.kids {
+		h.registerRow(k, mounted)
+	}
+}
+
+func (h *darwinHost) recycleRow(b, row *widgetBinding) {
+	if !reusableRow(row.node) {
+		h.unmountBinding(row)
+		return
+	}
+	if len(b.vPool) >= virtualPoolLimit {
+		h.unmountBinding(b.vPool[0])
+		b.vPool = slices.Delete(b.vPool, 0, 1)
+	}
+	// Keep mount's alloc reference until reuse or teardown, but detached
+	// senders must never be able to dispatch an action.
+	h.registerRow(row, false)
+	send(row.view, "removeFromSuperview")
+	b.vPool = append(b.vPool, row)
+}
+
+func (h *darwinHost) takeRow(b *widgetBinding, n *Node) *widgetBinding {
+	index := -1
+	if len(b.vPool) != 0 && reusableRow(n) {
+		for i, row := range b.vPool {
+			if compatibleRow(row.node, n) {
+				index = i
+				if n.Key != "" && row.node.Key == n.Key {
+					break
+				}
+			}
+		}
+	}
+	if index < 0 {
+		return h.mount(b.doc, n)
+	}
+	row := b.vPool[index]
+	b.vPool = slices.Delete(b.vPool, index, index+1)
+	h.patch(row, n)
+	h.registerRow(row, true)
+	send(b.doc, "addSubview:", row.view)
+	return row
+}
+
+func (h *darwinHost) syncVirtualRows(b *widgetBinding, n *Node, sv id, patchExisting bool) {
+	bounds := objc.Send[rect](send(sv, "contentView"), selector("bounds"))
+	first, last := visibleRange(n.Children, bounds.y, bounds.y+bounds.h, virtualScrollOverscan)
+	if !patchExisting && first == b.vFirst && last == b.vLast {
+		return
+	}
+	// Store just [first,last), and match unkeyed rows by their absolute
+	// index. During a pure scroll the underlying indices cannot change.
+	old := b.kids
+	next := make([]*widgetBinding, last-first)
+	var keyed map[string]int
+	if patchExisting {
+		keyed = make(map[string]int, len(old))
+		for i, row := range old {
+			if row.node.Key != "" {
+				keyed[row.node.Key] = i
+			}
+		}
+	}
+	for i, child := range n.Children[first:last] {
+		j := first + i - b.vFirst
+		if patchExisting && child.Key != "" {
+			var found bool
+			if j, found = keyed[child.Key]; !found {
+				continue
+			}
+		}
+		if j >= 0 && j < len(old) && canPatch(old[j], child) {
+			next[i], old[j] = old[j], nil
+		}
+	}
+	for _, row := range old {
+		if row != nil {
+			h.recycleRow(b, row)
+		}
+	}
+	for i, row := range next {
+		if row == nil {
+			next[i] = h.takeRow(b, n.Children[first+i])
+		} else if patchExisting {
+			h.patch(row, n.Children[first+i])
+		}
+	}
+	b.kids, b.vFirst, b.vLast = next, first, last
 }
 
 func (h *darwinHost) handleScrollBounds(clip id) {
@@ -1829,11 +1992,11 @@ func (h *darwinHost) handleScrollBounds(clip id) {
 		h.scrollPending = true
 		return
 	}
-	sv := b.view
-	if b.extra != 0 {
-		sv = b.extra
+	if !b.vSync {
+		b.vSync = true
+		h.syncVirtualRows(b, b.node, b.scrollView(), false)
+		b.vSync = false
 	}
-	h.syncVirtualRows(b, b.node, sv, false)
 }
 
 func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
@@ -2106,12 +2269,7 @@ func (h *darwinHost) mount(parent id, n *Node) *widgetBinding {
 			// Reconcile those children by key even if their count crosses 24.
 			if n.Events["scroll"] == "" && len(n.Children) > virtualScrollThreshold {
 				b.virtual = true
-				b.kids = make([]*widgetBinding, len(n.Children))
-				first, last := visibleRange(n.Children, 0, n.H, virtualScrollOverscan)
-				b.vFirst, b.vLast = first, last
-				for i := first; i < last; i++ {
-					b.kids[i] = h.mount(doc, n.Children[i])
-				}
+				h.syncVirtualRows(b, n, sv, false)
 			} else {
 				for _, c := range n.Children {
 					b.kids = append(b.kids, h.mount(doc, c))

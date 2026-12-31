@@ -2,6 +2,35 @@
 
 TailNative keeps desktop builds free of `encoding/json` by placing the mobile JSON layout protocol in a separate Go package (`github.com/akapril/tailnative/mobile`).
 
+## One Go main on five platforms
+
+Use [01-hello](../examples/01-hello/) as the starting point. Embed your template, create an app with `tailnative.New`, register handlers with `app.On` and finish `main` with `app.Run(template, state)`. Use `app.Dispatch(func() { ... })` for state changes from goroutines. A handler on the UI thread can change state directly.
+
+Run these commands from the repository root. Each mobile command builds the same Go package and supplies a native entry point through a temporary Go build overlay. The app directory needs no generated files.
+
+```sh
+# macOS, Windows or Linux
+go run ./examples/01-hello
+
+# Android arm64, JDK 17 and ANDROID_HOME with SDK 35, build-tools 35.0.0 and NDK 27.0.12077973
+go run ./cmd/tailnative-android -pkg ./examples/01-hello -id dev.tailnative.unified -out dist/android/Hello.apk
+adb install dist/android/Hello.apk
+
+# Apple silicon Mac with Xcode and a booted iOS simulator
+go run ./cmd/tailnative-ios -pkg ./examples/01-hello -id dev.tailnative.unified -out dist/ios/Hello.app
+xcrun simctl install booted dist/ios/Hello.app
+xcrun simctl launch booted dev.tailnative.unified
+```
+
+For your own app, point `-pkg` at a Go main directory that depends on this version of TailNative. Give it a unique `-id` and a display name with `-name`. Mobile builds enable cgo. Desktop builds still support `CGO_ENABLED=0`.
+
+- **Lifetime.** On desktop, `Run` owns the event loop. On mobile, the native host calls Go main once and `Run` returns after binding the app. Avoid deferring cleanup in main for resources the UI still needs. Use [lifecycle callbacks](api.md#app-lifecycle--window-control) for pause and resume.
+- **Layout.** Mobile uses the available screen area in place of the initial desktop window size. Use flexible layouts and check the [feature matrix](api.md#cross-platform-feature-matrix) for desktop-only APIs.
+- **Android.** The default host binds lifecycle and Bundle state automatically. Supplying Java files in `<pkg>/src` or via `-src` selects the custom bridge path used by Android Hello and Notes. If only the manifest is customized, use `dev.tailnative.runtime.TailNativeActivity` as the launcher.
+- **iOS.** The default target is an arm64 simulator. Use `-sdk iphoneos` for a device build. It is unsigned unless you set `IOS_SIGN_IDENTITY`. Supply your matching profile via `IOS_PROVISION_PROFILE`. The existing [custom host](../examples/ios-hello/) remains available.
+
+The following sections cover the lower-level host APIs.
+
 ## 1. JSON Tree Protocol (`mobile/protocol.go`)
 
 `mobile.MarshalTree(html string, width, height float64, dark bool) (string, error)` parses HTML, runs `tailnative.Layout`, and serializes the resolved tree with packed ARGB colors (`0xAARRGGBB`).
@@ -25,6 +54,25 @@ Key `RenderNode` fields:
 [DatePicker](datepicker.md) and [choice widgets](choice.md) expand into existing controls. Compile templates before calling `mobile.Session`. The Go layout moves each nested panel to the root. Android places the active picker above its owning dialog and blocks background controls. Use tap targets for navigation and dismissal. Arrow and Escape bindings target desktop editors. The [protocol tests](../mobile/pickers_test.go) cover all four fields at 360 × 740. The Pixel 6a renderer test uses sample frames to check touches, focus and editing.
 
 Bind `on:contextmenu` on a button for long press. Keep a visible alternate action for touch and keyboard users. The [Android renderer test](../mobile/android/testdata/overlay/main.go) checks gestures and panel hit testing with isolated sample frames.
+
+### Android text measurement
+
+`TailNativeView.HostActivity` installs Android’s `StaticLayout` for Go text measurement before the first render. Layout uses the result for intrinsic widths and wrapped text heights. Font sizes use sp and returned bounds use dp. Configuration changes replace the display metrics and clear the shared measurement cache. A standalone Java `Bridge` can still use the renderer without loading Go.
+
+A native measurer can return `TextMetrics{}` for a failed request. Go estimates that request without caching the estimate, so the next call can retry. Successful measurements for strings up to 512 bytes share the 512-entry cache.
+
+The [device probe](../mobile/android/testdata/measure/) compares a Go worker’s Unicode measurement and a wrapped paragraph’s layout height with direct Java measurements. Run it on a test device with the package ID below unused.
+
+```sh
+go run ./cmd/tailnative-android -pkg ./mobile/android/testdata/measure -id dev.tailnative.measurecheck -out dist/android/measure.apk
+adb install --no-incremental dist/android/measure.apk
+adb shell am start -W -n dev.tailnative.measurecheck/.TailNativeActivity
+# Wait for PASS in the MeasureCheck output, then stop logcat.
+adb logcat -s MeasureCheck:I
+adb uninstall dev.tailnative.measurecheck
+```
+
+On a Pixel 6a running Android 16, five warmed rounds of 2,000 calls each gave median round averages of 26.64 µs for direct Java, 29.55 µs for Go cache misses and 38 ns for repeated Go cache hits. The 2.91 µs difference includes UTF-16 conversion and cache work alongside JNI. These UI-thread timings exclude worker attachment and are specific to the probe’s short mixed-language labels.
 
 ### Incremental updates
 
@@ -64,14 +112,16 @@ The [session tests](../mobile/shell_test.go) exercise the five components at 360
 
 [VirtualList](virtuallist.md) sends a normal `sy` container with `ev.scroll` and a small set of rows between optional spacers. Each scroll event carries a decimal vertical offset in logical units. Keep the bound handler in place while a list is mounted. On the Android bridge, pass its value to `list.Scroll`, update the bound view and return a session patch. Call `Reset` after replacing the source so the native container starts at the top.
 
-The [mobile tests](../mobile/hierarchy_test.go) exercise hierarchy pickers in a 360 × 740 dialog and a paged list at 320 × 640. The Pixel 6a test checks the Android renderer independently with sample frames, including handler changes, disabled state and offsets after patches. The iOS scroll delegate has build coverage only.
+The [mobile tests](../mobile/hierarchy_test.go) exercise hierarchy pickers in a 360 × 740 dialog and a paged list at 320 × 640. The Pixel 6a test checks the Android renderer independently with sample frames, including handler changes, disabled state and offsets after patches. The UIKit probe also checks a keyed, unbound list on the iOS simulator.
 
 ## 2. Android (`mobile/android/TailNativeView.java`)
 
 Zero WebView, zero AndroidX. `dev.tailnative.TailNativeView` extends `FrameLayout` and renders `RenderNode` JSON directly into native Android Views:
 
 - `TextView` (text & pill badges, `wr`/`tr`), `Button` (`RippleDrawable`), `EditText` (single-line & multiline `textarea` with focus/selection preservation), `Spinner` (`select`), `Switch` (`toggle`), `CheckBox`, tinted `ProgressBar` (`LayerDrawable`), `ImageView` (bounded `LruCache<String, Bitmap>`), and `ScrollView` (viewport virtualization for unbound lists when `ch.length() > 24`, `160dp` overscan).
-- `setInsets(topPx, bottomPx)` returns `boolean` so Activities only call `render()` when system bar insets actually change (avoids full rebuilds during IME animations).
+- `HostActivity` coalesces window size and inset changes. On API 30+ it uses the union of system bars, display cutouts and the IME on each edge. Older systems use the remaining local window insets. Custom hosts can call `setInsets(leftPx, topPx, rightPx, bottomPx)` or the vertical shorthand `setInsets(topPx, bottomPx)`. Both report whether padding changed.
+- The bridge receives usable width and height in dp. Do not subtract system insets again. `Bridge.resize` defaults to `render` for compatibility. Hello and TailNotes return a session patch on resize to retain native input and selection. The generated manifest handles density, font scale and size changes in place.
+- Keep `fs` in sp. Native text measurement accounts for Android’s font conversion. On density changes the renderer also refreshes controls whose logical frames did not change.
 
 ### Activity lifecycle
 
@@ -132,6 +182,6 @@ bash examples/ios-hello/build.sh
 # xcrun devicectl device install app --device <UDID> dist/ios/TailNativeHello.app
 ```
 
-The example mounts once on first activation, after the launch controller appears. UIApplication notifications drive pause and resume. The root view observes style changes on iOS 17 and later. A view controller override handles iOS 15–16. State persistence stays with the host.
+The example mounts once on first activation, after the launch controller appears. UIApplication notifications drive pause and resume. The root view observes appearance and Dynamic Type changes on iOS 17 and later. A controller override handles iOS 15–16. Layout uses the root view bounds and its four safe-area insets. Changes to the preferred content size update measurement and existing fonts together. State persistence stays with the host.
 
 On iPhone 13 the test window switched to the opposite appearance and back. The background returned to its initial color and the top inset stayed at 47 pt. The older trait fallback still needs a device check.

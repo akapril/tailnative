@@ -1,12 +1,15 @@
-//go:build linux && !tailnative_web
+//go:build linux && !android && !tailnative_web
 
 package tailnative
 
 import (
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ebitengine/purego"
 )
 
 func TestGTKRemoveSubtreeDropsDescendantRefs(t *testing.T) {
@@ -851,6 +854,70 @@ func TestGTKTextareaStylesReachTextNode(t *testing.T) {
 
 // Exercise the two native signal signatures. notify::active carries a
 // GParamSpec between the switch and user data, while toggled does not.
+func TestGTKNativeListWindow(t *testing.T) {
+	if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		t.Skip("requires a GTK display")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := gtk.ensureLoaded(); err != nil {
+		t.Fatal(err)
+	}
+	var argc int32
+	if gtk.initCheck(&argc, nil) == 0 {
+		t.Fatal("no GTK display")
+	}
+	app := New("list", 340, 210)
+	app.tpl = `<div key="list" class="overflow-y-auto">{{range .}}<button key="{{.}}" class="h-10">{{.}}</button>{{end}}</div>`
+	var items []string
+	for i := range 100 {
+		items = append(items, strconv.Itoa(i))
+	}
+	app.data = items
+	h := &gtkHost{host: app, width: 340, height: 210, nextRef: 1, refs: map[uintptr]*gtkWidgetRef{}, byNodeID: map[uint32]*gtkWidgetRef{}}
+	old := activeGtkHost
+	activeGtkHost = h
+	defer func() { activeGtkHost = old }()
+	h.initCallbacks()
+	h.mainWin = gtk.windowNew(gtkWindowTopLevel)
+	defer gtk.widgetDestroy(h.mainWin)
+	h.vbox = gtk.boxNew(gtkOrientationVert, 0)
+	gtk.containerAdd(h.mainWin, h.vbox)
+	if err := h.rerender(); err != nil {
+		t.Fatal(err)
+	}
+	gtk.widgetShowAll(h.mainWin)
+	root := h.rec.Prev()
+	ref := h.byNodeID[root.ID]
+	first := h.byNodeID[root.Children[0].ID]
+	if ref.scrollAdj == 0 || len(root.Children) > 16 {
+		t.Fatal("unbounded or missing scroll adjustment")
+	}
+	gtk.adjustmentSet(ref.scrollAdj, 1007)
+	h.deliverScroll(ref.rid)
+	if first.node.Text == "0" || h.byNodeID[first.nodeID] != first {
+		t.Fatalf("row not rebound: %q, top %v", first.node.Text, gtk.adjustmentValue(ref.scrollAdj))
+	}
+	app.data = append([]string{"-1"}, items...)
+	if err := h.rerender(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gtk.adjustmentValue(ref.scrollAdj); got != 1047 {
+		t.Fatalf("expected anchored top 1047, got %v", got)
+	}
+	// A jump beyond the previous adjustment range must not clamp the anchor
+	// to the old document bottom while GTK waits for size allocation.
+	gtk.adjustmentSet(ref.scrollAdj, 3700)
+	h.deliverScroll(ref.rid)
+	app.data = append([]string{"-5", "-4", "-3", "-2", "-1"}, items...)
+	if err := h.rerender(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gtk.adjustmentValue(ref.scrollAdj); got != 3860 {
+		t.Fatalf("bottom anchor: %v", got)
+	}
+}
+
 func TestGTKNativeSwitchAndCheckbox(t *testing.T) {
 	if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
 		t.Skip("requires a GTK display")
@@ -937,5 +1004,62 @@ func TestGTKOwnedResults(t *testing.T) {
 	}
 	if releases != 3 || gtkOwnedString(nil) != "" {
 		t.Fatal("release count", releases)
+	}
+}
+
+func TestGTKNativeTextScale(t *testing.T) {
+	if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		t.Skip("requires GTK display")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := gtk.ensureLoaded(); err != nil {
+		t.Fatal(err)
+	}
+	var argc int32
+	if gtk.initCheck(&argc, nil) == 0 {
+		t.Fatal("no display")
+	}
+	app := New("metrics", 320, 200)
+	app.tpl = `<div><span class="text-base">Text</span><input/></div>`
+	h := &gtkHost{host: app, mainWin: gtk.windowNew(gtkWindowTopLevel), width: 320, height: 200, nextRef: 1, refs: map[uintptr]*gtkWidgetRef{}, byNodeID: map[uint32]*gtkWidgetRef{}, cfg: windowConfig{darkMode: "light"}}
+	prev := activeGtkHost
+	activeGtkHost = h
+	defer func() { activeGtkHost = prev; SetTextMeasurer(nil) }()
+	defer gtk.widgetDestroy(h.mainWin)
+	h.initCallbacks()
+	h.vbox = gtk.boxNew(gtkOrientationVert, 0)
+	gtk.containerAdd(h.mainWin, h.vbox)
+	// This GtkSettings instance belongs only to the test process.
+	lib, err := purego.Dlopen("libgobject-2.0.so.0", purego.RTLD_LAZY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer purego.Dlclose(lib)
+	var set func(uintptr, string, int32, uintptr)
+	purego.RegisterLibFunc(&set, lib, "g_object_set")
+	settings := gtk.settingsGetDefault()
+	var before int32
+	gtk.objectGetDPI(settings, "gtk-xft-dpi", &before, 0)
+	defer set(settings, "gtk-xft-dpi", before, 0)
+	signal := gtk.signalConnectData(settings, "notify::gtk-xft-dpi", h.cbMetrics, 0, 0, 0)
+	defer gtk.signalDisconnect(settings, signal)
+	var widget uintptr
+	for _, dpi := range []int32{144, 192, 96} {
+		set(settings, "gtk-xft-dpi", dpi*1024, 0)
+		if !h.metricsPending || h.lifeJob == 0 {
+			t.Fatal("missing GTK settings notification")
+		}
+		gtk.sourceRemove(h.lifeJob)
+		h.syncLifecycle()
+		root := h.rec.Prev()
+		label := h.byNodeID[root.Children[0].ID]
+		if widget == 0 {
+			widget = label.label
+		}
+		want := 14 * float64(max(96, dpi)) / 96
+		if widget != label.label || label.node.Style.FontSize != want || root.Node.W != 320 || root.Node.H != 200 {
+			t.Fatalf("DPI %d: size %v, frame %v × %v", dpi, label.node.Style.FontSize, root.Node.W, root.Node.H)
+		}
 	}
 }

@@ -3,9 +3,12 @@
 package tailnative
 
 import (
-	"github.com/ebitengine/purego"
 	"runtime"
+	"strconv"
 	"testing"
+
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
 )
 
 func TestCanPatchScrollLayerTransition(t *testing.T) {
@@ -38,9 +41,9 @@ func TestCanPatchVirtualScroll(t *testing.T) {
 	for i := range big.Children {
 		big.Children[i] = &Node{Tag: "span", Text: "row"}
 	}
-	b := &widgetBinding{node: big, virtual: true, kids: make([]*widgetBinding, len(big.Children))}
+	b := &widgetBinding{node: big, virtual: true}
 	if !canPatch(b, big) {
-		t.Fatal("expected virtual scroll node with nil unmounted kids to stay patchable")
+		t.Fatal("expected virtual scroll node with no mounted rows to stay patchable")
 	}
 	small := &Node{Tag: "div", Style: Style{ScrollY: true}, Children: big.Children[:5]}
 	if canPatch(b, small) {
@@ -392,5 +395,199 @@ func TestDarwinRebindImage(t *testing.T) {
 	}
 	if patch("") != 0 || patch("sf:star") == 0 || patch("/nonexistent/tailnative.png") != 0 {
 		t.Fatal("stale image after empty or invalid source")
+	}
+}
+
+func TestDarwinVirtualScrollPool(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		t.Fatal(err)
+	}
+	pool := send(class("NSAutoreleasePool"), "new")
+	defer send(pool, "drain")
+	// A real flipped document and clip, without a window or application run loop.
+	flipped := class("TNTestScrollDocument")
+	if flipped == 0 {
+		cls, err := objc.RegisterClass("TNTestScrollDocument", objc.GetClass("NSView"), nil, nil, []objc.MethodDef{
+			{Cmd: selector("isFlipped"), Fn: func(self id, cmd sel) bool { return true }},
+			{Cmd: selector("onScrollBounds:"), Fn: func(self id, cmd sel, notif id) {
+				activeHost.handleScrollBounds(send(notif, "object"))
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		flipped = id(cls)
+	}
+	parent := send(send(flipped, "alloc"), "initWithFrame:", rect{0, 0, 240, 100})
+	defer release(parent)
+	h := &darwinHost{flippedClass: flipped, target: parent, byView: map[id]*widgetBinding{}, byClip: map[id]*widgetBinding{}}
+	oldHost := activeHost
+	activeHost = h
+	defer func() { activeHost = oldHost }()
+	list := func(start, end int) *Node {
+		n := &Node{Tag: "div", W: 240, H: 100, Style: Style{ScrollY: true}}
+		for i := start; i < end; i++ {
+			key := strconv.Itoa(i)
+			child := &Node{
+				Tag: "button", Key: key, ID: "row" + key, Value: key, Text: "Row " + key,
+				W: 200, H: 20, Y: float64((i - start) * 20),
+				Events: map[string]string{"click": "action" + key}, Style: Style{FontSize: 12},
+			}
+			n.Children = append(n.Children, child)
+		}
+		return n
+	}
+	b := h.mount(parent, list(0, 200))
+	clip := send(b.scrollView(), "contentView")
+	top := func() float64 { return objc.Send[rect](clip, selector("bounds")).y }
+	scroll := func(y float64) {
+		send(clip, "scrollToPoint:", nsPoint{0, y})
+		send(b.scrollView(), "reflectScrolledClipView:", clip)
+	}
+	initial := b.kids[0].view
+	scroll(1007)
+	if b.vFirst == 0 || len(b.kids) > 24 {
+		t.Fatalf("unexpected mounted window %d + %d", b.vFirst, len(b.kids))
+	}
+	row := h.byView[initial]
+	if row == nil || row.node.Key == "0" || row.events["click"] != "action"+row.node.Key || str(send(initial, "title")) != "Row "+row.node.Key {
+		t.Fatalf("button did not rebind to a new record: %+v", row)
+	}
+	var clicked string
+	app := New("test", 240, 100).On(row.events["click"], func(e Event) { clicked = e.Value })
+	app.tpl = "<div></div>"
+	h.host, h.tree = app, &widgetBinding{node: &Node{Tag: "div"}}
+	h.handleAction(initial, "click")
+	if clicked != row.node.Key {
+		t.Fatalf("recycled action delivered %q, want %q", clicked, row.node.Key)
+	}
+	anchor := b.kids[50-b.vFirst]
+	h.patch(b, list(-3, 200))
+	if top() != 1067 || b.kids[53-b.vFirst] != anchor {
+		t.Fatalf("lost anchor after prepend at %v", top())
+	}
+	h.patch(b, list(1, 200))
+	if top() != 987 || b.kids[49-b.vFirst] != anchor {
+		t.Fatalf("lost anchor after removal at %v", top())
+	}
+	scroll(0)
+	h.patch(b, list(-5, 200))
+	if top() != 0 || len(b.vPool) == 0 || len(h.byView) != len(b.kids)+1 {
+		t.Fatalf("top=%v cached=%d active=%d", top(), len(b.vPool), len(h.byView))
+	}
+	for _, row := range b.vPool {
+		if send(row.view, "superview") != 0 || h.byView[row.view] != nil {
+			t.Fatal("detached button can still send actions")
+		}
+	}
+	// A tall viewport followed by a short viewport must evict surplus rows.
+	tall := list(-5, 200)
+	tall.H = 1200
+	h.patch(b, tall)
+	h.patch(b, list(-5, 200))
+	if len(b.vPool) != virtualPoolLimit || len(h.byView) != len(b.kids)+1 {
+		t.Fatalf("cached=%d active=%d", len(b.vPool), len(h.byView))
+	}
+	scroll(3000)
+	h.patch(b, list(0, 30))
+	if top() != 500 {
+		t.Fatalf("missing anchor did not clamp to document end: %v", top())
+	}
+	// An editor can follow its own key, but it must never be lent to another
+	// record, even when both have the same model value.
+	withEditor := func(start, key int) *Node {
+		n := list(start, 30)
+		field := n.Children[key-start]
+		field.Tag, field.Events, field.Value = "input", nil, ""
+		return n
+	}
+	h.patch(b, withEditor(0, 25))
+	editor := b.kids[25-b.vFirst].view
+	send(editor, "setStringValue:", ns("draft"))
+	h.patch(b, withEditor(-2, 25))
+	if b.kids[27-b.vFirst].view != editor || str(send(editor, "stringValue")) != "draft" {
+		t.Fatal("surviving keyed editor lost native state")
+	}
+	scroll(0)
+	h.patch(b, withEditor(-2, 0))
+	replacement := b.kids[2].view
+	if replacement == editor || str(send(replacement, "stringValue")) != "" || h.byView[editor] != nil {
+		t.Fatal("editor state leaked to another record")
+	}
+	h.unmountBinding(b)
+	if len(h.byClip)+len(h.byView)+len(b.vPool) != 0 {
+		t.Fatal("bindings remained registered after list teardown")
+	}
+}
+
+func TestDarwinVirtualRowEligibility(t *testing.T) {
+	for _, child := range []*Node{
+		{Tag: "input"}, {Tag: "textarea"}, {Tag: "checkbox"}, {Tag: "select"}, {Tag: "toggle"},
+		{Tag: "div", Style: Style{ScrollY: true}}, {Tag: "div", Type: "stage"},
+	} {
+		if reusableRow(&Node{Tag: "div", Children: []*Node{child}}) {
+			t.Errorf("stateful descendant eligible for reuse: %+v", child)
+		}
+	}
+}
+
+func TestDarwinVirtualAnchor(t *testing.T) {
+	rows := []*Node{{Key: "overscan"}, {Key: "a"}, {Key: "b"}}
+	b := &widgetBinding{node: &Node{Children: rows}}
+	for i, n := range rows {
+		b.kids = append(b.kids, &widgetBinding{node: n, frame: rect{y: float64(i * 20), h: 20}})
+	}
+	bounds := rect{y: 25.5, h: 30}
+	next := []*Node{{Key: "overscan", Y: 10, H: 10}, {Key: "b", Y: 60, H: 20}}
+	if got := b.anchoredTop(bounds, next); got != 45.5 {
+		t.Fatalf("deleted first visible row: top=%v", got)
+	}
+	next = append(next, &Node{Key: "b", Y: 90, H: 20})
+	if got := b.anchoredTop(bounds, next); got != bounds.y {
+		t.Fatalf("duplicate new key: top=%v", got)
+	}
+	b.node.Children = append(rows, &Node{Key: "b"})
+	if got := b.anchoredTop(bounds, next[:2]); got != bounds.y {
+		t.Fatalf("duplicate old key: top=%v", got)
+	}
+}
+
+func TestDarwinNativeViewport(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		t.Fatal(err)
+	}
+	pool := send(class("NSAutoreleasePool"), "new")
+	defer send(pool, "drain")
+	if macTextScale() <= 0 {
+		t.Fatal("invalid preferred body size")
+	}
+	content := send(send(class("NSView"), "alloc"), "initWithFrame:", rect{0, 0, 320, 200})
+	defer release(content)
+	send(content, "setAdditionalSafeAreaInsets:", struct{ top, left, bottom, right float64 }{7, 12, 9, 4})
+	h := &darwinHost{content: content, width: 320, height: 200, fontScale: 1, flippedClass: class("NSView"), byView: map[id]*widgetBinding{}}
+	v := h.macViewport(content)
+	if v.top != 7 || v.left != 12 || v.bottom != 9 || v.right != 4 {
+		t.Fatalf("insets: %+v", v)
+	}
+	build := func() *Node {
+		n, err := ParseHTML(`<div><span class="text-base">示例</span></div>`, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	h.commitTree(build(), true)
+	defer h.unmountBinding(h.tree)
+	label := h.tree.kids[0].view
+	h.fontScale = 1.5
+	h.commitTree(build(), false)
+	h.handleResize()
+	f := objc.Send[rect](h.tree.view, selector("frame"))
+	if f != (rect{12, 7, 304, 184}) || h.tree.kids[0].view != label || objc.Send[float64](send(label, "font"), selector("pointSize")) != 21 {
+		t.Fatalf("unexpected frame/font after resize: %+v", f)
 	}
 }
