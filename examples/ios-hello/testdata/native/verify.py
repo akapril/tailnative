@@ -7,12 +7,14 @@ from pathlib import Path
 CHECKS = """
 host.active-main input.plain focus.accepted focus.ready controls.mounted
 image.symbol image.symbol-tint state.initial focus.position focus.caret
+viewport.initial viewport.insets viewport.resize viewport.restore
+dynamic-type.label-button dynamic-type.editors dynamic-type.restore
 state.change-greet-progress focus.after-greet state.switch-and-focus
 fixture.png image.reused-local-png image.inherited-tint image.empty-cleared
 image.symbol-restored image.missing-cleared focus.after-image-patches
 input.plain-to-secure input.secure-model input.detached-event-ignored
 input.secure-focus input.secure-submit input.secure-to-plain
-state.reset reuse.siblings
+state.reset reuse.siblings list.window list.recycle list.anchor
 """.split()
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -29,6 +31,8 @@ for line in args.report.read_text(errors="replace").splitlines():
 
 if not events or not events[0].startswith(start):
     parser.error(f"expected {start!r} at start of trace")
+if int(events[0][len(start):].split(".")[0]) < 17:
+    CHECKS = [name for name in CHECKS if not name.startswith("dynamic-type.")]
 expected = [f"OK {name}" for name in CHECKS] + [f"PASS checks={len(CHECKS)}"]
 for index, wanted in enumerate(expected, 1):
     if index >= len(events):

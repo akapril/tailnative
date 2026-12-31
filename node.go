@@ -27,9 +27,10 @@ type Node struct {
 	StageX, StageY int
 
 	// Computed style & geometry (logical points, top-left origin).
-	Style Style
-	X, Y  float64
-	W, H  float64
+	Style        Style
+	X, Y         float64
+	W, H         float64
+	baseFontSize float64 // Original logical size when a host scales text.
 }
 
 // Color is an sRGB color with alpha in [0, 1].

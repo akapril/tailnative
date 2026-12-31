@@ -1,6 +1,9 @@
 package tailnative
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 type testMetric func() TextMetrics
 
@@ -21,5 +24,27 @@ func TestMeasurerSwitchRetiresInFlightMetrics(t *testing.T) {
 	<-done
 	if got := read(); got != 20 {
 		t.Fatalf("retired measurer overwrote current width: %v", got)
+	}
+}
+
+func TestUnavailableMeasurementRetries(t *testing.T) {
+	defer SetTextMeasurer(nil)
+	for _, text := range []string{"短文", strings.Repeat("a", measureMaxTextLen+1)} {
+		calls := 0
+		want := TextMetrics{Width: 32, Height: 48}
+		SetTextMeasurer(testMetric(func() TextMetrics {
+			calls++
+			if calls == 1 {
+				return TextMetrics{}
+			}
+			return want
+		}))
+		read := func() TextMetrics { return MeasureText(text, 14, 400, false, 80) }
+		if got := read(); got != heuristicMeasureText(text, 14, 400, false, 80) {
+			t.Errorf("fallback for %d bytes: %v", len(text), got)
+		}
+		if got := read(); got != want {
+			t.Errorf("retry for %d bytes: %v", len(text), got)
+		}
 	}
 }

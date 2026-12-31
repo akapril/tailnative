@@ -16,6 +16,7 @@ import android.widget.Spinner;
 import android.widget.CheckBox;
 import android.widget.Switch;
 import android.widget.ScrollView;
+import android.widget.TextView;
 import dev.tailnative.TailNativeView;
 import org.json.JSONObject;
 
@@ -575,10 +576,105 @@ public final class TailNativeActivity extends Activity implements TailNativeView
                             ViewGroup nested = (ViewGroup) view.findViewWithTag(12);
                             if (nested != null) expectOrder(nested, 301, 302);
                             else events += "missing-row ";
-                            checkResults();
+                            testPoolLimit();
                         }, 100);
                     });
                 }, 100);
+            });
+        });
+    }
+
+    private void testPoolLimit() {
+        // A jump completely replaces a window of more than 32 keyed controls.
+        StringBuilder rows = new StringBuilder();
+        for (int i = 0; i < 120; i++) {
+            if (i > 0) rows.append(',');
+            rows.append("{id:").append(100+i).append(",k:key").append(i)
+                .append(",t:label,w:120,h:8,y:").append(8*i).append("}");
+        }
+        show("{id:9,sy:true,w:180,h:160,ch:[" + rows + "]}", () -> {
+            ScrollView sv = (ScrollView) view.findViewWithTag(9);
+            ViewGroup box = (ViewGroup) sv.getChildAt(0);
+            java.util.HashSet<View> old = new java.util.HashSet<>();
+            for (int i = 0; i < box.getChildCount(); i++) old.add(box.getChildAt(i));
+            sv.scrollTo(0, dp(800));
+            int reused = 0;
+            for (int i = 0; i < box.getChildCount(); i++) {
+                if (old.contains(box.getChildAt(i))) reused++;
+            }
+            if (old.size() <= 32 || reused != 32) events += "pool-limit/" + reused + " ";
+            testKeyedRows();
+        });
+    }
+
+    private String keyedRow(int i, int y) {
+        return "{id:" + (100+i) + ",k:row" + i + ",w:180,h:40,y:" + y;
+    }
+
+    private void testKeyedRows() {
+        StringBuilder rows = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            if (i > 0) rows.append(',');
+            boolean old = i < 10;
+            rows.append(keyedRow(i, 40*i))
+                .append(old ? ",bg:42,ev:{click:stale}" : "")
+                .append(",ch:[{id:").append(200+i).append(",t:label,w:60,h:40,tx:text").append(i)
+                .append(old ? ",tr:true,bg:42,dis:true,ev:{click:stale}" : "")
+                .append("},{id:").append(300+i).append(",t:button,x:60,w:60,h:40,v:v").append(i)
+                .append(old ? ",ev:{contextmenu:stale,click:stale}" : ",ev:{click:fresh}")
+                .append("},{id:").append(400+i).append(",t:checkbox,x:120,w:60,h:40,ck:").append(old)
+                .append(",ev:{toggle:toggle").append(i).append("}}]}");
+        }
+        show("{id:9,sy:true,w:180,h:120,ch:[" + rows + "]}", () -> {
+            ScrollView sv = (ScrollView) view.findViewWithTag(9);
+            java.util.HashSet<View> old = new java.util.HashSet<>();
+            for (int id = 100; id <= 400; id += 100) {
+                for (int i = 0; i < 8; i++) old.add(view.findViewWithTag(id+i));
+            }
+            sv.scrollTo(0, dp(800) + 7);
+            view.postDelayed(() -> {
+                View row = view.findViewWithTag(120);
+                TextView label = view.findViewWithTag(220);
+                View button = view.findViewWithTag(320);
+                CheckBox check = view.findViewWithTag(420);
+                if (!old.contains(row) || !old.contains(label) || !old.contains(button)
+                        || old.contains(check) || check.isChecked()) events += "wrong-reuse ";
+                if (row.isClickable() || row.getBackground() != null || label.isClickable()
+                        || label.getAlpha() != 1f || label.getBackground() != null
+                        || label.getEllipsize() != null || !"text20".contentEquals(label.getText())
+                        || button.isLongClickable()) events += "stale-state ";
+                button.performClick();
+                check.performClick();
+                testAnchor(sv, row, 20, 7);
+            }, 100);
+        });
+    }
+
+    private String shiftRows(boolean prepend) {
+        StringBuilder patch = new StringBuilder(prepend
+            ? "[{op:c,pid:9,id:99,n:{id:99,k:prefix,w:180,h:73}}"
+            : "[{op:r,pid:9,id:99}");
+        for (int i = 0; i < 40; i++) {
+            patch.append(",{op:u,pid:9,id:").append(100+i).append(",n:")
+                .append(keyedRow(i, 40*i + (prepend ? 73 : 0))).append("}}");
+        }
+        return patch.append("]").toString();
+    }
+
+    private void testAnchor(ScrollView sv, View row, int i, int inset) {
+        show(shiftRows(true), () -> {
+            if (view.findViewWithTag(100+i) != row || row.getTop() - sv.getScrollY() != -inset)
+                events += "prepend/" + sv.getScrollY() + " ";
+            show(shiftRows(false), () -> {
+                if (view.findViewWithTag(100+i) != row || row.getTop() - sv.getScrollY() != -inset)
+                    events += "delete/" + sv.getScrollY() + " ";
+                if (i == 20) {
+                    // The next prepend will move the anchor beyond the old scroll range.
+                    sv.scrollTo(0, dp(1480));
+                    view.postDelayed(() -> testAnchor(sv, view.findViewWithTag(137), 37, 0), 100);
+                } else {
+                    checkResults();
+                }
             });
         });
     }
@@ -590,9 +686,9 @@ public final class TailNativeActivity extends Activity implements TailNativeView
             + "hover/card\nready moveCard/card\nready hover/card\ncard moveCard/card\ncard "
             + "hover/card\ndone hover/card\n hover/card\nready hover/card\n "
             + "hover/card\nready hover/card\n moveCard/new\nready "
-            + "newInput/x newSubmit/x note/draft on/ color/blue ";
+            + "newInput/x newSubmit/x note/draft on/ color/blue fresh/v20 toggle20/ ";
         Log.i("OverlayCheck", expected.equals(events)
-            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag, drop, canvas, virtual patches, form events, frame recovery, sibling order" : "FAIL " + events.replace("\n", "|"));
+            ? "PASS long press, rebind, overlay hit tests, picker, editor, scroll, drag, drop, canvas, virtual patches, form events, frame recovery, sibling order, keyed pool, scroll anchor" : "FAIL " + events.replace("\n", "|"));
         finish();
     }
 }

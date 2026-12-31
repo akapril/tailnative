@@ -33,6 +33,10 @@ var (
 	procImmGetCompositionStringW = modImm32.NewProc("ImmGetCompositionStringW")
 	procImmReleaseContext        = modImm32.NewProc("ImmReleaseContext")
 
+	procSetProcessDpiAwarenessContext = modUser32.NewProc("SetProcessDpiAwarenessContext")
+	procGetDpiForWindow               = modUser32.NewProc("GetDpiForWindow")
+	procAdjustWindowRectExForDpi      = modUser32.NewProc("AdjustWindowRectExForDpi")
+
 	procRegGetValueW          = modAdvapi32.NewProc("RegGetValueW")
 	procRegisterClassExW      = modUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW       = modUser32.NewProc("CreateWindowExW")
@@ -138,6 +142,7 @@ const (
 	wmPaint          = 0x000F
 	wmClose          = 0x0010
 	wmEraseBkgnd     = 0x0014
+	wmDPIChanged     = 0x02E0
 	wmSettingChange  = 0x001A
 	wmActivateApp    = 0x001C
 	wmThemeChanged   = 0x031A
@@ -413,7 +418,8 @@ type winControl struct {
 	node       *Node
 	events     map[string]string
 	parent     *winControl
-	scrollY    int32 // device pixels
+	font       uintptr // HFONT held by this native child
+	scrollY    int32   // device pixels
 	docH       int32
 	pageH      int32
 	boxStyle   Style
@@ -434,14 +440,18 @@ type winControl struct {
 }
 
 type winSubWindow struct {
-	handle *Window
-	hwnd   uintptr
-	width  float64
-	height float64
-	tpl    string
-	data   any
-	root   *Node
-	ctrls  []*winControl
+	handle    *Window
+	dpi       winDPI
+	hwnd      uintptr
+	width     float64
+	height    float64
+	tpl       string
+	rendered  string
+	dark      bool
+	fontScale float64
+	data      any
+	root      *Node
+	ctrls     []*winControl
 }
 
 type winHost struct {
@@ -454,21 +464,25 @@ type winHost struct {
 	width     float64
 	height    float64
 	root      *Node
-	dpi       int32
+	dpi       winDPI
+	fontScale float64
+	sizing    uintptr // suppress synchronous WM_SIZE from our own SetWindowPos
 	wndProcCB uintptr
 
 	mu          sync.Mutex
 	inAction    bool
 	closed      bool
-	themeDirty  bool
+	settingsDue bool
 	nextID      uint16
 	ctrls       []*winControl
 	byHwnd      map[uintptr]*winControl
 	byID        map[uint16]*winControl
 	byNodeID    map[uint32]*winControl
 	rec         Reconciler
+	lists       scrollWindows
 	menuActions map[uint16]func()
 	subWins     []*winSubWindow
+	fontMu      sync.Mutex
 	fontCache   map[winFontKey]uintptr
 	brushCache  map[uint32]uintptr
 	bitmapCache map[string]winCachedBitmap
@@ -517,32 +531,97 @@ func detectWinDark(mode string) bool {
 	case "light":
 		return false
 	}
-	const (
-		personalize = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
-		rrfRegDWORD = 0x10
-	)
-	var light uint32
-	size := uint32(unsafe.Sizeof(light))
+	return winPreference(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, "AppsUseLightTheme", 1) == 0
+}
+
+func winPreference(key, name string, fallback uint32) uint32 {
+	const rrfRegDWORD = 0x10
+	var value uint32
+	size := uint32(unsafe.Sizeof(value))
 	result, _, _ := procRegGetValueW.Call(syscall.HKEY_CURRENT_USER,
-		uintptr(unsafe.Pointer(u16(personalize))), uintptr(unsafe.Pointer(u16("AppsUseLightTheme"))),
-		rrfRegDWORD, 0, uintptr(unsafe.Pointer(&light)), uintptr(unsafe.Pointer(&size)))
-	// Missing preference (including older Windows versions) means light.
-	return result == 0 && size == 4 && light == 0
+		uintptr(unsafe.Pointer(u16(key))), uintptr(unsafe.Pointer(u16(name))),
+		rrfRegDWORD, 0, uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(&size)))
+	if result != 0 || size != 4 {
+		return fallback
+	}
+	return value
+}
+
+func winTextScale() float64 {
+	percent := winPreference(`Software\Microsoft\Accessibility`, "TextScaleFactor", 100)
+	if percent < 100 || percent > 225 {
+		return 1
+	}
+	return float64(percent) / 100
+}
+
+func enableWinDPI() {
+	// Per-monitor v2 (Creators Update) or v1. Older systems still use
+	// the system DPI. An existing manifest can already own this choice.
+	if procSetProcessDpiAwarenessContext.Find() == nil {
+		for _, context := range []uintptr{^uintptr(3), ^uintptr(2)} {
+			if ok, _, _ := procSetProcessDpiAwarenessContext.Call(context); ok != 0 {
+				return
+			}
+		}
+	}
+	procSetProcessDPIAware.Call()
+}
+
+type winDPI int32
+
+func (dpi winDPI) scale(pt float64) float64 { return pt * float64(dpi) / 96 }
+
+func (h *winHost) windowDPI(sw *winSubWindow) winDPI {
+	if sw != nil && sw.dpi > 0 {
+		return sw.dpi
+	}
+	return h.dpi
+}
+
+func (dpi winDPI) outerSize(width, height float64, menu bool) (uintptr, uintptr) {
+	wr := winRect{right: int32(dpi.scale(width)), bottom: int32(dpi.scale(height))}
+	hasMenu := uintptr(0)
+	if menu {
+		hasMenu = 1
+	}
+	const style = wsOverlappedWindow | wsClipChildren
+	var ok uintptr
+	if procAdjustWindowRectExForDpi.Find() == nil {
+		ok, _, _ = procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&wr)), style, hasMenu, 0, uintptr(dpi))
+	}
+	if ok == 0 {
+		procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&wr)), style, hasMenu, 0)
+	}
+	return uintptr(wr.right - wr.left), uintptr(wr.bottom - wr.top)
+}
+
+// CW_USEDEFAULT may place this window on a different monitor than the
+// primary display or the window which opened it.
+func (dpi winDPI) initialDPI(hwnd uintptr, width, height float64, menu bool) winDPI {
+	if procGetDpiForWindow.Find() == nil {
+		if d, _, _ := procGetDpiForWindow.Call(hwnd); d > 0 && winDPI(d) != dpi {
+			dpi = winDPI(d)
+			w, h := dpi.outerSize(width, height, menu)
+			procSetWindowPos.Call(hwnd, 0, 0, 0, w, h, swpNoMove|swpNoZOrder|swpNoActivate)
+		}
+	}
+	return dpi
 }
 
 func (winDriver) run(host hostController) error {
 	runtime.LockOSThread()
-	procSetProcessDPIAware.Call()
+	enableWinDPI()
 	icc := initCommonControlsEx{dwSize: uint32(unsafe.Sizeof(initCommonControlsEx{})), dwICC: 0x00004020} // ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS
 	procInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&icc)))
 
 	cfg := host.windowConfig()
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	dpi := int32(96)
+	dpi := winDPI(96)
 	if hdc, _, _ := procGetDC.Call(0); hdc != 0 {
 		d, _, _ := procGetDeviceCaps.Call(hdc, logPixelSY)
 		if d > 0 {
-			dpi = int32(d)
+			dpi = winDPI(d)
 		}
 		procReleaseDC.Call(0, hdc)
 	}
@@ -555,6 +634,7 @@ func (winDriver) run(host hostController) error {
 		width:       cfg.width,
 		height:      cfg.height,
 		dpi:         dpi,
+		fontScale:   winTextScale(),
 		nextID:      100,
 		byHwnd:      map[uintptr]*winControl{},
 		byID:        map[uint16]*winControl{},
@@ -567,7 +647,6 @@ func (winDriver) run(host hostController) error {
 	h.life.setTheme(host, h.dark)
 	h.wndProcCB = syscall.NewCallback(winWndProc)
 	activeWinHost = h
-	SetTextMeasurer(winTextMeasurer{h: h})
 	defer func() {
 		SetTextMeasurer(nil)
 		h.cleanupGDI()
@@ -582,25 +661,20 @@ func (winDriver) run(host hostController) error {
 		return err
 	}
 
-	wr := winRect{left: 0, top: 0, right: int32(h.scale(h.width)), bottom: int32(h.scale(h.height))}
-	hasMenu := uintptr(0)
-	if len(cfg.menus) > 0 {
-		hasMenu = 1
-	}
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&wr)), wsOverlappedWindow|wsClipChildren, hasMenu, 0)
-	w := wr.right - wr.left
-	ht := wr.bottom - wr.top
+	w, ht := h.dpi.outerSize(h.width, h.height, len(cfg.menus) > 0)
 	hwnd, _, err := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(u16(winClassName))),
 		uintptr(unsafe.Pointer(u16(cfg.title))),
 		wsOverlappedWindow|wsClipChildren,
-		cwUseDefault, cwUseDefault, uintptr(w), uintptr(ht),
+		cwUseDefault, cwUseDefault, w, ht,
 		0, 0, hInst, 0,
 	)
 	if hwnd == 0 {
 		return fmt.Errorf("CreateWindowExW failed: %w", err)
 	}
+	h.dpi = h.dpi.initialDPI(hwnd, h.width, h.height, len(cfg.menus) > 0)
+	SetTextMeasurer(winTextMeasurer{h, h.dpi})
 	h.mainHwnd = hwnd
 	h.applyDarkTitleBar(hwnd)
 	if len(cfg.menus) > 0 {
@@ -671,11 +745,10 @@ func (winDriver) run(host hostController) error {
 	return nil
 }
 
-func (h *winHost) scale(pt float64) float64 {
-	return pt * float64(h.dpi) / 96.0
+type winTextMeasurer struct {
+	h   *winHost
+	dpi winDPI
 }
-
-type winTextMeasurer struct{ h *winHost }
 
 func (m winTextMeasurer) MeasureText(text string, fontSize float64, weight int, mono bool, maxWidth float64) TextMetrics {
 	if text == "" {
@@ -683,25 +756,27 @@ func (m winTextMeasurer) MeasureText(text string, fontSize float64, weight int, 
 	}
 	hdc, _, _ := procGetDC.Call(0)
 	if hdc == 0 {
-		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
+		return TextMetrics{}
 	}
 	defer procReleaseDC.Call(0, hdc)
-	font := m.h.getFont(fontSize, weight, mono)
+	m.h.fontMu.Lock()
+	defer m.h.fontMu.Unlock()
+	font := m.h.cachedFont(m.dpi, fontSize, weight, mono)
 	if font == 0 {
-		return heuristicMeasureText(text, fontSize, weight, mono, maxWidth)
+		return TextMetrics{}
 	}
 	oldF, _, _ := procSelectObject.Call(hdc, font)
 	defer procSelectObject.Call(hdc, oldF)
 	rc := winRect{}
 	flags := uintptr(dtCalcRect | dtNoPrefix)
 	if maxWidth > 0 {
-		rc.right = int32(m.h.scale(maxWidth))
+		rc.right = int32(m.dpi.scale(maxWidth))
 		flags |= dtWordBreak
 	} else {
 		flags |= dtSingleLine
 	}
 	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), flags)
-	inv := 96.0 / float64(m.h.dpi)
+	inv := 96.0 / float64(m.dpi)
 	w := float64(rc.right-rc.left) * inv
 	h := float64(rc.bottom-rc.top) * inv
 	if h < fontSize*1.2 {
@@ -740,9 +815,14 @@ func (h *winHost) wake() {
 }
 
 func (h *winHost) processPending() {
-	themeChanged := false
-	if h.themeDirty {
-		h.themeDirty = false
+	themeChanged, textChanged := false, false
+	if h.settingsDue {
+		h.settingsDue = false
+		if scale := winTextScale(); scale != h.fontScale {
+			h.fontScale = scale
+			SetTextMeasurer(winTextMeasurer{h, h.dpi})
+			textChanged = true
+		}
 		if dark := detectWinDark(h.cfg.darkMode); dark != h.dark {
 			h.dark = dark
 			h.clearBitmaps() // Transparent pixels were composited over the previous theme.
@@ -763,8 +843,11 @@ func (h *winHost) processPending() {
 			dirty = true
 		}
 	}
-	if dirty {
+	if dirty || textChanged {
 		_ = h.rerender()
+	}
+	if textChanged {
+		h.pruneFonts()
 	}
 	if themeChanged {
 		// Inherited colors can change even when a node has no patch.
@@ -826,8 +909,14 @@ func (h *winHost) getBrush(c Color) uintptr {
 	return b
 }
 
-func (h *winHost) getFont(size float64, weight int, mono bool) uintptr {
-	px := -int32(h.scale(size))
+func (h *winHost) getFont(dpi winDPI, size float64, weight int, mono bool) uintptr {
+	h.fontMu.Lock()
+	defer h.fontMu.Unlock()
+	return h.cachedFont(dpi, size, weight, mono)
+}
+
+func (h *winHost) cachedFont(dpi winDPI, size float64, weight int, mono bool) uintptr {
+	px := -int32(dpi.scale(size))
 	w := int32(400)
 	if weight >= 700 {
 		w = 700
@@ -895,7 +984,26 @@ func (h *winHost) getBitmap(path string, bg Color) winCachedBitmap {
 	return bm
 }
 
+// Several windows may still reference the old pixel size. Retire only
+// handles which are no longer selected by native children or a measurer.
+func (h *winHost) pruneFonts() {
+	live := make(map[uintptr]bool)
+	for _, c := range h.byHwnd {
+		live[c.font] = true
+	}
+	h.fontMu.Lock()
+	defer h.fontMu.Unlock()
+	for key, f := range h.fontCache {
+		if !live[f] {
+			procDeleteObject.Call(f)
+			delete(h.fontCache, key)
+		}
+	}
+}
+
 func (h *winHost) cleanupGDI() {
+	h.fontMu.Lock()
+	defer h.fontMu.Unlock()
 	for _, f := range h.fontCache {
 		procDeleteObject.Call(f)
 	}
@@ -992,6 +1100,28 @@ func (h *winHost) detachRemoved(ops []PatchOp, root *ReconciledNode) []uintptr {
 	return removed
 }
 
+func (h *winHost) positionControl(c *winControl) {
+	dpi, n := h.windowDPI(c.subWin), c.node
+	x := int32(dpi.scale(n.X))
+	y := dpi.childY(c.parent, n.Y)
+	w := int32(max(1, dpi.scale(n.W)))
+	ht := int32(max(1, dpi.scale(n.H)))
+	if n.Tag == "select" {
+		ht = max(ht, int32(dpi.scale(200)))
+	}
+	procSetWindowPos.Call(c.hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), swpNoZOrder|swpNoActivate)
+}
+
+func (h *winHost) setControlFont(c *winControl) {
+	dpi, s := h.windowDPI(c.subWin), c.node.Style
+	c.font = h.getFont(dpi, s.FontSize, s.FontWeight, s.Mono)
+	procSendMessageW.Call(c.hwnd, wmSetFont, c.font, 1)
+	if c.node.Tag == "input" || c.node.Tag == "textarea" {
+		m := uintptr(dpi.scale(6))
+		procSendMessageW.Call(c.hwnd, emSetMargins, ecLeftMargin|ecRightMargin, m<<16|m)
+	}
+}
+
 func (h *winHost) patchWinControl(c *winControl, n *Node) {
 	old := c.node
 	c.node = n
@@ -1013,11 +1143,10 @@ func (h *winHost) patchWinControl(c *winControl, n *Node) {
 	}
 
 	if old.X != n.X || old.Y != n.Y || old.W != n.W || old.H != n.H {
-		x := int32(h.scale(n.X))
-		y := h.childY(c.parent, n.Y)
-		w := int32(max(1, h.scale(n.W)))
-		ht := int32(max(1, h.scale(n.H)))
-		procSetWindowPos.Call(c.hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(ht), swpNoZOrder|swpNoActivate)
+		h.positionControl(c)
+	}
+	if c.font != 0 && (old.Style.FontSize != n.Style.FontSize || old.Style.FontWeight != n.Style.FontWeight || old.Style.Mono != n.Style.Mono) {
+		h.setControlFont(c)
 	}
 
 	switch n.Tag {
@@ -1131,7 +1260,7 @@ func (h *winHost) applyWinOps(ops []PatchOp, rn *ReconciledNode) {
 	for _, hwnd := range h.detachRemoved(ops, rn) {
 		procDestroyWindow.Call(hwnd)
 	}
-	refreshColors, restack, scrollRanges := false, false, false
+	refreshColors, restack, scrollRanges := false, false, len(h.lists.byNode) != 0
 	for _, op := range ops {
 		if parent := h.byNodeID[op.ParentID]; parent != nil && parent.node.Style.ScrollY || op.Node != nil && op.Node.Style.ScrollY {
 			scrollRanges = true
@@ -1214,15 +1343,26 @@ func (h *winHost) refreshWinColors(rn *ReconciledNode, bg Color) {
 }
 
 func (h *winHost) rerender() error {
+	if err := h.renderMain(); err != nil {
+		return err
+	}
+	for _, sw := range h.subWins {
+		h.renderSubWindow(sw)
+	}
+	return nil
+}
+
+func (h *winHost) renderMain() error {
 	root, err := h.host.renderTree(h.dark)
 	if err != nil {
 		return err
 	}
 	if root != nil {
-		Layout(root, h.width, h.height)
+		layoutViewport(root, h.width, h.height, viewport{fontScale: h.fontScale})
+		h.lists.project(root)
 		ops, rn := h.rec.Reconcile(root)
-		if len(ops) > 0 {
-			h.root = root
+		h.root = root
+		if len(ops) > 0 || len(h.lists.byNode) != 0 {
 			if len(ops) == 1 && ops[0].Op == PatchReplace {
 				focusOrd := 0
 				var selStart, selEnd uint32
@@ -1264,9 +1404,6 @@ func (h *winHost) rerender() error {
 				}
 			}
 		}
-	}
-	for _, sw := range h.subWins {
-		h.renderSubWindow(sw)
 	}
 	return nil
 }
@@ -1339,10 +1476,11 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 	if n == nil || n.Style.Hidden {
 		return
 	}
-	x := int32(h.scale(n.X))
-	y := h.childY(h.byHwnd[parent], n.Y)
-	w := int32(max(1, h.scale(n.W)))
-	ht := int32(max(1, h.scale(n.H)))
+	dpi := h.windowDPI(sw)
+	x := int32(dpi.scale(n.X))
+	y := dpi.childY(h.byHwnd[parent], n.Y)
+	w := int32(max(1, dpi.scale(n.W)))
+	ht := int32(max(1, dpi.scale(n.H)))
 	cid := h.allocID()
 	if cid == 0 {
 		return
@@ -1410,7 +1548,6 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		if n.Placeholder != "" {
 			procSendMessageW.Call(hwnd, emSetCue, 1, uintptr(unsafe.Pointer(u16(n.Placeholder))))
 		}
-		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
 		if n.Disabled {
 			procEnableWindow.Call(hwnd, 0)
 		}
@@ -1441,7 +1578,6 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), uintptr(unsafe.Pointer(u16(winCRLF(n.Value)))),
 			winChildStyle|wsTabStop|wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn,
 			uintptr(x), uintptr(y), uintptr(w), uintptr(ht), parent, uintptr(cid), h.hInst, 0)
-		procSendMessageW.Call(hwnd, emSetMargins, ecLeftMargin|ecRightMargin, uintptr((6<<16)|6))
 		// A read-only multiline field must still allow scrolling and copying.
 		if n.Disabled {
 			procSendMessageW.Call(hwnd, emSetReadOnly, 1, 0)
@@ -1453,7 +1589,7 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 	case "select":
 		hwnd, _, _ = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("COMBOBOX"))), 0,
 			winChildStyle|wsTabStop|wsVScroll|cbsDropdownList,
-			uintptr(x), uintptr(y), uintptr(w), uintptr(max(ht, 200)), parent, uintptr(cid), h.hInst, 0)
+			uintptr(x), uintptr(y), uintptr(w), uintptr(max(ht, int32(dpi.scale(200)))), parent, uintptr(cid), h.hInst, 0)
 		selIdx := -1
 		for i, opt := range splitSelectOptions(n.Options) {
 			procSendMessageW.Call(hwnd, cbAddString, 0, uintptr(unsafe.Pointer(u16(opt))))
@@ -1517,9 +1653,8 @@ func (h *winHost) mountNode(parent uintptr, sw *winSubWindow, n *Node, rn *Recon
 	}
 
 	if hwnd != 0 {
-		font := h.getFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono)
-		procSendMessageW.Call(hwnd, wmSetFont, font, 1)
 		ctrl.hwnd = hwnd
+		h.setControlFont(ctrl)
 		*dst = append(*dst, ctrl)
 		h.byHwnd[hwnd] = ctrl
 		h.byID[cid] = ctrl
@@ -1642,13 +1777,8 @@ func (h *winHost) setWindowTitle(title string) {
 func (h *winHost) resizeWindow(w, ht float64) {
 	h.width, h.height = w, ht
 	if h.mainHwnd != 0 {
-		wr := winRect{left: 0, top: 0, right: int32(h.scale(w)), bottom: int32(h.scale(ht))}
-		hasMenu := uintptr(0)
-		if len(h.cfg.menus) > 0 {
-			hasMenu = 1
-		}
-		procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&wr)), wsOverlappedWindow|wsClipChildren, hasMenu, 0)
-		procSetWindowPos.Call(h.mainHwnd, 0, 0, 0, uintptr(wr.right-wr.left), uintptr(wr.bottom-wr.top), swpNoMove|swpNoZOrder|swpNoActivate)
+		width, height := h.dpi.outerSize(w, ht, len(h.cfg.menus) > 0)
+		procSetWindowPos.Call(h.mainHwnd, 0, 0, 0, width, height, swpNoMove|swpNoZOrder|swpNoActivate)
 		procRedrawWindow.Call(h.mainHwnd, 0, 0, 0x0185)
 	}
 }
@@ -1769,10 +1899,11 @@ func (h *winHost) openSubWindow(spec *subWindowSpec) {
 	if spec == nil || spec.width <= 0 || spec.height <= 0 {
 		return
 	}
+	w, ht := h.dpi.outerSize(spec.width, spec.height, false)
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0, uintptr(unsafe.Pointer(u16(winClassName))), uintptr(unsafe.Pointer(u16(spec.title))),
 		wsOverlappedWindow|wsClipChildren, cwUseDefault, cwUseDefault,
-		uintptr(int32(h.scale(spec.width))), uintptr(int32(h.scale(spec.height))),
+		w, ht,
 		0, 0, h.hInst, 0,
 	)
 	if hwnd == 0 {
@@ -1780,6 +1911,7 @@ func (h *winHost) openSubWindow(spec *subWindowSpec) {
 	}
 	h.applyDarkTitleBar(hwnd)
 	sw := &winSubWindow{handle: spec.handle, hwnd: hwnd, width: spec.width, height: spec.height, tpl: spec.tpl, data: spec.data}
+	sw.dpi = h.dpi.initialDPI(hwnd, sw.width, sw.height, false)
 	h.subWins = append(h.subWins, sw)
 	h.renderSubWindow(sw)
 	procShowWindow.Call(hwnd, swShow)
@@ -1790,12 +1922,20 @@ func (h *winHost) renderSubWindow(sw *winSubWindow) {
 	if err != nil {
 		return
 	}
+	// An app update can share the same wake as a settings broadcast.
+	// Reflow unchanged content without destroying native edit state.
+	if sw.root != nil && sw.rendered == rendered && sw.dark == h.dark {
+		if sw.fontScale != h.fontScale {
+			h.reflowSubWindow(sw)
+		}
+		return
+	}
 	root, err := ParseHTML(rendered, h.dark)
 	if err != nil || root == nil {
 		return
 	}
-	Layout(root, sw.width, sw.height)
-	sw.root = root
+	sw.root, sw.rendered, sw.dark = root, rendered, h.dark
+	h.layoutSubWindow(sw)
 	h.clearControls(sw.ctrls)
 	sw.ctrls = nil
 	baseBg := h.defaultBg()
@@ -1804,6 +1944,38 @@ func (h *winHost) renderSubWindow(sw *winSubWindow) {
 	}
 	h.mountTree(sw.hwnd, sw, root, baseBg, &sw.ctrls)
 	procRedrawWindow.Call(sw.hwnd, 0, 0, 0x0185)
+}
+
+func (h *winHost) layoutSubWindow(sw *winSubWindow) {
+	// GDI rounds to whole pixels. Never share cached logical measurements
+	// between different monitor scales, even when the text is identical.
+	if dpi := h.windowDPI(sw); dpi != h.dpi {
+		SetTextMeasurer(winTextMeasurer{h, dpi})
+		defer SetTextMeasurer(winTextMeasurer{h, h.dpi})
+	}
+	sw.fontScale = h.fontScale
+	layoutViewport(sw.root, sw.width, sw.height, viewport{fontScale: h.fontScale})
+}
+
+func (h *winHost) reflowSubWindow(sw *winSubWindow) {
+	// The mounted controls reference the nodes in sw.root. A viewport
+	// change alone must not replace the native edits or their selection.
+	h.layoutSubWindow(sw)
+	h.refreshGeometry(sw.hwnd, sw.ctrls)
+}
+
+func (h *winHost) refreshGeometry(hwnd uintptr, controls []*winControl) {
+	for _, c := range controls {
+		h.positionControl(c)
+		c.boxStyle = c.node.Style
+		if c.font != 0 {
+			h.setControlFont(c)
+		}
+		if c.node.Style.ScrollY {
+			h.setScrollRange(c, c.node)
+		}
+	}
+	procRedrawWindow.Call(hwnd, 0, 0, 0x0085) // INVALIDATE | ERASE | ALLCHILDREN
 }
 
 func (h *winHost) findSubByHwnd(hwnd uintptr) *winSubWindow {
@@ -1911,8 +2083,8 @@ func (h *winHost) handleCommand(wParam, lParam uintptr) {
 
 // ScrollWindow moves existing child HWNDs. New and repositioned children
 // still receive document coordinates from layout, so apply the same offset.
-func (h *winHost) childY(parent *winControl, y float64) int32 {
-	py := int32(h.scale(y))
+func (dpi winDPI) childY(parent *winControl, y float64) int32 {
+	py := int32(dpi.scale(y))
 	if parent != nil {
 		py -= parent.scrollY
 	}
@@ -1940,10 +2112,12 @@ func winWheelTarget(lParam uintptr) uintptr {
 	return hwnd
 }
 
-// A child can resize without the scroll container receiving a patch.
+// The projector indexes each new tree by node pointer, even on a no-op diff.
+// A child or anchor can also move without a patch to the container itself.
 func (h *winHost) refreshScrollRanges(rn *ReconciledNode) {
 	if rn.Node.Style.ScrollY {
 		if c := h.byNodeID[rn.ID]; c != nil {
+			c.node = rn.Node
 			h.setScrollRange(c, rn.Node)
 		}
 	}
@@ -1959,12 +2133,17 @@ func (h *winHost) setScrollRange(c *winControl, n *Node) {
 			end = max(end, child.Y+child.H)
 		}
 	}
-	docH, pageH := int32(h.scale(end+n.Style.PadBottom)), max(1, int32(h.scale(n.H)))
-	if docH == c.docH && pageH == c.pageH {
+	dpi := h.windowDPI(c.subWin)
+	docH, pageH := int32(dpi.scale(end+n.Style.PadBottom)), max(1, int32(dpi.scale(n.H)))
+	pos := c.scrollY
+	if top, ok := h.lists.offset(n); ok {
+		pos = int32(dpi.scale(top) + 0.5)
+	}
+	if docH == c.docH && pageH == c.pageH && pos == c.scrollY {
 		return
 	}
 	c.docH, c.pageH = docH, pageH
-	si := scrollInfo{fMask: sifRange | sifPage | sifPos, nMax: max(0, docH-1), nPage: uint32(pageH), nPos: c.scrollY}
+	si := scrollInfo{fMask: sifRange | sifPage | sifPos, nMax: max(0, docH-1), nPage: uint32(pageH), nPos: pos}
 	h.applyScroll(c, si)
 }
 
@@ -2010,8 +2189,10 @@ func (h *winHost) applyScroll(c *winControl, si scrollInfo) {
 	}
 	c.scrollY = si.nPos
 	procScrollWindow.Call(c.hwnd, 0, uintptr(int64(dy)), 0, 0)
-	if c.events["scroll"] != "" && !c.scrollPending {
-		// Defer the event until the native scroll or range update completes.
+	// Record every offset, including wheel input arriving before our message.
+	changed := h.lists.scroll(c.node, float64(c.scrollY)*96/float64(h.windowDPI(c.subWin)))
+	if (changed || c.events["scroll"] != "") && !c.scrollPending {
+		// Defer reconciliation until the native scroll or range update completes.
 		ok, _, _ := procPostMessageW.Call(c.hwnd, wmScrollEvent, 0, 0)
 		c.scrollPending = ok != 0
 	}
@@ -2023,11 +2204,31 @@ func (h *winHost) deliverScroll(hwnd uintptr) {
 		return
 	}
 	c.scrollPending = false
-	name := c.events["scroll"]
-	if name == "" || c.node.Disabled || h.inAction {
+	if c.node.Disabled || h.inAction {
 		return
 	}
-	top := int(int64(c.scrollY) * 96 / int64(h.dpi))
+	if h.lists.managed(c.node) {
+		// Reuse layout and leave unrelated secondary windows untouched.
+		prev := h.rec.Prev()
+		if prev == nil {
+			return
+		}
+		root := h.lists.reproject(prev.Node)
+		if root == prev.Node { // Another list's pending message already updated this one.
+			return
+		}
+		h.inAction = true
+		defer func() { h.inAction = false }()
+		ops, rn := h.rec.Reconcile(root)
+		h.root = root
+		h.applyWinOps(ops, rn)
+		return
+	}
+	name := c.events["scroll"]
+	if name == "" {
+		return
+	}
+	top := int(int64(c.scrollY) * 96 / int64(h.windowDPI(c.subWin)))
 	if c.scrollTop == top {
 		return
 	}
@@ -2094,7 +2295,7 @@ func (h *winHost) movePointer(pos winPoint, release bool) {
 	if d.axis == "y" {
 		screen = pos.y
 	}
-	value := dragValue(d.origin, (float64(screen)-float64(d.start))*96/float64(h.dpi))
+	value := dragValue(d.origin, (float64(screen)-float64(d.start))*96/float64(h.windowDPI(c.subWin)))
 	if d.last == value {
 		return
 	}
@@ -2196,6 +2397,71 @@ func drawWinCanvas(dc uintptr, scene *canvas.Scene, w, h float64) {
 	}
 }
 
+func (h *winHost) changeDPI(hwnd uintptr, dpi winDPI, rect winRect) {
+	sw := h.findSubByHwnd(hwnd)
+	if dpi <= 0 || (hwnd != h.mainHwnd && sw == nil) {
+		return
+	}
+	old := h.windowDPI(sw)
+	controls := h.ctrls
+	if sw == nil {
+		h.dpi = dpi
+	} else {
+		sw.dpi = dpi
+		controls = sw.ctrls
+	}
+	// ScrollWindow stores physical offsets. Convert these before any patch
+	// positions children, and force a native range refresh even if the
+	// physical document and page sizes happen to remain unchanged.
+	for _, c := range controls {
+		if c.node.Style.ScrollY && old > 0 {
+			c.scrollY = int32((int64(c.scrollY)*int64(dpi) + int64(old)/2) / int64(old))
+			c.pageH = -1
+		}
+	}
+	SetTextMeasurer(winTextMeasurer{h, h.dpi})
+	if rect.right > rect.left && rect.bottom > rect.top {
+		h.sizing = hwnd
+		procSetWindowPos.Call(hwnd, 0, uintptr(rect.left), uintptr(rect.top),
+			uintptr(rect.right-rect.left), uintptr(rect.bottom-rect.top), swpNoZOrder|swpNoActivate)
+		h.sizing = 0
+	}
+	// SetWindowPos need not issue WM_SIZE if the pixel size was unchanged.
+	h.sizeChanged(hwnd, true)
+	h.pruneFonts()
+}
+
+func (h *winHost) sizeChanged(hwnd uintptr, dpiChanged bool) {
+	sw := h.findSubByHwnd(hwnd)
+	if hwnd != h.mainHwnd && sw == nil {
+		return
+	}
+	var rc winRect
+	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+	dpi := float64(h.windowDPI(sw))
+	w, ht := float64(rc.right-rc.left)*96/dpi, float64(rc.bottom-rc.top)*96/dpi
+	// Minimized windows have no client rect. Keep their logical size but
+	// still update DPI-dependent child state for a later restore.
+	if w > 0 && ht > 0 {
+		if sw != nil {
+			sw.width, sw.height = w, ht
+		} else {
+			h.width, h.height = w, ht
+		}
+	} else if !dpiChanged {
+		return
+	}
+	if sw != nil {
+		h.reflowSubWindow(sw)
+		return
+	}
+	_ = h.renderMain()
+	if dpiChanged {
+		// A DPI-only change can produce zero logical patches.
+		h.refreshGeometry(hwnd, h.ctrls)
+	}
+}
+
 func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	h := activeWinHost
 	if h == nil {
@@ -2255,8 +2521,8 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmSettingChange, wmThemeChanged:
 		// Avoid re-entering layout during synchronous system broadcasts.
-		if hwnd == h.mainHwnd && !h.closed && h.cfg.darkMode == "auto" && !h.themeDirty {
-			h.themeDirty = true
+		if hwnd == h.mainHwnd && !h.closed && !h.settingsDue {
+			h.settingsDue = true
 			h.wake()
 		}
 	case wmWake:
@@ -2298,24 +2564,21 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if hwnd == h.mainHwnd && (h.cfg.minWidth > 0 || h.cfg.minHeight > 0) {
 			var mmi winMinMaxInfo
 			procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&mmi)), lParam, unsafe.Sizeof(mmi))
-			mmi.minTrackSize.x = int32(h.scale(h.cfg.minWidth))
-			mmi.minTrackSize.y = int32(h.scale(h.cfg.minHeight))
+			mmi.minTrackSize.x = int32(h.dpi.scale(h.cfg.minWidth))
+			mmi.minTrackSize.y = int32(h.dpi.scale(h.cfg.minHeight))
 			procRtlMoveMemory.Call(lParam, uintptr(unsafe.Pointer(&mmi)), unsafe.Sizeof(mmi))
 			return 0
 		}
+	case wmDPIChanged:
+		if !h.closed && lParam != 0 {
+			var rect winRect
+			procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&rect)), lParam, unsafe.Sizeof(rect))
+			h.changeDPI(hwnd, winDPI(uint16(wParam)), rect)
+		}
+		return 0
 	case wmSize:
-		var rc winRect
-		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-		w := float64(rc.right-rc.left) * 96.0 / float64(h.dpi)
-		ht := float64(rc.bottom-rc.top) * 96.0 / float64(h.dpi)
-		if w > 0 && ht > 0 {
-			if hwnd == h.mainHwnd {
-				h.width, h.height = w, ht
-				_ = h.rerender()
-			} else if sw := h.findSubByHwnd(hwnd); sw != nil {
-				sw.width, sw.height = w, ht
-				h.renderSubWindow(sw)
-			}
+		if hwnd != h.sizing && !h.closed {
+			h.sizeChanged(hwnd, false)
 		}
 		return 0
 	case wmEraseBkgnd:
@@ -2338,6 +2601,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		if c, ok := h.byHwnd[dis.hwndItem]; ok && c.isOwner {
 			// Fill parent background behind rounded button corners.
 			procFillRect.Call(dis.hDC, uintptr(unsafe.Pointer(&dis.rcItem)), h.getBrush(c.parentBg))
+			dpi := h.windowDPI(c.subWin)
 			s := c.boxStyle
 			bg := s.Bg
 			if dis.itemState&odsSelected != 0 {
@@ -2356,7 +2620,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				if !bc.Set {
 					bc = Color{0.886, 0.910, 0.941, 1, true}
 				}
-				pen, _, _ = procCreatePen.Call(psSolid, uintptr(int32(max(1, h.scale(s.BorderWidth)))), rgbRef(bc))
+				pen, _, _ = procCreatePen.Call(psSolid, uintptr(int32(max(1, dpi.scale(s.BorderWidth)))), rgbRef(bc))
 			} else {
 				pen, _, _ = procCreatePen.Call(psNull, 0, 0)
 			}
@@ -2366,7 +2630,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if r == 0 {
 				r = 6
 			}
-			rad := uintptr(int32(h.scale(r) * 2))
+			rad := uintptr(int32(dpi.scale(r) * 2))
 			procRoundRect.Call(dis.hDC, uintptr(dis.rcItem.left), uintptr(dis.rcItem.top), uintptr(dis.rcItem.right), uintptr(dis.rcItem.bottom), rad, rad)
 			procSelectObject.Call(dis.hDC, oldB)
 			procSelectObject.Call(dis.hDC, oldP)
@@ -2376,7 +2640,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			if !fg.Set {
 				fg = Color{1, 1, 1, 1, true}
 			}
-			font := h.getFont(s.FontSize, s.FontWeight, s.Mono)
+			font := h.getFont(dpi, s.FontSize, s.FontWeight, s.Mono)
 			oldF, _, _ := procSelectObject.Call(dis.hDC, font)
 			procSetBkMode.Call(dis.hDC, transparentMode)
 			procSetTextColor.Call(dis.hDC, rgbRef(fg))
@@ -2413,6 +2677,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 			// Always fill parent background first so rounded corners blend cleanly.
 			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), h.getBrush(c.parentBg))
+			dpi := h.windowDPI(c.subWin)
 			s := c.boxStyle
 			if c.isProgress {
 				track := s.Bg
@@ -2477,7 +2742,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 					if !bc.Set {
 						bc = Color{0.886, 0.910, 0.941, 1, true}
 					}
-					pen, _, _ = procCreatePen.Call(psSolid, uintptr(int32(max(1, h.scale(s.BorderWidth)))), rgbRef(bc))
+					pen, _, _ = procCreatePen.Call(psSolid, uintptr(int32(max(1, dpi.scale(s.BorderWidth)))), rgbRef(bc))
 				} else {
 					pen, _, _ = procCreatePen.Call(psNull, 0, 0)
 				}
@@ -2486,10 +2751,10 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				if s.Radius > 0 {
 					r := s.Radius
 					maxR := float64(rc.bottom-rc.top) / 2
-					if h.scale(r) > maxR {
-						r = maxR * 96.0 / float64(h.dpi)
+					if dpi.scale(r) > maxR {
+						r = maxR * 96.0 / float64(dpi)
 					}
-					rad := uintptr(int32(h.scale(r) * 2))
+					rad := uintptr(int32(dpi.scale(r) * 2))
 					procRoundRect.Call(hdc, uintptr(rc.left), uintptr(rc.top), uintptr(rc.right), uintptr(rc.bottom), rad, rad)
 				} else {
 					procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), brush)
@@ -2502,7 +2767,7 @@ func winWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				drawWinCanvas(hdc, c.scene, float64(rc.right), float64(rc.bottom))
 			}
 			if c.isBadge && c.node.Text != "" {
-				font := h.getFont(s.FontSize, s.FontWeight, s.Mono)
+				font := h.getFont(dpi, s.FontSize, s.FontWeight, s.Mono)
 				oldF, _, _ := procSelectObject.Call(hdc, font)
 				procSetBkMode.Call(hdc, transparentMode)
 				procSetTextColor.Call(hdc, c.textRGB)

@@ -21,12 +21,12 @@ Keep logic, layout and diffing in pure Go. Use system text measurement, native c
 ### P1 — Native Text Measurement & Golden Layout Tests
 - [x] Add `MeasureText` interface with bounded cache (`measure.go`, `512` entries).
 - [x] Wire native OS measurers on macOS and iOS (`NSString.boundingRectWithSize:`), Windows (`GDI DrawTextW`) and Linux (`Pango`).
-- [ ] Connect the Android `StaticLayout` helper in `TailNativeView.java` to Go layout and measure JNI overhead.
+- [x] Connect Android `StaticLayout` to Go layout through `HostActivity` and [measure the JNI path on Pixel 6a](mobile.md#android-text-measurement).
 - [x] Add cross-platform Golden JSON snapshot tests (`golden_test.go`, `testdata/golden/*.json`) covering `ParseHTML -> Layout -> Reconcile -> PatchOp`.
 
 ### P2 — Reusable Lists, Routing & Static Checker
 - [x] Bound Go row generation with [VirtualList](virtuallist.md), fixed heights, stable window keys and native vertical offset events.
-- [ ] Upgrade long `overflow-y-auto` lists to keyed view recycling pools with scroll anchoring.
+- [x] Add [native row recycling and scroll anchoring](virtuallist.md#native-row-recycling) for long keyed `overflow-y-auto` lists without an application scroll handler.
 - [x] Add thin Go `Router` stack (`router.go`: `Push`, `Pop`, `Replace`, `Reset`, `OnChange`).
 - [x] Add `cmd/tailnative-check` static checker for HTML/Tailwind templates (unbalanced blocks, unsupported tags, unregistered `on:*` handlers).
 
@@ -35,12 +35,13 @@ Keep logic, layout and diffing in pure Go. Use system text measurement, native c
 - [x] Connect activation and effective appearance callbacks on all five native hosts.
 - [ ] Verify the new Win32 activation and live theme behavior on a Windows desktop.
 - [x] Restore Android Hello form state and TailNotes drafts via the Activity Bundle. Other hosts keep application-managed persistence.
-- [ ] Align safe-area, Dynamic Type and DPI scaling across the five drivers.
+- [x] Align [safe areas, text preferences and DPI scaling](api.md#display-scaling-and-safe-areas) across the five drivers. [Hardware checks](release-check.md#display-scaling-checks) remain open.
 - [ ] Declarative `transition` flags mapped to `CALayer` / `ViewPropertyAnimator` / `UIView.animate`.
 - [ ] Default accessibility labels/roles/focus order and resilient error boundaries (preserve last valid UI frame).
 - [x] Add a bounded [Canvas](canvas.md) command stream for lines, filled rectangles and ellipses with five native renderers.
 
 ### P4 — Application workflows
+- [x] Build [one Go main](mobile.md#one-go-main-on-five-platforms) for all five platforms with generated Android and iOS hosts. Keep custom hosts available.
 - [x] Provide a searchable [Gallery](../examples/15-gallery/) with live controls, template inspection and reset for every registered widget.
 - [ ] Complete the [remaining release checks](release-check.md) on Windows, iOS and hosted CI.
 - [x] Share [Go component libraries](components.md) with attributes, default and named slots, event forwarding, and load-time expansion.

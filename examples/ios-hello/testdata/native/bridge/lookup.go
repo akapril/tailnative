@@ -28,3 +28,10 @@ func IOSProbeNodeID(name string) uint32 {
 	}
 	return 0
 }
+
+// IOSProbeFlush runs one pending UI frame before the synchronous UIKit
+// assertions inspect views. The probe already owns the main thread.
+// The scheduled wake will find an empty queue after this frame.
+func IOSProbeFlush() {
+	activeIOSHost.handleWake()
+}

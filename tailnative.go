@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -504,27 +505,32 @@ func (a *App) RunFile(path string, data any) error {
 	return a.Run(string(b), data)
 }
 
-// Run parses the template, opens the native window, and enters the OS event loop.
+// Run starts the application. On desktop it owns the event loop. In a
+// generated mobile host it returns once the application is attached.
 func (a *App) Run(tpl string, data any) error {
-	fs := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
-	dark := fs.Bool("dark", false, "force dark appearance")
-	light := fs.Bool("light", false, "force light appearance")
-	bench := fs.Bool("bench", false, "print READY pid=<pid> and exit when stdin closes")
-	shot := fs.String("screenshot", "", "capture window screenshot to path and exit")
-	shotDelay := fs.Int("screenshot-delay-ms", 250, "delay before screenshot capture")
-	watch := fs.String("watch", "", "watch HTML template file and hot-reload on save")
-	_ = fs.Parse(os.Args[1:])
+	// Mobile hosts enter Go through a library callback. They own argv and
+	// may have no command line at all.
+	if runtime.GOOS != "android" && runtime.GOOS != "ios" {
+		fs := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
+		dark := fs.Bool("dark", false, "force dark appearance")
+		light := fs.Bool("light", false, "force light appearance")
+		bench := fs.Bool("bench", false, "print READY pid=<pid> and exit when stdin closes")
+		shot := fs.String("screenshot", "", "capture window screenshot to path and exit")
+		shotDelay := fs.Int("screenshot-delay-ms", 250, "delay before screenshot capture")
+		watch := fs.String("watch", "", "watch HTML template file and hot-reload on save")
+		_ = fs.Parse(os.Args[1:])
 
-	if *dark {
-		a.darkMode = "dark"
-	} else if *light {
-		a.darkMode = "light"
-	}
-	a.bench = *bench
-	a.shotPath = *shot
-	a.shotDelay = *shotDelay
-	if *watch != "" {
-		a.watchPath = *watch
+		if *dark {
+			a.darkMode = "dark"
+		} else if *light {
+			a.darkMode = "light"
+		}
+		a.bench = *bench
+		a.shotPath = *shot
+		a.shotDelay = *shotDelay
+		if *watch != "" {
+			a.watchPath = *watch
+		}
 	}
 	if a.watchPath != "" {
 		b, err := os.ReadFile(a.watchPath)
@@ -622,4 +628,14 @@ func (a *App) attachCallbacks(cb hostCallbacks) {
 	a.subTitleFn = cb.subTitle
 	a.quitFn = cb.quit
 	a.mu.Unlock()
+}
+
+// mobileFrame is called on the Android UI thread. Dispatch callbacks can
+// enqueue more work without reentering the current frame.
+func (a *App) mobileFrame(ev Event, dark bool) (*Node, error) {
+	if ev.Name != "" {
+		a.emitEvent(ev.Name, ev)
+	}
+	a.drainQueue()
+	return a.renderTree(dark)
 }

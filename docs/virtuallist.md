@@ -52,9 +52,27 @@ func main() {
 - After filtering, reordering or changing pages, switch the data source, call `Reset` and refresh the view. Reset changes the container key and returns to the top even when the new count equals the old count. Keep the widget inside a stable root.
 - The source runs on the UI thread. Cache expensive reads and deliver background data through `app.Dispatch`. `View` copies data values by assignment.
 
+## Native row recycling
+
+For a main-window list with more than 24 rows, omit `on:scroll` and put a unique, stable record key on each direct child. Keep the list key stable across edits. Use a database ID or similar record identity, since array positions change after an insertion.
+
+```html
+<div key="inbox" class="overflow-y-auto h-[320px]">
+  {{range .Messages}}
+    <button key="{{.ID}}" class="h-10" value="{{.ID}}" on:click="open">{{.Subject}}</button>
+  {{end}}
+</div>
+```
+
+The native viewport includes 160 logical units of overscan on either side. When the user has scrolled, inserting or removing rows above the viewport preserves the screen position of the first surviving visible key, including partial rows. At the top, new records appear immediately. If no visible key survives, the host keeps the previous offset within the new scroll range. Changing the list key resets the viewport.
+
+- AppKit keeps up to 32 detached rows per list. Android keeps up to 32 detached controls per list. Both reuse compatible views and exclude editable controls from cross-record reuse.
+- Win32, GTK and UIKit reuse compatible slots from the outgoing window. For this path, all non-hidden rows need distinct keys and positive heights. Use plain containers, labels and buttons with optional click handlers. Lists containing editors, nested scrolling or gesture state keep their ordinary mounting behavior.
+- The template still builds and lays out the complete source on data changes. Use `ui-virtual-list` above when the cost of generating rows also needs a bound.
+
 ## Native scrolling and limits
 
-A container with `overflow-y-auto` and `on:scroll` sends the vertical offset as a nonnegative integer string in `Event.Value`. Drivers may combine intermediate events. `Scroll` rejects invalid input and clamps the offset to the document. The Apple desktop and Android drivers leave windowing to the bound component. Existing unbound containers retain their native behavior.
+A container with `overflow-y-auto` and `on:scroll` sends the vertical offset as a nonnegative integer string in `Event.Value`. Drivers may combine intermediate events. `Scroll` rejects invalid input and clamps the offset to the document. A bound container leaves windowing and scroll changes to the application.
 
 Use a fixed viewport and uniform row heights in the main window. Native coordinate ranges, display scale and toolkit limits still apply. [Folio](../examples/10-folio/) splits 100,000 issues into 400 [pages](pagination.md) with 250 rows of height 48 per page. The scroll document stays at 12,000 logical units and a 384-unit viewport needs at most 13 rows with overscan 2. Filtering still scans the source.
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/akapril/tailnative"
@@ -21,6 +22,10 @@ type state struct {
 }
 
 func exeSizeLabel() string {
+	// On mobile the executable belongs to the host, not the app package.
+	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+		return "native"
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "native"

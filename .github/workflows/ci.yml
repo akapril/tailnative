@@ -82,6 +82,9 @@ jobs:
           go test -c -o "$RUNNER_TEMP/ios.test" .
           mkdir -p "$RUNNER_TEMP/ios-components"
           go test -c -o "$RUNNER_TEMP/ios-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./chart ./graph ./diagram ./nodeeditor ./mobile
+      - name: Exercise the shared Go main on iOS
+        timeout-minutes: 12
+        run: TAILNATIVE_IOS_SIMULATOR=1 go test -count=1 -timeout=10m -run '^TestSimulator$' ./cmd/tailnative-ios
       - name: Verify UIKit controls on an isolated iPhone simulator
         timeout-minutes: 12
         run: bash examples/ios-hello/testdata/native/simulator.sh
@@ -244,6 +247,11 @@ jobs:
           go vet ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./chart ./graph ./diagram ./nodeeditor
           mkdir -p "$RUNNER_TEMP/android-components"
           go test -c -o "$RUNNER_TEMP/android-components/" ./component ./widgets ./datatable ./form ./tabs ./treeview ./overlay ./choice ./datepicker ./treeselect ./cascader ./virtuallist ./pagination ./splitpane ./sidebar ./toolbar ./commandpalette ./shortcut ./dragdrop ./sortablelist ./canvas ./markdown ./richtext ./codeeditor ./chart ./graph ./diagram ./nodeeditor ./mobile
+      - name: Build the shared Go main on Android
+        run: |
+          go run ./cmd/tailnative-android -pkg ./examples/01-hello -id dev.tailnative.unified -out dist/android/Hello.apk
+          test -s dist/android/Hello.apk
+          test "$(stat -c%s dist/android/Hello.apk)" -le 2936012
       - name: Build Android Hello APK (arm64-v8a)
         run: |
           bash examples/android-hello/build.sh

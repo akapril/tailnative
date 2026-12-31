@@ -66,7 +66,10 @@ type iosBinding struct {
 }
 
 type iosHost struct {
-	mu       sync.Mutex
+	wakeMu      sync.Mutex
+	wakeQueued  bool
+	wakePending bool
+
 	host     hostController
 	cfg      windowConfig
 	win      iosID
@@ -77,10 +80,10 @@ type iosHost struct {
 	life     hostLifecycle
 	width    float64
 	height   float64
-	topInset float64
-	botInset float64
+	viewport viewport
 	inAction bool
 	rec      Reconciler
+	lists    scrollWindows
 	rootID   uint32
 	byNodeID map[uint32]*iosBinding
 	byView   map[iosID]*iosBinding
@@ -138,9 +141,14 @@ func (h *iosHost) registerClasses() error {
 	var regErr error
 	h.initOnce.Do(func() {
 		tc, err := objc.RegisterClass("TailNativeIOSTarget", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+			{Cmd: iosSel("onWake:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
+				if h := activeIOSHost; h != nil && h.target == self {
+					h.handleWake()
+				}
+			}},
 			{Cmd: iosSel("onDidBecomeActive:"), Fn: func(self iosID, cmd iosSEL, note iosID) {
 				if h := activeIOSHost; h != nil && h.target == self {
-					h.refreshAppearance()
+					h.refreshAppearance(h.readViewport())
 					h.life.setActive(h.host, true)
 				}
 			}},
@@ -149,9 +157,9 @@ func (h *iosHost) registerClasses() error {
 					h.life.setActive(h.host, false)
 				}
 			}},
-			{Cmd: iosSel("onStyleChanged:"), Fn: func(self iosID, cmd iosSEL, view iosID) {
+			{Cmd: iosSel("onTraitsChanged:"), Fn: func(self iosID, cmd iosSEL, view iosID) {
 				if h := activeIOSHost; h != nil && h.rootView == view {
-					h.refreshAppearance()
+					h.refreshAppearance(h.readViewport())
 				}
 			}},
 			{Cmd: iosSel("onTap:"), Fn: func(self iosID, cmd iosSEL, sender iosID) {
@@ -202,21 +210,30 @@ func (h *iosHost) registerClasses() error {
 		}
 		h.target = iosSend(iosID(tc), "new")
 
-		// iOS 15–16 have no trait registration API. Keep the legacy override
-		// confined to our own controller, never the embedding app's controller.
-		if iosClass("UITraitUserInterfaceStyle") == 0 {
-			_, err = objc.RegisterClass("TailNativeIOSController", objc.GetClass("UIViewController"), nil, nil, []objc.MethodDef{
-				{Cmd: iosSel("traitCollectionDidChange:"), Fn: func(self iosID, cmd iosSEL, previous iosID) {
-					self.SendSuper(cmd, previous)
-					if h := activeIOSHost; h != nil && h.vc == self {
-						h.refreshAppearance()
-					}
-				}},
-			})
-			if err != nil {
-				regErr = err
-				return
+		// Watch the controller we own, including when embedded in a host
+		// whose UIWindow or application delegate we do not control.
+		onLayout := func(self iosID, cmd iosSEL) {
+			self.SendSuper(cmd)
+			if h := activeIOSHost; h != nil && h.vc == self && h.readViewport() {
+				_ = h.rerender()
 			}
+		}
+		methods := []objc.MethodDef{
+			{Cmd: iosSel("viewDidLayoutSubviews"), Fn: onLayout},
+			{Cmd: iosSel("viewSafeAreaInsetsDidChange"), Fn: onLayout},
+		}
+		if iosClass("UITraitUserInterfaceStyle") == 0 { // iOS 15–16
+			methods = append(methods, objc.MethodDef{Cmd: iosSel("traitCollectionDidChange:"), Fn: func(self iosID, cmd iosSEL, previous iosID) {
+				self.SendSuper(cmd, previous)
+				if h := activeIOSHost; h != nil && h.vc == self {
+					h.refreshAppearance(h.readViewport())
+				}
+			}})
+		}
+		_, err = objc.RegisterClass("TailNativeIOSController", objc.GetClass("UIViewController"), nil, nil, methods)
+		if err != nil {
+			regErr = err
+			return
 		}
 
 		dc, err := objc.RegisterClass("TailNativeAppDelegate", objc.GetClass("UIResponder"), nil, nil, []objc.MethodDef{
@@ -243,20 +260,7 @@ func (h *iosHost) registerClasses() error {
 func (h *iosHost) attachToWindow(win iosID) {
 	h.win = win
 	bounds := objc.Send[iosRect](win, iosSel("bounds"))
-	if bounds.w > 0 && bounds.h > 0 {
-		h.width = bounds.w
-		h.height = bounds.h
-	}
-	insets := objc.Send[iosInsets](win, iosSel("safeAreaInsets"))
-	h.topInset = insets.top
-	h.botInset = insets.bottom
-
-	trait := iosClass("UITraitUserInterfaceStyle")
-	controller := iosClass("UIViewController")
-	if trait == 0 {
-		controller = iosClass("TailNativeIOSController")
-	}
-	vc := iosSend(controller, "new")
+	vc := iosSend(iosClass("TailNativeIOSController"), "new")
 	switch h.cfg.darkMode {
 	case "light":
 		iosSend(vc, "setOverrideUserInterfaceStyle:", uiUserInterfaceStyleLight)
@@ -268,13 +272,17 @@ func (h *iosHost) attachToWindow(win iosID) {
 	iosSend(win, "setRootViewController:", vc)
 	h.vc = vc
 	h.rootView = rootView
+	h.readViewport()
 	h.dark = h.detectDark()
 	h.life.setTheme(h.host, h.dark)
+	// Dispatch before Run has no wake callback. Apply it to the first frame.
+	h.host.drainQueue()
 	_ = h.rerender()
 
-	if trait != 0 {
+	if trait := iosClass("UITraitUserInterfaceStyle"); trait != 0 {
 		traits := iosSend(iosClass("NSArray"), "arrayWithObject:", trait)
-		iosSend(rootView, "registerForTraitChanges:withTarget:action:", traits, h.target, iosSel("onStyleChanged:"))
+		traits = iosSend(traits, "arrayByAddingObject:", iosClass("UITraitPreferredContentSizeCategory"))
+		iosSend(rootView, "registerForTraitChanges:withTarget:action:", traits, h.target, iosSel("onTraitsChanged:"))
 	}
 
 	// Observe UIApplication itself so an embedded host can keep its own
@@ -286,9 +294,38 @@ func (h *iosHost) attachToWindow(win iosID) {
 	h.life.setActive(h.host, objc.Send[int](app, iosSel("applicationState")) == uiApplicationStateActive)
 }
 
-func (h *iosHost) refreshAppearance() {
+// UIKit already reports logical points. Use the same Dynamic Type ratio for
+// measurement and native fonts, including per-view category overrides.
+func (h *iosHost) readViewport() bool {
+	bounds := objc.Send[iosRect](h.rootView, iosSel("bounds"))
+	if bounds.w <= 0 || bounds.h <= 0 {
+		return false
+	}
+	insets := objc.Send[iosInsets](h.rootView, iosSel("safeAreaInsets"))
+	traits := iosSend(h.rootView, "traitCollection")
+	metrics := iosSend(iosClass("UIFontMetrics"), "defaultMetrics")
+	scale := objc.Send[float64](metrics, iosSel("scaledValueForValue:compatibleWithTraitCollection:"), 17.0, traits) / 17
+	next := viewport{top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right, fontScale: scale}
+	return h.setViewport(bounds, next)
+}
+
+func (h *iosHost) setViewport(bounds iosRect, next viewport) bool {
+	if h.width == bounds.w && h.height == bounds.h && h.viewport == next {
+		return false
+	}
+	if h.viewport.fontScale != 0 && h.viewport.fontScale != next.fontScale {
+		SetTextMeasurer(iosTextMeasurer{})
+	}
+	h.width, h.height, h.viewport = bounds.w, bounds.h, next
+	return true
+}
+
+func (h *iosHost) refreshAppearance(resized bool) {
 	dark := h.detectDark()
 	if dark == h.dark {
+		if resized {
+			_ = h.rerender()
+		}
 		return
 	}
 	h.dark = dark
@@ -321,12 +358,43 @@ func (h *iosHost) detectDark() bool {
 	return false
 }
 
+// wake can run on any goroutine. Only touch the immutable NSObject target
+// here. All view access and Go callbacks belong on the UIKit main thread.
 func (h *iosHost) wake() {
-	if h.rootView == 0 {
-		return
+	h.wakeMu.Lock()
+	queued := h.wakeQueued
+	h.wakeQueued = true
+	h.wakePending = true
+	h.wakeMu.Unlock()
+	if !queued {
+		h.postWake()
 	}
-	_ = h.host.drainQueue()
-	_ = h.rerender()
+}
+
+func (h *iosHost) postWake() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := iosSend(iosClass("NSAutoreleasePool"), "new")
+	defer iosSend(pool, "drain")
+	iosSend(h.target, "performSelectorOnMainThread:withObject:waitUntilDone:", iosSel("onWake:"), iosID(0), false)
+}
+
+func (h *iosHost) handleWake() {
+	// Keep wakeQueued set while invoking user code. Even if a callback runs
+	// a nested event loop, a new Dispatch must wait for the next frame.
+	h.wakeMu.Lock()
+	h.wakePending = false
+	h.wakeMu.Unlock()
+	if h.rootView != 0 && h.host.drainQueue() {
+		_ = h.rerender()
+	}
+	h.wakeMu.Lock()
+	again := h.wakePending
+	h.wakeQueued = again
+	h.wakeMu.Unlock()
+	if again {
+		h.postWake()
+	}
 }
 
 func (h *iosHost) setTitle(title string) {
@@ -511,10 +579,21 @@ func (h *iosHost) handleLocalPan(b *iosBinding, sender iosID) {
 func (h *iosHost) handleScroll(sender iosID) {
 	b := h.byView[sender]
 	// UITextView uses the same delegate and also sends scroll callbacks.
-	if b == nil || h.inAction || b.node.Disabled || !b.node.Style.ScrollY || b.events["scroll"] == "" {
+	if b == nil || h.inAction || b.node.Disabled || !b.node.Style.ScrollY || (b.events["scroll"] == "" && !h.lists.managed(b.node)) {
 		return
 	}
 	offset := objc.Send[iosPoint](sender, iosSel("contentOffset"))
+	if h.lists.managed(b.node) {
+		if h.lists.scroll(b.node, offset.y) {
+			h.inAction = true
+			defer func() { h.inAction = false }()
+			root := h.lists.reproject(h.rec.Prev().Node)
+			ops, rn := h.rec.Reconcile(root)
+			h.applyIOSOps(ops, rn)
+			h.syncIOSWindows(rn)
+		}
+		return
+	}
 	top := int(max(0, offset.y))
 	if top == b.lastScroll {
 		return
@@ -564,6 +643,15 @@ func (h *iosHost) patchIOSBinding(b *iosBinding, n *Node) {
 			frame = iosRect{n.X + n.W - 51, n.Y + (n.H-31)/2, 51, 31}
 		}
 		iosSend(b.view, "setFrame:", frame)
+	}
+
+	if old.Style.FontSize != n.Style.FontSize || old.Style.FontWeight != n.Style.FontWeight || old.Style.Mono != n.Style.Mono {
+		switch n.Tag {
+		case "h1", "h2", "h3", "p", "span", "label", "input", "textarea":
+			iosSend(b.view, "setFont:", uiFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		case "button":
+			iosSend(iosSend(b.view, "titleLabel"), "setFont:", uiFont(n.Style.FontSize, n.Style.FontWeight, n.Style.Mono))
+		}
 	}
 
 	switch n.Tag {
@@ -742,9 +830,8 @@ func (h *iosHost) applyIOSOps(ops []PatchOp, rn *ReconciledNode) {
 // Apply the safe area exactly once, before snapshotting. Child coordinates
 // stay local to the root view on both the initial mount and later patches.
 func (h *iosHost) reconcileRoot(root *Node) ([]PatchOp, *ReconciledNode) {
-	availH := max(0, h.height-h.topInset-h.botInset)
-	Layout(root, h.width, availH)
-	root.Y = h.topInset
+	layoutViewport(root, h.width, h.height, h.viewport)
+	h.lists.project(root)
 	return h.rec.Reconcile(root)
 }
 
@@ -757,6 +844,9 @@ func (h *iosHost) rerender() error {
 		return err
 	}
 	ops, rn := h.reconcileRoot(root)
+	prev := h.inAction
+	h.inAction = true
+	defer func() { h.syncIOSWindows(rn); h.inAction = prev }()
 	if len(ops) == 0 {
 		return nil
 	}
@@ -1127,3 +1217,36 @@ func (iosTextMeasurer) MeasureText(text string, fontSize float64, weight int, mo
 }
 
 var _ = unsafe.Sizeof(uintptr(0))
+
+// The reconciler can update rows without emitting a parent operation.
+func (h *iosHost) syncIOSWindows(rn *ReconciledNode) {
+	n := rn.Node
+	if n.Style.ScrollY {
+		if b := h.byNodeID[rn.ID]; b != nil {
+			b.node = n
+			top, managed := h.lists.offset(n)
+			var delegate iosID
+			if managed || n.Events["scroll"] != "" {
+				delegate = h.target
+			}
+			iosSend(b.view, "setDelegate:", delegate)
+			end := 0.0
+			for _, c := range rn.Children {
+				end = max(end, c.Node.Y+c.Node.H)
+			}
+			size := iosSize{n.W, max(n.H, end+n.Style.PadBottom)}
+			if objc.Send[iosSize](b.view, iosSel("contentSize")) != size {
+				iosSend(b.view, "setContentSize:", size)
+			}
+			if managed {
+				pos := objc.Send[iosPoint](b.view, iosSel("contentOffset"))
+				if pos.y != top && max(0, min(pos.y, size.h-n.H)) != top {
+					iosSend(b.view, "setContentOffset:", iosPoint{pos.x, top})
+				}
+			}
+		}
+	}
+	for _, c := range rn.Children {
+		h.syncIOSWindows(c)
+	}
+}

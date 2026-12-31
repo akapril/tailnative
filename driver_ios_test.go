@@ -118,7 +118,7 @@ func TestIOSAppearanceChanges(t *testing.T) {
 			}
 			for _, view := range []iosID{light, dark, dark, light, light} {
 				h.rootView = view
-				h.refreshAppearance()
+				h.refreshAppearance(false)
 			}
 			var want []bool
 			if mode == "auto" {
@@ -132,18 +132,18 @@ func TestIOSAppearanceChanges(t *testing.T) {
 }
 
 func TestIOSRootSafeAreaAcrossThemeChanges(t *testing.T) {
-	h := iosHost{width: 390, height: 844, topInset: 47, botInset: 34}
+	h := iosHost{width: 390, height: 844, viewport: viewport{top: 47, bottom: 34}}
 	const tpl = `<div class="bg-white dark:bg-slate-900"><p>Hello</p></div>`
 	for i, dark := range []bool{false, false, true, true, false, true, false, false} {
 		if i == 7 {
-			h.topInset = 0
+			h.viewport.top = 0
 		}
 		root, err := ParseHTML(tpl, dark)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ops, rn := h.reconcileRoot(root)
-		if rn.Node.Y != h.topInset || rn.Node.H != 844-h.topInset-34 || rn.Children[0].Node.Y != 0 {
+		if rn.Node.Y != h.viewport.top || rn.Node.H != 844-h.viewport.top-34 || rn.Children[0].Node.Y != 0 {
 			t.Fatalf("frame %d: root y=%v height=%v child y=%v", i, rn.Node.Y, rn.Node.H, rn.Children[0].Node.Y)
 		}
 		switch i {
@@ -156,10 +156,49 @@ func TestIOSRootSafeAreaAcrossThemeChanges(t *testing.T) {
 				t.Fatalf("unchanged frame %d emitted %v", i, ops)
 			}
 		default:
-			if len(ops) != 1 || ops[0].Op != PatchUpdate || ops[0].Node.Y != h.topInset {
-				t.Fatalf("frame %d: want one root patch at y=%v, got %v", i, h.topInset, ops)
+			if len(ops) != 1 || ops[0].Op != PatchUpdate || ops[0].Node.Y != h.viewport.top {
+				t.Fatalf("frame %d: want one root patch at y=%v, got %v", i, h.viewport.top, ops)
 			}
 		}
+	}
+}
+
+func TestIOSViewportRotationAndDynamicType(t *testing.T) {
+	defer SetTextMeasurer(nil)
+	h := iosHost{}
+	portrait := iosRect{w: 390, h: 844}
+	landscape := iosRect{w: 844, h: 390}
+	v := viewport{top: 47, bottom: 34, fontScale: 1}
+	render := func() *ReconciledNode {
+		root, err := ParseHTML(`<div><p class="text-sm">Hello</p></div>`, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rn := h.reconcileRoot(root)
+		return rn
+	}
+	if !h.setViewport(portrait, v) || h.setViewport(portrait, v) {
+		t.Fatal("duplicate layout should not trigger a render")
+	}
+	first := render().Children[0]
+	epoch := measurerEpoch
+	v = viewport{left: 47, right: 23, bottom: 21, fontScale: 1}
+	if !h.setViewport(landscape, v) || epoch != measurerEpoch {
+		t.Fatal("rotation should relayout without resetting the text cache")
+	}
+	rotated := render()
+	if r := rotated.Node; r.X != 47 || r.Y != 0 || r.W != 774 || r.H != 369 || rotated.Children[0].Node.X != 0 {
+		t.Fatalf("incorrect safe area: %+v", r)
+	}
+	v.fontScale = 1.5
+	if !h.setViewport(landscape, v) || h.setViewport(landscape, v) || measurerEpoch != epoch+1 {
+		t.Fatal("a new font scale should invalidate the cache exactly once")
+	}
+	// Host tests run without UIKit. Use the fallback for the layout itself.
+	SetTextMeasurer(nil)
+	scaled := render().Children[0]
+	if scaled.ID != first.ID || scaled.Node.Style.FontSize != first.Node.Style.FontSize*1.5 || scaled.Node.H <= first.Node.H {
+		t.Fatalf("expected scaled text on the same binding: %+v", scaled)
 	}
 }
 
@@ -169,7 +208,7 @@ func TestIOSButtonEventsAndModalPlacement(t *testing.T) {
 	for _, k := range []string{"select", "more"} {
 		a.On(k, func(e Event) { got = append(got, e.Name+"="+e.Value) })
 	}
-	h := &iosHost{host: a, width: 390, height: 844, topInset: 47, botInset: 34}
+	h := &iosHost{host: a, width: 390, height: 844, viewport: viewport{top: 47, bottom: 34}}
 	b := &iosBinding{node: &Node{Tag: "button", Value: "row"}, events: map[string]string{"click": "select", "contextmenu": "more"}}
 	h.byView = map[iosID]*iosBinding{8: b}
 	h.handleButton(8, "contextmenu")
@@ -226,5 +265,39 @@ func TestIOSClearReusedImage(t *testing.T) {
 	h.patchIOSBinding(b, &Node{Tag: "img", Src: "/nonexistent/tailnative.png.absent"})
 	if count != 2 {
 		t.Fatalf("missing file must also clear the view, got %d updates", count)
+	}
+}
+
+// Use a nil Objective-C target so the test can advance one main-loop turn at
+// a time. TestSimulator checks the actual thread and UIKit callback delivery.
+func TestIOSDispatchTurns(t *testing.T) {
+	app := New("dispatch", 390, 844)
+	rec := &iosAppearanceRecorder{App: app}
+	h := &iosHost{host: rec}
+	app.attachCallbacks(hostCallbacks{wake: h.wake})
+	var order []string
+	app.Dispatch(func() {
+		order = append(order, "outer")
+		app.Dispatch(func() { order = append(order, "nested") })
+		order = append(order, "returned")
+	})
+	h.handleWake()
+	if len(order) != 0 || len(rec.renders) != 0 {
+		t.Fatal("dispatched before mount")
+	}
+	h.rootView = 1
+	app.Update()
+	app.Update()
+	if len(order) != 0 || !h.wakeQueued {
+		t.Fatal("wake ran synchronously or did not queue a frame")
+	}
+	h.handleWake()
+	if !slices.Equal(order, []string{"outer", "returned"}) || !h.wakeQueued || len(rec.renders) != 1 {
+		t.Fatalf("first turn: %v queued=%v renders=%d", order, h.wakeQueued, len(rec.renders))
+	}
+	h.handleWake()
+	h.handleWake() // an empty wake should not trigger a render
+	if !slices.Equal(order, []string{"outer", "returned", "nested"}) || h.wakeQueued || len(rec.renders) != 2 {
+		t.Fatalf("next turn: %v queued=%v renders=%d", order, h.wakeQueued, len(rec.renders))
 	}
 }

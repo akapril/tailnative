@@ -12,6 +12,7 @@ import (
 
 // RenderNode is a flattened, layout-resolved UI element for native mobile rendering.
 type RenderNode struct {
+	Key         string            `json:"k,omitempty"`
 	ID          uint32            `json:"id,omitempty"`
 	Tag         string            `json:"t"`
 	Overlay     string            `json:"ov,omitempty"`
@@ -97,6 +98,7 @@ func nodeToRenderNode(n *tailnative.Node, id uint32) RenderNode {
 	s := n.Style
 	return RenderNode{
 		ID:          id,
+		Key:         n.Key,
 		Tag:         n.Tag,
 		Overlay:     n.Overlay,
 		Text:        n.Text,
@@ -173,6 +175,20 @@ func (s *Session) render(html string, width, height float64, dark, full bool) (s
 		return "", fmt.Errorf("empty template root")
 	}
 	tailnative.Layout(root, width, height)
+	return s.encode(root, full)
+}
+
+// RenderTree encodes a fresh, already laid-out tree as an initial frame or
+// incremental patch. The session retains the tree, so do not mutate it.
+// Reset before calling when the native Activity needs a new full frame.
+func (s *Session) RenderTree(root *tailnative.Node) (string, error) {
+	if root == nil {
+		return "", fmt.Errorf("empty template root")
+	}
+	return s.encode(root, false)
+}
+
+func (s *Session) encode(root *tailnative.Node, full bool) (string, error) {
 	// Reconcile creates a fresh tree. Commit its root and ID counter only
 	// after encoding so a rejected frame cannot advance the client's base.
 	next := s.rec
